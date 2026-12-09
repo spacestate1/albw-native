@@ -27,7 +27,7 @@
 #include <string.h>
 
 float func_005919C4(uint32_t *q, uint32_t xbits);   /* native/robust: returns the reduced arg */
-void func_00100986(int32_t err);                     /* *__errno() = err */
+uint32_t func_00100986(uint32_t err);                /* *__errno() = err */
 
 static inline float tan_f_of(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
 static inline uint32_t tan_u_of(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }

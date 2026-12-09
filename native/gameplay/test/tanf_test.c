@@ -1,8 +1,8 @@
 /* Checks for native/compilefix/func_00591804.c (armcc libm tanf, issue #69): every quadrant
  * returns a value (the Ghidra text called a null "saved lr" in the odd quadrants), close to the
  * host tanf (the original's polynomial is within a few ulp), with the special cases of the ARM
- * code (NaN, +-inf -> EDOM and NaN, tiny -> x). Large arguments go through a long-double
- * stand-in for the Payne-Hanek reducer 005919C4 (the native/robust one reads a ROM table). */
+ * code (NaN, +-inf -> EDOM and NaN, tiny -> x). Large arguments link against the production
+ * Payne-Hanek reducer native/robust/func_005919C4.c with the standard 8-word 2/pi table. */
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
@@ -11,21 +11,16 @@
 float func_00591804(float x);
 static int fails, nerrno, last_err;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
-void func_00100986(int32_t err) { nerrno++; last_err = err; }
-/* stand-in for the Payne-Hanek reducer 005919C4 (native/robust; its 2/pi table is ROM data):
- * *q = quadrant, returns x - q * pi/2 in long double; inf/NaN -> *q = -1, x */
-static int nreduce;
-float func_005919C4(uint32_t *q, uint32_t xbits) {
-    float x; memcpy(&x, &xbits, 4);
-    nreduce++;
-    if (!isfinite(x)) { *q = 0xFFFFFFFFu; return x; }
-    const long double half_pi = 1.570796326794896619231321691639751442L;
-    long double n = nearbyintl((long double)x / half_pi);
-    *q = (uint32_t)((long long)n & 3);
-    return (float)((long double)x - n * half_pi);
-}
+uint32_t func_00100986(uint32_t err) { nerrno++; last_err = (int)err; return 0; }
+/* Standard binary expansion of 2/pi (8 words = 256 bits, covering all finite float exponents
+ * up to FLT_MAX) read by the production Payne-Hanek reducer native/robust/func_005919C4.c. */
+const uint32_t data_006C3A04[8] = {
+    0x00000000u, 0xA2F9836Eu, 0x4E441529u, 0xFC2757D1u,
+    0xF534DDC0u, 0xDB629599u, 0x3C439041u, 0xFE5163ABu,
+};
 
 static uint32_t bits(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+static float from_bits(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
 /* distance in ulps between two finite floats of the same sign */
 static uint32_t ulps(float a, float b) {
     int32_t ia = (int32_t)bits(a), ib = (int32_t)bits(b);
@@ -50,18 +45,26 @@ int main(void) {
         CHECK(close_to(odd[i], r));
     }
     /* even quadrants and the Payne-Hanek range */
-    const float even[] = { 0.001f, 0.1f, 0.5f, 0.78f, -0.6f, 3.0f, -3.1f, 6.0f, 20000.0f, -98765.4f, 1e6f };
+    const float even[] = { 0.001f, 0.1f, 0.5f, 0.78f, -0.6f, 3.0f, -3.1f, 6.0f, 20000.0f, -98765.4f, 1e6f,
+                           1e10f, -1e20f, 3.4e38f };
     for (unsigned i = 0; i < sizeof even / sizeof even[0]; i++) {
         float r = func_00591804(even[i]);
         if (!close_to(even[i], r)) printf("  even x=%g got %.9g want %.9g\n", even[i], r, tan(even[i]));
         CHECK(close_to(even[i], r));
+    }
+    /* both sides of the 0x46490E49 Cody-Waite / Payne-Hanek threshold (positive and negative) */
+    const uint32_t edge_bits[] = { 0x46490E48u, 0x46490E49u, 0xC6490E48u, 0xC6490E49u };
+    for (unsigned i = 0; i < sizeof edge_bits / sizeof edge_bits[0]; i++) {
+        float x = from_bits(edge_bits[i]);
+        float r = func_00591804(x);
+        if (!close_to(x, r)) printf("  edge 0x%08x x=%g got %.9g want %.9g\n", edge_bits[i], x, r, tan((double)x));
+        CHECK(close_to(x, r));
     }
     /* sweep: half field-of-view angles of a projection, 1..179 degrees */
     for (int deg = 1; deg < 180; deg++) {
         float x = (float)deg * 0.017453292f * 0.5f;
         CHECK(close_to(x, func_00591804(x)));
     }
-    CHECK(nreduce >= 3);   /* 20000, -98765.4, 1e6 took the large-argument path */
     /* tiny: x itself, no errno */
     CHECK(bits(func_00591804(1e-9f)) == bits(1e-9f) && bits(func_00591804(-0.0f)) == bits(-0.0f));
     CHECK(bits(func_00591804(1e-40f)) == bits(1e-40f) && nerrno == 0);

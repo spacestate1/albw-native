@@ -12,13 +12,13 @@ static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
 
 static int nstart, nkill; static int start_anim, kill_effect; static char start_name[16];
-/* the Ghidra 004A1B9C: int f(int *result, int anim, uint *name) writes two words through result */
-int func_004A1B9C(int *result, int anim, uint32_t *name) {
+/* the Ghidra 004A1B9C: uint32_t f(int *result, int anim, uint32_t *name) writes two words through result */
+uint32_t func_004A1B9C(int *result, int anim, uint32_t *name) {
     nstart++; start_anim = anim; strncpy(start_name, (const char *)name, sizeof start_name - 1);
     result[0] = 0x00ABCDE0; result[1] = 0x77;
-    return 0x5151;
+    return 0x5151u;
 }
-int func_00110848(int effect) { nkill++; kill_effect = effect; return 0; }
+void *func_00110848(int effect) { nkill++; kill_effect = effect; return (void *)(uintptr_t)(uint32_t)effect; }
 
 int main(void) {
     char *actor = lowalloc(0xA00), *anim = lowalloc(0x10), *old = lowalloc(0x40);

@@ -12,7 +12,7 @@
  * Why a native definition: upstream albw-decomp-ai 10a229df rematched this function
  * (src/work8/lead/matched_1020/00339B54_replace_arity2.c) with `Handle func_004A1B9C(unsigned,
  * const char *)`, a struct returned BY VALUE. Byte-identical on ARM, but natively the callee is
- * the Ghidra 004A1B9C (`int f(int *result, int anim, uint *name)`, result pointer as an ordinary
+ * the Ghidra 004A1B9C (`uint32_t f(int *result, int anim, uint32_t *name)`, result pointer as an ordinary
  * first argument, as its 44 Ghidra callers pass it), so that source would break both builds:
  *   i386:   the caller expects the callee to pop the hidden pointer (`ret $4`): clang emits
  *           `addl $0xc, %esp` after the call, the Ghidra callee returns with a plain `ret`, esp
@@ -28,8 +28,8 @@
  * the handle copy is an ldrd/strd pair of the two words). Confidence: high. */
 #include <stdint.h>
 
-extern int func_004A1B9C(int *param_1, int param_2, uint32_t *param_3);
-extern int func_00110848(int param_1);
+extern uint32_t func_004A1B9C(int *param_1, int param_2, uint32_t *param_3);
+extern void *func_00110848(int param_1);
 
 #define F32(base, off) (*(uint32_t *)((char *)(uintptr_t)(base) + (off)))
 
