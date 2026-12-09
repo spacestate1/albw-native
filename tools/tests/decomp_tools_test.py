@@ -367,6 +367,22 @@ class MatchedAbiSret(unittest.TestCase):
         self.assertTrue(any(r.startswith("args:") for r in flagged2.get("00100060", [])), flagged2)
         self.assertEqual(st2["call_args"], 1)
 
+    def test_same_file_weak_export_call_still_checked_by_argcheck(self):
+        write(os.path.join(self.out, "src", "m.c"),
+              "int func_003F7CC4(int a) { return a + 1; }\n"
+              "int helper_wrap(int a) { return func_003F7CC4(a); }\n")
+        write(os.path.join(self.out, "src", "n.c"),
+              "int func_003F7CC8(int a, int b) { return a + b; }\n"
+              "int wrap2(int a, int b) { return func_003F7CC8(a, b); }\n")
+        ir_dir = os.path.join(self.tmp.name, "ir")
+        flagged, st = matched_abi.check(
+            {"003F7CC4": "src/m.c", "003F7CC8": "src/n.c"}, self.out, ir_dir, {},
+            args=True, abi=False, jobs=1,
+            livein={"003F7CC4": ["r0", "r1"], "003F7CC8": ["r0", "r1"]}, log=lambda *_: None)
+        self.assertTrue(any(r.startswith("args:") for r in flagged.get("003F7CC4", [])), flagged)
+        self.assertNotIn("003F7CC8", flagged)
+        self.assertEqual(st["call_args"], 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

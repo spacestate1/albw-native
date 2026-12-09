@@ -354,11 +354,13 @@ def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein
             owners = [a for a in by_path[p]]
             if all(a in flagged for a in owners):
                 continue
+            weak_exports = {"func_" + a.upper() for a in owners}
             for caller, callee, kinds, sret in calls:
                 local = defs.get(callee)
-                if local is not None:
-                    # direct call binds to a same-file definition (static/internal, localized
-                    # helper, or same-TU definition), never to an external Ghidra/native callee
+                if local is not None and (local["internal"] or callee not in weak_exports):
+                    # direct call binds to a locally-bound definition (static/internal, or
+                    # localized by build_decomp.py because its name is not an exact weak
+                    # func_<ADDR> export); interposable weak func_<ADDR> exports stay checked below
                     if abi and sret != local["sret"]:
                         for a in owners:
                             if not any(r.startswith("sret: call") for r in flagged[a]):
