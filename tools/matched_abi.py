@@ -18,7 +18,9 @@ can lose information the ARM calling convention carried implicitly:
            Ghidra callers use) and for calls into a Ghidra-defined callee.
   sret     the definition returns a struct by value: ARM passes the result pointer in r0,
            i386 passes it as a hidden stack argument the callee pops (`ret $4`), so a Ghidra
-           caller (which passes it as an ordinary first argument) loses 4 bytes of stack.
+           caller (which passes it as an ordinary first argument) loses 4 bytes of stack; and the
+           other way round, a call that expects a struct by value from a Ghidra / native callee
+           (the caller's stack is off by 4 after the call).
 
 Every check works on clang's LLVM IR of the source (exact argument types after C/C++ rules,
 `this` explicit), produced with the build's own flags.
@@ -359,6 +361,16 @@ def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein
                                     callee, x, "".join(kinds) or "nothing", ",".join(miss)))
                 if abi:
                     cdef = mdef.get(x) if x in mdef and x not in flagged else None
+                    # a struct-returning call (hidden result pointer, popped by an i386 sret callee)
+                    # must reach a definition that returns it the same way: a Ghidra or native
+                    # definition takes the pointer as an ordinary argument (00339B54's Handle)
+                    if sret != bool(cdef and cdef["sret"]):
+                        for a in owners:
+                            if not any(r.startswith("sret: call") for r in flagged[a]):
+                                stats["call_sret"] += 1
+                            flagged[a].append("sret: call %s -> func_%s %s, %s definition %s" % (
+                                callee, x, "returns a struct by value (hidden pointer)" if sret else "passes no hidden pointer",
+                                "matched" if cdef else "Ghidra/native", "with one" if cdef and cdef["sret"] else "without one"))
                     ck = cdef["kinds"] if cdef else (ghidra_kinds(sigs["func_" + x]) if "func_" + x in sigs else None)
                     if ck is None:
                         continue

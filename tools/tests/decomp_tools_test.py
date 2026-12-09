@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""Unit tests (no ROM, no decomp build) for three snapshot-build safety nets:
+
+  - tools/build_decomp.py op_new_size / snapshot_op_new_size: the x86-64 snapshot build's
+    `operator new(u32 ...)` -> `operator new(__SIZE_TYPE__ ...)` rewrite (declarations only; no
+    comment, literal or call expression; line endings kept; includers of a rewritten header rebuilt);
+  - tools/gen_data.py load_fn_of: switch-case fragments (tools/not_functions.py) are never
+    relocated as function pointers;
+  - tools/matched_abi.py check: a struct-returning (sret) call into a Ghidra / native callee is
+    flagged (needs clang with an i686 target; skipped without one).
+
+    python3 tools/tests/decomp_tools_test.py"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+sys.dont_write_bytecode = True
+
+import build_decomp  # noqa: E402
+import gen_data  # noqa: E402
+import matched_abi  # noqa: E402
+import not_functions  # noqa: E402
+
+S = "__SIZE_TYPE__"
+
+
+def write(path, text, mode="w"):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, mode, **({} if "b" in mode else {"newline": ""})) as fh:
+        fh.write(text)
+
+
+class OpNewSize(unittest.TestCase):
+    def rw(self, text):
+        return build_decomp.op_new_size(text)[0]
+
+    def test_declarations(self):
+        cases = {
+            "void *operator new(u32 size);": "void *operator new(%s size);" % S,
+            "void *operator new(u32, Tag);": "void *operator new(%s, Tag);" % S,
+            "void *operator new(unsigned int size, NoThrowTag t);": "void *operator new(%s size, NoThrowTag t);" % S,
+            "void *operator new(unsigned,void*p);": "void *operator new(%s,void*p);" % S,
+            "void *operator new(uint32_t n) { return 0; }": "void *operator new(%s n) { return 0; }" % S,
+            "void *operator new[](u32 size, Heap *h, s32 a);": "void *operator new[](%s size, Heap *h, s32 a);" % S,
+            "void *operator new [] (unsigned int n);": "void *operator new [] (%s n);" % S,
+            "void *operator new(unsigned int, void *p);": "void *operator new(%s, void *p);" % S,
+            "void *operator new(const unsigned int n);": "void *operator new(const %s n);" % S,
+            "void *operator new(unsigned const int n);": "void *operator new(const %s n);" % S,
+            "void *operator new(unsigned int const n);": "void *operator new(const %s n);" % S,
+            "void *operator new(u32 n = 4);": "void *operator new(%s n = 4);" % S,
+        }
+        for src, want in cases.items():
+            self.assertEqual(self.rw(src), want, src)
+
+    def test_left_alone(self):
+        for src in (
+                "void *operator new(unsigned long n);",
+                "void *operator new(size_t n);",
+                "void *operator new(__SIZE_TYPE__ n);",
+                "void *p = operator new(u32(n));",
+                "void *p = ::operator new(unsigned(n) + 4);",
+                "void *operator new(u32x n);",
+                "void *operator new(unsigned short n);",
+                "// void *operator new(u32 n);",
+                "/* void *operator new(unsigned int n); */",
+                'const char *s = "operator new(u32 n)";',
+                "#define X 'operator new(u32 n)'"):
+            self.assertEqual(self.rw(src), src, src)
+
+    def test_mixed_line_keeps_comment(self):
+        src = "void *operator new(u32 n); // was operator new(u32 n)\n"
+        self.assertEqual(self.rw(src), "void *operator new(%s n); // was operator new(u32 n)\n" % S)
+
+    def test_rewritten_text_compiles_x86_64(self):
+        clang = shutil.which("clang")
+        if not clang:
+            self.skipTest("no clang")
+        src = ("typedef unsigned int u32;\nstruct Tag {};\n"
+               "void *operator new(u32 n, Tag);\nvoid *operator new[] (const unsigned int n, Tag);\n"
+               "void *operator new(unsigned const int n, int, Tag);\n"
+               "void *f() { return operator new(u32(8), Tag()); }\n")
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "t.cpp")
+            write(p, self.rw(src))
+            r = subprocess.run([clang, "--target=x86_64-linux-gnu", "-fsyntax-only", "-x", "c++", p],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_snapshot_tree_crlf_and_includers(self):
+        with tempfile.TemporaryDirectory() as out:
+            src = os.path.join(out, "src")
+            hdr = os.path.join(src, "a", "heap.h")
+            write(hdr, "#pragma once\r\nvoid *operator new(u32 n, int h);\r\n")
+            write(os.path.join(src, "a", "f.cpp"), '#include "heap.h"\r\nint f() { return 1; }\r\n')
+            write(os.path.join(src, "b", "g.cpp"), '#include "../a/mid.h"\nint g() { return 2; }\n')
+            write(os.path.join(src, "a", "mid.h"), '#include "heap.h"\n')
+            write(os.path.join(src, "c", "h.cpp"), '#include "other.h"\nint h() { return 3; }\n')
+            write(os.path.join(src, "c", "other.h"), "int x;\n")
+            write(os.path.join(src, "d", "own.cpp"), "void *operator new(unsigned int n) { return 0; }\r\n")
+            old = time.time() - 1000
+            for base, _, files in os.walk(src):
+                for f in files:
+                    os.utime(os.path.join(base, f), (old, old))
+            n, touched = build_decomp.snapshot_op_new_size(out)
+            self.assertEqual((n, touched), (2, 2))   # heap.h, own.cpp; f.cpp and g.cpp (through mid.h)
+            with open(hdr, "rb") as fh:
+                self.assertEqual(fh.read(), b"#pragma once\r\nvoid *operator new(__SIZE_TYPE__ n, int h);\r\n")
+            with open(os.path.join(src, "d", "own.cpp"), "rb") as fh:
+                self.assertEqual(fh.read(), b"void *operator new(__SIZE_TYPE__ n) { return 0; }\r\n")
+            with open(os.path.join(src, "a", "f.cpp"), "rb") as fh:
+                self.assertEqual(fh.read(), b'#include "heap.h"\r\nint f() { return 1; }\r\n')
+            for rel, newer in (("a/f.cpp", True), ("b/g.cpp", True), ("c/h.cpp", False)):
+                self.assertEqual(os.path.getmtime(os.path.join(src, rel)) > old + 1, newer, rel)
+            # idempotent: nothing left to rewrite, nothing touched
+            self.assertEqual(build_decomp.snapshot_op_new_size(out), (0, 0))
+
+
+class GenDataNotFunctions(unittest.TestCase):
+    def test_fragments_never_function_pointers(self):
+        self.assertIn("001AD3DC", not_functions.V4_NOT_FUNCTIONS)
+        self.assertIs(build_decomp.V4_NOT_FUNCTIONS, not_functions.V4_NOT_FUNCTIONS)
+        with tempfile.TemporaryDirectory() as d:
+            m = os.path.join(d, "map.json")
+            x = os.path.join(d, "extra.json")
+            json.dump({"001AD3DC": {"eu": "001AD3BC"}, "001AD140": {"eu": "001AD120"},
+                       "0035005C": {"eu": "0035003C"}}, open(m, "w"))
+            json.dump({"005AD49C": "005AD470", "00600000": "005FFFE0"}, open(x, "w"))
+            fn_of = gen_data.load_fn_of(m, x)
+            self.assertEqual(fn_of, {0x001AD120: "func_001AD140", 0x005FFFE0: "func_00600000"})
+            dec = os.path.join(d, "dec")
+            os.makedirs(dec)
+            json.dump({"starts": [0x001AD3DC, 0x001AD140]}, open(os.path.join(dec, "funcs.json"), "w"))
+            self.assertEqual(gen_data.load_fn_of(None, None, dec), {0x001AD140: "func_001AD140"})
+
+
+class MatchedAbiSret(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.out = os.path.join(self.tmp.name, "out")
+        os.makedirs(os.path.join(self.out, "shared", "include"))
+        probe = os.path.join(self.out, "src", "probe.c")
+        write(probe, "int probe(void) { return 0; }\n")
+        if not matched_abi.make_ir("src/probe.c", self.out, os.path.join(self.tmp.name, "ir")):
+            self.skipTest("clang cannot emit i686 IR here (no i686 target / headers)")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_sret_call_into_ghidra_flagged(self):
+        S3 = "struct S { int a, b, c; };\n"
+        write(os.path.join(self.out, "src", "a.c"),
+              S3 + "struct S func_00200100(int x);\nint func_00200000(int x) { struct S s = func_00200100(x); return s.a; }\n")
+        write(os.path.join(self.out, "src", "b.c"),
+              "void func_00200100(int *out, int x);\nint func_00200200(int x) { int o[3]; func_00200100(o, x); return o[0]; }\n")
+        write(os.path.join(self.out, "src", "c.c"),
+              S3 + "struct S func_00200300(int x) { struct S s = {x, x, x}; return s; }\n")
+        write(os.path.join(self.out, "src", "d.c"),
+              S3 + "struct S func_00200300(int x);\nint func_00200400(int x) { return func_00200300(x).b; }\n")
+        matched = {"00200000": "src/a.c", "00200200": "src/b.c", "00200300": "src/c.c", "00200400": "src/d.c"}
+        sigs = {"func_00200100": "void func_00200100(int *param_1,int param_2)"}
+        flagged, st = matched_abi.check(matched, self.out, os.path.join(self.tmp.name, "ir"), sigs, args=False, abi=True,
+                                        jobs=1, livein={}, log=lambda *_: None)
+        self.assertTrue(any(r.startswith("sret: call") for r in flagged.get("00200000", [])), flagged)
+        self.assertNotIn("00200200", flagged)
+        # a matched sret definition falls back to Ghidra itself, so its sret callers do too
+        self.assertTrue(any(r.startswith("sret:") for r in flagged.get("00200300", [])), flagged)
+        self.assertTrue(any(r.startswith("sret: call") for r in flagged.get("00200400", [])), flagged)
+        self.assertEqual(st["call_sret"], 2)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

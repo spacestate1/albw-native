@@ -2,10 +2,10 @@
 
 extern int func_00100174(int *param_1);
 extern int func_00581D60(int param_1);
-extern int * ALBW_GP DAT_00558338;
-extern uint * ALBW_GP DAT_0055833c;
+extern int *DAT_00558338;
+extern uint *DAT_0055833c;
 extern undefined4 DAT_00558340;
-extern undefined4 * ALBW_GP DAT_00558344;
+extern undefined4 *DAT_00558344;
 
 // USA 005582E8 <- EU 005582C0 (Ghidra, non-matching)
 // GLOBAL DAT_00558338 int *

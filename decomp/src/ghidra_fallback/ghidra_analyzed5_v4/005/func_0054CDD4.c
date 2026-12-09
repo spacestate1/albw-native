@@ -1,8 +1,8 @@
 #include "ghidra_types.h"
 
 extern int func_0054CE64(int param_1,int param_2);
-extern int * ALBW_GP DAT_0054ce08;
-extern int * ALBW_GP DAT_0054ce0c;
+extern int *DAT_0054ce08;
+extern int *DAT_0054ce0c;
 
 // USA 0054CDD4 <- EU 0054CDAC (Ghidra, non-matching)
 // GLOBAL DAT_0054ce08 int *

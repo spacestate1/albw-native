@@ -9,25 +9,51 @@ compiles it).
 
 Upstream is MIT licensed (`Copyright (c) 2026 albw-decomp-ai contributors`, commit `74ea4a6a`), with
 an Acknowledgements section (`cb02f2b5`) and credits for the matches contributed by the Zamanax and
-mmaupas forks (`2fd61a92`). The matched sources here are pinned to upstream `10a229df`
-(2026-11-29); the port's own MIT license does not cover these files.
+mmaupas forks (`2fd61a92`). The port's own MIT license does not cover these files.
 
-The refresh from `9b615ded` to `10a229df` only took upstream changes that pass the port's gates:
-a single-file `honest` match replaces the previous source of its function (or the function's Ghidra
-version) when it compiles for 32-bit x86 with no unresolvable or unlinkable name, binds its
-function, passes `tools/matched_abi.py` (argument and ABI checks against the Ghidra callers),
-`tools/pmf_call_fix.py` and `tools/tests/stack_arg_hazard.py`, adds no tripwire stub and keeps no
-game global in private native storage. A candidate that fails keeps the function's previous source.
-The 14 switch-case fragments upstream removed from its function table (`shared/not_starts.txt`) are
-no longer built (`V4_NOT_FUNCTIONS` in `tools/build_decomp.py`). Of the 12 matches upstream
-withdrew, `003AB344` and `00459F54` are dropped (native overrides in `native/compilefix/`); the
-other 10 keep their previous matched source until a Ghidra version of them can be converted.
-`eu_usa_map.json` is kept as it was: upstream no longer publishes the map.
+## What the snapshot holds
 
-`ghidra_alt/<ADDR>.c` (`tools/export_snapshot.py --ghidra-alt`, GitHub #64): Ghidra versions,
-already converted for x86-64 (`tools/ptr32.py`), of matched functions that are layout-critical on
-64-bit (pointer-sized words in game memory). `tools/build_decomp.py --snapshot decomp --arch x86_64`
-compiles them instead of the matched source; the 32-bit build never reads them. Only functions
-whose previous Ghidra version this snapshot had are bundled.
+A gated mix of two upstream commits, not a plain copy of either: of the 26,219 objects in
+`jobs.json`, 17,697 are Ghidra versions (`src/ghidra_fallback/`) and 8,522 are matched sources,
+1,859 of them taken from upstream `10a229df` (2026-11-29) and 6,663 kept from the previous snapshot,
+upstream `9b615ded`.
+
+An upstream `10a229df` change was taken only when it passed the port's gates: a single-file
+`honest` match (not an `asm_semantic` one) replaces the previous source of its function, or the
+function's Ghidra version, when it compiles for 32-bit x86 with no unresolvable or unlinkable name,
+binds its function, passes `tools/matched_abi.py` (argument and ABI checks against the Ghidra
+callers), `tools/pmf_call_fix.py` and `tools/tests/stack_arg_hazard.py`, adds no tripwire stub,
+keeps no game global in private native storage, and is the definition the link actually uses (no
+earlier object exports the function, no native strong definition overrides it, and it defines no
+other function that has an object of its own). 1,859 of 3,474 candidates passed (892 newer paths of
+a matched function, 10 `hack` matches made `honest`, 957 functions that were Ghidra versions); every
+other function keeps its previous source. These gates are compile-, link- and calling-convention
+checks: they do not prove a match behaves like the game, and no snapshot function was run against
+the original.
+
+Also from `10a229df`:
+
+- the 14 switch-case fragments upstream removed from its function table (`shared/not_starts.txt`)
+  are no longer built and are never relocated as function pointers (`tools/not_functions.py`); the
+  Ghidra versions of `0034F96C` and `004FA174`, overridden in `native/compilefix/`, are dropped with
+  them (they only referenced two of the fragments);
+- of the 12 matches upstream withdrew, `003AB344` and `00459F54` are dropped (native overrides in
+  `native/compilefix/`); the other 10 keep their previous matched source until a Ghidra version of
+  them can be converted;
+- `eu_usa_map.json` is kept as it was: upstream no longer publishes the map.
+
+## 64-bit layout (`ghidra_alt/`, GitHub #64)
+
+`ghidra_alt/<ADDR>.c` (`tools/export_snapshot.py --ghidra-alt`): Ghidra versions, already
+converted for x86-64 (`tools/ptr32.py`), of matched functions that are layout-critical on 64-bit
+(pointer-sized words in game memory). `tools/build_decomp.py --snapshot decomp --arch x86_64`
+compiles them instead of the matched source; the 32-bit build never reads them.
+
+Only functions whose Ghidra version the previous snapshot had are bundled: 560 of the 4,344
+layout-critical addresses (4,335 matched objects). The other 3,784 addresses (3,775 objects: 3,402
+kept matched sources and 373 of the `10a229df` matches) have no Ghidra version here, so the x86-64
+build compiles their 32-bit-layout matched source. A clean x86-64 build of the snapshot compiles
+and links as a relocatable object (`ld.lld -r`), which says nothing about it running correctly: the
+64-bit game is not runtime-tested.
 
 No game binaries or data are included: the game's data is read from your own ROM at build time.
