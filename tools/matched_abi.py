@@ -22,12 +22,23 @@ can lose information the ARM calling convention carried implicitly:
            other way round, a call that expects a struct by value from a Ghidra / native callee
            (the caller's stack is off by 4 after the call).
 
+  args     (definition) the definition declares fewer register parameters than its own ARM code
+           reads at entry (livein2 "final"): `void func_00521060() { func_00521064(); }` for a
+           NOP that falls through into 00521064 with r0 = this (the PR #90 crash), or
+           `void *heap;` standing in for the live-in r1 (00496FEC). Audited exceptions:
+           ALLOW_DEF_LIVEIN.
+  layout   (dropped) a register parameter of the Ghidra prototype that the EU code reads at entry
+           (livein2 "final") is missing from the definition; Ghidra prototypes over-approximate,
+           so a parameter the code never reads is not one.
+
 Every check works on clang's LLVM IR of the source (exact argument types after C/C++ rules,
 `this` explicit), produced with the build's own flags. Call checks (`args`, `layout`, `sret`)
 inspect direct IR calls (`@symbol(...)`) only; indirect calls through function pointers are not
 statically resolved here.
 
   python3 tools/matched_abi.py [--report build/matched_abi.json]   (report only; ~3-5 min)
+  python3 tools/matched_abi.py --snapshot decomp [--fail]          (the snapshot's matched objects
+      against its own Ghidra prototypes, as the refresh gate checks them; after build_decomp --snapshot)
 
 build_decomp.py imports check() when ALBW_MATCHED_ARGCHECK=1 (args) and/or
 ALBW_MATCHED_ABICHECK=1 (layout + sret) and builds the flagged addresses from their Ghidra
@@ -48,6 +59,38 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEC = os.path.join(os.path.dirname(ROOT), "albw-decomp-ai")
 COMPAT = os.path.join(ROOT, "native", "albw_native.h")
 LIVEIN2 = os.path.join(ROOT, "native", "robust", "tools", "livein2.json")
+INT_ARGS = ("r0", "r1", "r2", "r3")
+# Audited exceptions to the own-live-in definition check (address -> why the EU code's entry
+# read is not a parameter the i386 definition needs). Each entry cites the ARM that proves it.
+ALLOW_DEF_LIVEIN = {
+    # predication: livein.py treats a conditional write as no kill, so a read under the same
+    # condition (or behind a branch on the same flags) still counts as an entry read
+    "00166488": "EU 0016648C: r2 is read only by `cmpne r3, r2` / `ldr r2, [r3, r2, lsl #2]` after "
+                "`subne r2, r3, #1` under the same ne (r3 == 0 takes `bls` to bx lr)",
+    "0048C0EC": "EU 0048C0C4: r3 is read only after `ldrne r3, [r0, #0x78]` (`cmpne r3, #3`; `cmp r3, "
+                "#4` is reached only on ne); r1 == 0 takes `beq` to `mov r0, #0; bx lr`",
+    "005FEF2C": "EU 005FEF04: r2 = `subne r2, r0, #0x400` / `subsne r2, r2, #1`; the `cmp r2, #0xf` "
+                "is reached only when r0 != 0x400 (eq takes `beq` before it)",
+    # RVCT runtime: the callee's live-in is its exception path, not a parameter of this function
+    "004E25B8": "EU 004E2590: r1 is live only into `bl 00114608` (RVCT float -> s64), whose "
+                "out-of-range path reaches the RVCT FP exception dispatcher 00114D80; the body "
+                "reads r0 only and passes the float in r0 (`vmov r0, s0`)",
+    # r2 / r3 passed through untouched into an indirect call whose target is in r1: the callee
+    # takes no r1 parameter, so it cannot take r2 / r3 either (AAPCS fills r1 first; the one
+    # exception, (this, s64 in r2:r3), needs both, which neither caller nor sibling evidence shows)
+    "00325004": "EU 00324FE0: `blx r1` (vtable + 8, r0 = this) with the entry r2; r2 is then "
+                "reloaded (`ldr r2, [r5, #4]`) for the \"%s.byaml\" format (one conversion); r2 "
+                "evidence is 1 caller site, none for r3",
+    "004C18C4": "EU 004C189C: `bx r1` tail call to vtable + 0x90 (r0 = this, r1 = the target); the "
+                "r3 evidence is a virtual sibling (004D5FD4), not this code",
+    "0054E370": "EU 0054E348: two `blx r1` calls of vtable + 0x78 (r0 = this); the second runs "
+                "after the first clobbered r2 / r3, so the getter takes none; r2 / r3 evidence is "
+                "the virtual sibling 005430B0",
+    "00555CFC": "EU 00555CD4: repeated `blx r1` calls of vtable + 0x78 (r0 = this), the later "
+                "ones after r2 / r3 are clobbered; r2 / r3 evidence is the virtual sibling 005430B0",
+    "0056F89C": "EU 0056F874: `blx r1` (param_2's vtable + 0x50, r0 = param_2); r2 evidence is "
+                "2 caller sites setting r2 only (no r3), so no (this, s64) pair",
+}
 
 # ------------------------------------------------------------------ IR
 def ir_cmd(src, out_dir, cpp):
@@ -76,6 +119,22 @@ def make_ir(path, out_dir, ir_dir):
 
 
 RE_DEFINE = re.compile(r"^define\s+(?P<head>[^@]+?)\s+@(?P<name>\"[^\"]+\"|[\w.$]+)\((?P<params>.*?)\)\s*(?:#\d+\s*)?.*\{$", re.M)
+
+
+def define_params(line, open_at):
+    """The parameter list of an IR `define` whose `(` is at open_at, up to its BALANCED `)`:
+    parameter attributes carry parentheses (`ptr noundef nonnull align 4 dereferenceable(64) %0,
+    i32 noundef %1`), so RE_DEFINE's lazy `(.*?)\\)` stops inside the first one and drops every
+    later parameter (1,988 C++ definitions of the snapshot)."""
+    d = 0
+    for k in range(open_at, len(line)):
+        if line[k] == "(":
+            d += 1
+        elif line[k] == ")":
+            d -= 1
+            if d == 0:
+                return line[open_at + 1:k]
+    return line[open_at + 1:]
 RE_CALL = re.compile(r"\b(?:call|invoke)\s+(?:\w+\s+)*?(?P<ret>[^@]*?)\s*@(?P<name>\"[^\"]+\"|[\w.$]+)\((?P<args>.*)\)")
 
 
@@ -130,12 +189,16 @@ def parse_ir(ll):
                 cur = None
                 continue
             name = m.group("name").strip('"')
-            params = split_top(m.group("params"))
+            params = split_top(define_params(line, m.end("name")))
             kinds = [arg_kind(p) for p in params if p and p != "..."]
             sret = any(k == "s" for k in kinds)
             head_toks = m.group("head").split()
             internal = bool(head_toks and head_toks[0] in ("internal", "private"))
-            defs[name] = {"kinds": [k for k in kinds if k != "s"], "sret": sret, "internal": internal}
+            # an inline (linkonce_odr) definition is emitted at -O0 but inlined away and dropped in
+            # the -O1 build object, so it never binds the address (build_decomp.pick_primary)
+            inline = any(t in ("linkonce_odr", "linkonce", "available_externally") for t in head_toks)
+            defs[name] = {"kinds": [k for k in kinds if k != "s"], "sret": sret, "internal": internal,
+                          "inline": inline}
             cur = name
             continue
         if line.startswith("}"):
@@ -289,9 +352,12 @@ def default_resolver():
 
 def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein=None, log=print):
     """matched: {addr: path} of the matched sources the build would use; sigs: {func_X: Ghidra
-    prototype}. Returns ({addr: [reasons]} to build from Ghidra instead, stats)."""
+    prototype}; livein: {USA: entry live-in registers} (default livein2.json "final"). Returns
+    ({addr: [reasons]} to build from Ghidra instead, stats)."""
     resolve, _ = default_resolver()
-    lv = livein or {u: v["final"] for u, v in json.load(open(LIVEIN2)).items()}
+    if livein is None:
+        livein = {u: v["final"] for u, v in json.load(open(LIVEIN2)).items()}
+    lv = livein
     paths = sorted(set(matched.values()))
     with cf.ThreadPoolExecutor(jobs or albw_jobs()) as ex:
         lls = dict(zip(paths, ex.map(lambda p: make_ir(p, out_dir, ir_dir), paths)))
@@ -317,7 +383,11 @@ def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein
             if not cand and len(ext) == 1:
                 cand = list(ext)
             if cand:
-                possible = sorted(cand, key=lambda n: (len(n), n))
+                # like build_decomp.pick_primary: an out-of-line definition over an inline one,
+                # then a root (not called by another candidate: Container_00270B6C::create calls
+                # its own inline add(), both named after the address) before the shortest name
+                called = {ce for cr, ce, _, _ in calls if cr in cand and ce != cr}
+                possible = sorted(cand, key=lambda n: (ext[n].get("inline", False), n in called, len(n), n))
                 mdef[a] = ext[possible[0]]
                 mdef_cands[a] = [ext[n] for n in possible]
     flagged = collections.defaultdict(list)
@@ -332,6 +402,20 @@ def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein
             if gk is None:
                 continue
             gm = loc_map(gk)
+            # a register parameter of the Ghidra prototype (what the Ghidra callers pass) that the
+            # definition does not declare is lost on i386 (`void func_00521060()` vs Ghidra
+            # `bool func_00521060(int)`): the location check below only compares the locations
+            # both sides have. Only a register the EU code reads at entry (live-in) counts: Ghidra
+            # prototypes over-approximate (r2/r3 that a function never reads).
+            gr, dr = regs_passed(gk), regs_passed(mdef[a]["kinds"])
+            if gr is not None and dr is not None and a not in ALLOW_DEF_LIVEIN:
+                dropped = set(gr - dr) & set(INT_ARGS)
+                if a in lv:
+                    dropped &= set(lv[a])
+                if dropped:
+                    stats["def_dropped"] += 1
+                    flagged[a].append("layout: definition drops Ghidra register parameter(s) %s (definition %s, Ghidra %s)" % (
+                        ",".join(sorted(dropped)), "".join(mdef[a]["kinds"]) or "nothing", "".join(gk)))
             for d in cands:
                 mm = loc_map(d["kinds"])
                 if mm is None or gm is None:
@@ -343,76 +427,100 @@ def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein
                 bad = sorted(l for l in set(mm) & set(gm) if mm[l] != gm[l])
                 if bad:
                     why = "l" if "l" in d["kinds"] else ("d" if "d" in d["kinds"] else "f")
-                    if not any(r.startswith("layout: definition") for r in flagged[a]):
+                    if not any(r.startswith("layout: definition") and not r.startswith("layout: definition drops")
+                               for r in flagged[a]):
                         stats["def_layout_" + {"l": "i64", "d": "double", "f": "float_order"}[why]] += 1
                     flagged[a].append("layout: definition %s vs Ghidra %s differ at %s" % (
                         "".join(d["kinds"]), "".join(gk), ",".join(bad)))
     # 2. calls: too few register arguments (args), layout vs the callee's definition (abi);
     # iterated because a fallback changes which definition a callee has
-    for it in range(8):
-        before = len(flagged)
-        for p, (defs, calls) in info.items():
-            owners = [a for a in by_path[p]]
-            if all(a in flagged for a in owners):
-                continue
-            weak_exports = {"func_" + a.upper() for a in owners}
-            for caller, callee, kinds, sret in calls:
-                local = defs.get(callee)
-                if local is not None and (local["internal"] or callee not in weak_exports):
-                    # direct call binds to a locally-bound definition (static/internal, or
-                    # localized by build_decomp.py because its name is not an exact weak
-                    # func_<ADDR> export); interposable weak func_<ADDR> exports stay checked below
-                    if abi and sret != local["sret"]:
-                        for a in owners:
-                            if not any(r.startswith("sret: call") for r in flagged[a]):
-                                stats["call_sret"] += 1
-                            flagged[a].append("sret: call %s -> local %s %s, local definition %s" % (
-                                callee, callee,
-                                "returns a struct by value (hidden pointer)" if sret else "passes no hidden pointer",
-                                "with one" if local["sret"] else "without one"))
+    def call_pass():
+        for it in range(8):
+            before = len(flagged)
+            for p, (defs, calls) in info.items():
+                owners = [a for a in by_path[p]]
+                if all(a in flagged for a in owners):
                     continue
-                x = resolve(callee)
-                if not x:
-                    continue
-                if args and x in lv:
-                    passed = regs_passed(kinds)
-                    if passed is not None:
-                        need = set(lv[x])
-                        miss = sorted(need - passed, key=lambda r: (r[0], int(r[1:])))
-                        if miss:
+                weak_exports = {"func_" + a.upper() for a in owners}
+                for caller, callee, kinds, sret in calls:
+                    local = defs.get(callee)
+                    if local is not None and (local["internal"] or callee not in weak_exports):
+                        # direct call binds to a locally-bound definition (static/internal, or
+                        # localized by build_decomp.py because its name is not an exact weak
+                        # func_<ADDR> export); interposable weak func_<ADDR> exports stay checked below
+                        if abi and sret != local["sret"]:
                             for a in owners:
-                                if a not in flagged or not any(r.startswith("args") for r in flagged[a]):
-                                    stats["call_args"] += 1
-                                flagged[a].append("args: %s -> func_%s passes %s, callee reads %s" % (
-                                    callee, x, "".join(kinds) or "nothing", ",".join(miss)))
-                if abi:
-                    cdef = mdef.get(x) if x in mdef and x not in flagged else None
-                    # Direct call sret check (`calls` omits indirect calls via function pointers):
-                    # a struct-returning call (hidden result pointer, popped by an i386 sret callee)
-                    # must reach a definition that returns it the same way: a Ghidra or native
-                    # definition takes the pointer as an ordinary argument (00339B54's Handle)
-                    if sret != bool(cdef and cdef["sret"]):
-                        for a in owners:
-                            if not any(r.startswith("sret: call") for r in flagged[a]):
-                                stats["call_sret"] += 1
-                            flagged[a].append("sret: call %s -> func_%s %s, %s definition %s" % (
-                                callee, x, "returns a struct by value (hidden pointer)" if sret else "passes no hidden pointer",
-                                "matched" if cdef else "Ghidra/native", "with one" if cdef and cdef["sret"] else "without one"))
-                    ck = cdef["kinds"] if cdef else (ghidra_kinds(sigs["func_" + x]) if "func_" + x in sigs else None)
-                    if ck is None:
+                                if not any(r.startswith("sret: call") for r in flagged[a]):
+                                    stats["call_sret"] += 1
+                                flagged[a].append("sret: call %s -> local %s %s, local definition %s" % (
+                                    callee, callee,
+                                    "returns a struct by value (hidden pointer)" if sret else "passes no hidden pointer",
+                                    "with one" if local["sret"] else "without one"))
                         continue
-                    mm, cm = loc_map(kinds), loc_map(ck)
-                    if mm is None or cm is None:
+                    x = resolve(callee)
+                    if not x:
                         continue
-                    bad = sorted(l for l in set(mm) & set(cm) if mm[l] != cm[l])
-                    if bad:
-                        for a in owners:
-                            if not any(r.startswith("layout: call") for r in flagged[a]):
-                                stats["call_layout"] += 1
-                            flagged[a].append("layout: call %s -> func_%s %s vs %s definition %s" % (
-                                callee, x, "".join(kinds), "matched" if cdef else "Ghidra", "".join(ck)))
-        if len(flagged) == before:
-            break
+                    if args and x in lv:
+                        passed = regs_passed(kinds)
+                        if passed is not None:
+                            need = set(lv[x])
+                            miss = sorted(need - passed, key=lambda r: (r[0], int(r[1:])))
+                            if miss:
+                                for a in owners:
+                                    if a not in flagged or not any(r.startswith("args") for r in flagged[a]):
+                                        stats["call_args"] += 1
+                                    flagged[a].append("args: %s -> func_%s passes %s, callee reads %s" % (
+                                        callee, x, "".join(kinds) or "nothing", ",".join(miss)))
+                    if abi:
+                        cdef = mdef.get(x) if x in mdef and x not in flagged else None
+                        # Direct call sret check (`calls` omits indirect calls via function pointers):
+                        # a struct-returning call (hidden result pointer, popped by an i386 sret callee)
+                        # must reach a definition that returns it the same way: a Ghidra or native
+                        # definition takes the pointer as an ordinary argument (00339B54's Handle)
+                        if sret != bool(cdef and cdef["sret"]):
+                            for a in owners:
+                                if not any(r.startswith("sret: call") for r in flagged[a]):
+                                    stats["call_sret"] += 1
+                                flagged[a].append("sret: call %s -> func_%s %s, %s definition %s" % (
+                                    callee, x, "returns a struct by value (hidden pointer)" if sret else "passes no hidden pointer",
+                                    "matched" if cdef else "Ghidra/native", "with one" if cdef and cdef["sret"] else "without one"))
+                        ck = cdef["kinds"] if cdef else (ghidra_kinds(sigs["func_" + x]) if "func_" + x in sigs else None)
+                        if ck is None:
+                            continue
+                        mm, cm = loc_map(kinds), loc_map(ck)
+                        if mm is None or cm is None:
+                            continue
+                        bad = sorted(l for l in set(mm) & set(cm) if mm[l] != cm[l])
+                        if bad:
+                            for a in owners:
+                                if not any(r.startswith("layout: call") for r in flagged[a]):
+                                    stats["call_layout"] += 1
+                                flagged[a].append("layout: call %s -> func_%s %s vs %s definition %s" % (
+                                    callee, x, "".join(kinds), "matched" if cdef else "Ghidra", "".join(ck)))
+            if len(flagged) == before:
+                break
+    call_pass()
+    # 3. definitions vs their own EU live-in registers (args): a definition that declares fewer
+    # register parameters than its ARM code reads at entry loses them on i386 (`void
+    # func_00521060() { func_00521064(); }` for a NOP that falls through with r0 = this;
+    # `void *heap;` standing in for the live-in r1 in 00496FEC). The call checks above only see
+    # what a definition passes on, and only when the callee's live-in set is right.
+    if args:
+        added = False
+        for a, d in sorted(mdef.items()):
+            if a in flagged or a in ALLOW_DEF_LIVEIN or a not in lv:
+                continue
+            passed = regs_passed(d["kinds"])
+            if passed is None:
+                continue
+            miss = sorted(set(r for r in lv[a] if r in INT_ARGS) - passed, key=lambda r: int(r[1:]))
+            if miss:
+                stats["def_args"] += 1
+                flagged[a].append("args: definition takes %s, EU code reads %s at entry (own live-in)" % (
+                    "".join(d["kinds"]) or "nothing", ",".join(miss)))
+                added = True
+        if added:
+            call_pass()  # the fallbacks change which definitions the matched callers bind to
     for a in flagged:  # dedupe
         flagged[a] = sorted(set(flagged[a]))
     stats["flagged"] = len(flagged)
@@ -429,6 +537,42 @@ def matched_sources():
     return {a: e["path"] for a, e in m.items() if e["status"] in ("honest", "hack") and users[e["path"]] == 1}
 
 
+RE_SNAP_DEF = re.compile(r"^(?!extern\b)(?!static\b)([A-Za-z_][\w \t*]*?[\s*])(func_[0-9A-F]{8})\s*\(([^;{}()]*)\)\s*\{?\s*$", re.M)
+RE_SNAP_EXT = re.compile(r"^extern\s+([^;()]*?[\s*])(func_[0-9A-F]{8})\s*\(([^;{}()]*)\)\s*;", re.M)
+
+
+def snapshot_sources(snap):
+    """{addr: path} of the snapshot's matched (not ghidra_fallback/) objects, as jobs.json lists them."""
+    out = {}
+    for path, addrs in json.load(open(os.path.join(snap, "jobs.json"))):
+        if not path.startswith("ghidra_fallback/"):
+            for a in addrs:
+                out[a] = path
+    return out
+
+
+def snapshot_sigs(snap):
+    """{func_X: 'ret func_X(params)'} from the snapshot's Ghidra texts (what the Ghidra-built callers
+    really use): the definition in the function's own file, else its most common extern declaration
+    across every Ghidra text; then build_decomp.SIG_OVERRIDES (the refresh gate's prototypes)."""
+    import glob
+    defs, exts = {}, collections.defaultdict(collections.Counter)
+    for f in glob.glob(os.path.join(snap, "src", "ghidra_fallback", "*", "*", "func_*.c")):
+        own = os.path.basename(f)[:-2]
+        t = open(f, encoding="utf-8", errors="replace").read()
+        for m in RE_SNAP_DEF.finditer(t):
+            if m.group(2) == own:
+                defs[own] = "%s %s(%s)" % (m.group(1).strip(), own, m.group(3).strip())
+        for m in RE_SNAP_EXT.finditer(t):
+            exts[m.group(2)]["%s %s(%s)" % (m.group(1).strip(), m.group(2), m.group(3).strip())] += 1
+    sigs = {k: c.most_common(1)[0][0] for k, c in exts.items()}
+    sigs.update(defs)
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import build_decomp as BD
+    sigs.update(BD.SIG_OVERRIDES)
+    return sigs
+
+
 def main():
     import argparse
     ap = argparse.ArgumentParser()
@@ -436,18 +580,29 @@ def main():
     ap.add_argument("--ir-dir", default=os.path.join(ROOT, "build", "matched_ir"))
     ap.add_argument("--decomp-out", default=os.path.join(ROOT, "build", "decomp"))
     ap.add_argument("--ghidra-dir", default=os.environ.get("ALBW_GHIDRA_DIR", os.path.join(ROOT, "build", "ghidra_analyzed3")))
+    ap.add_argument("--snapshot", help="check the snapshot's matched objects (e.g. decomp) against its own Ghidra "
+                    "prototypes; sources are read from --decomp-out (run tools/build_decomp.py --snapshot first)")
+    ap.add_argument("--fail", action="store_true", help="exit 1 when anything is flagged")
     a = ap.parse_args()
-    sys.path.insert(0, os.path.join(DEC, "tools"))
-    import import_ghidra
-    sigs = import_ghidra.signatures(a.ghidra_dir)
-    flagged, stats = check(matched_sources(), a.decomp_out, a.ir_dir, sigs)
+    if a.snapshot:
+        m = snapshot_sources(a.snapshot)
+        sigs = snapshot_sigs(a.snapshot)
+    else:
+        sys.path.insert(0, os.path.join(DEC, "tools"))
+        import import_ghidra
+        sigs = import_ghidra.signatures(a.ghidra_dir)
+        m = matched_sources()
+    flagged, stats = check(m, a.decomp_out, a.ir_dir, sigs)
     fam = collections.Counter()
-    m = matched_sources()
     for x, rs in flagged.items():
         fam["/".join(m[x].split("/")[1:3])] += 1
     json.dump({"stats": stats, "families": fam.most_common(), "flagged": flagged}, open(a.report, "w"), indent=1, sort_keys=True)
     print(json.dumps(stats, indent=1, sort_keys=True))
     print("families:", fam.most_common(15))
+    if a.fail and flagged:
+        for x in sorted(flagged):
+            print("FLAGGED %s %s: %s" % (x, m[x], "; ".join(flagged[x])))
+        sys.exit(1)
 
 
 if __name__ == "__main__":

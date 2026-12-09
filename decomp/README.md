@@ -14,8 +14,8 @@ mmaupas forks (`2fd61a92`). The port's own MIT license does not cover these file
 ## What the snapshot holds
 
 A gated mix of two upstream commits, not a plain copy of either: of the 26,219 objects in
-`jobs.json`, 17,697 are Ghidra versions (`src/ghidra_fallback/`) and 8,522 are matched sources,
-1,859 of them taken from upstream `10a229df` (2026-11-29) and 6,663 kept from the previous snapshot,
+`jobs.json`, 17,716 are Ghidra versions (`src/ghidra_fallback/`) and 8,503 are matched sources,
+1,840 of them taken from upstream `10a229df` (2026-11-29) and 6,663 kept from the previous snapshot,
 upstream `9b615ded`.
 
 An upstream `10a229df` change was taken only when it passed the port's gates: a single-file
@@ -26,12 +26,20 @@ callers), `tools/pmf_call_fix.py` and `tools/tests/stack_arg_hazard.py`, adds no
 keeps no game global in private native storage, defines no other global function that has an
 object of its own, and is not shadowed by an earlier decomp object. `native/` strong definitions
 continue to override weak matched symbols (`func_<ADDR>`) or `returns_this` (`func_<ADDR>__impl`)
-thunks: of the 1,859 accepted `10a229df` matches, 1,775 are selected in the final 32-bit link and
-84 (77 weak `func_<ADDR>` and 7 `returns_this` `__impl` definitions, including 26 in
+thunks: of the 1,840 accepted `10a229df` matches, 1,757 are selected in the final 32-bit link and
+83 (76 weak `func_<ADDR>` and 7 `returns_this` `__impl` definitions, including 27 in
 `native/compilefix/` and 9 in `native/game/`) are overridden by `native/`, just as 163 of the
 6,663 kept `9b615ded` matches are. 1,859 of 3,474 candidates passed (892 newer paths of a matched
 function, 10 `hack` matches made `honest`, 957 functions that were Ghidra versions); every other
-function keeps its previous source. These gates are compile-, link- and calling-convention checks:
+function keeps its previous source. 19 of the 957 were later returned to their Ghidra versions:
+18 one-instruction forwarders and `00496FEC` whose definitions declared fewer register parameters
+than their ARM code reads at entry (`void func_00521060() { func_00521064(); }` for a NOP that
+falls through with r0 = `this`, the PR #90 crash), which the argument check missed because
+`native/robust/tools/livein2.json` was stale against the audited address map. `matched_abi.py`
+now also checks each definition against its own live-in registers and the Ghidra prototype's
+register parameters (audited exceptions with ARM proof: `ALLOW_DEF_LIVEIN`), and
+`native/compilefix/func_00383DF8.c` replaces the `10a229df` match that passed an uninitialised
+`in_r1`. These gates are compile-, link- and calling-convention checks:
 they do not prove a match behaves like the game, and no snapshot function was run against the
 original.
 
@@ -54,8 +62,10 @@ converted for x86-64 (`tools/ptr32.py`), of matched functions that are layout-cr
 (pointer-sized words in game memory). `tools/build_decomp.py --snapshot decomp --arch x86_64`
 compiles them instead of the matched source; the 32-bit build never reads them.
 
-Only functions whose Ghidra version the previous snapshot had are bundled: 560 of the 4,335
-layout-critical distinct addresses / matched objects (4,344 job address entries). The other
+Only functions whose Ghidra version the previous snapshot had are bundled: 559 of the 4,334
+layout-critical distinct addresses / matched objects (4,343 job address entries; `00496FEC` left
+both counts when it returned to its Ghidra version, which is the same text as its former
+`ghidra_alt/00496FEC.c`). The other
 3,775 distinct addresses (3,775 objects: 3,402 kept matched sources and 373 of the `10a229df`
 matches; 3,784 job address entries) have no Ghidra version here, so the x86-64 build compiles their
 32-bit-layout matched source. A clean x86-64 build of the snapshot compiles and links as a

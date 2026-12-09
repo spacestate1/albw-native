@@ -405,5 +405,186 @@ class MatchedAbiSret(unittest.TestCase):
         self.assertEqual(st2["def_sret"], 1)
 
 
+class MatchedAbiOwnLivein(unittest.TestCase):
+    """The 00521060 class (PR #90 crash): a matched definition that declares fewer register
+    parameters than its ARM code reads at entry. `void func_00521060() { func_00521064(); }` is a
+    NOP falling through into 00521064 with r0 = this on ARM; on i386 func_00521064 read garbage."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.out = os.path.join(self.tmp.name, "out")
+        self.ir = os.path.join(self.tmp.name, "ir")
+        os.makedirs(os.path.join(self.out, "shared", "include"))
+        write(os.path.join(self.out, "src", "probe.c"), "int probe(void) { return 0; }\n")
+        if not matched_abi.make_ir("src/probe.c", self.out, self.ir):
+            self.skipTest("clang cannot emit i686 IR here (no i686 target / headers)")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_check(self, matched, livein, sigs=None, args=True, abi=False):
+        return matched_abi.check(matched, self.out, self.ir, sigs or {}, args=args, abi=abi, jobs=1,
+                                 livein=livein, log=lambda *_: None)
+
+    def test_nop_fallthrough_forwarder_flagged(self):
+        write(os.path.join(self.out, "src", "fwd.cpp"),
+              'extern "C" void func_00521064();\nextern "C" void func_00521060(){ func_00521064(); }\n')
+        # the callee's live-in set is what the stale table had ([]): the call check alone is blind
+        flagged, st = self.run_check({"00521060": "src/fwd.cpp"}, {"00521060": ["r0"], "00521064": []})
+        self.assertTrue(any(r.startswith("args: definition takes nothing, EU code reads r0") for r in
+                            flagged.get("00521060", [])), flagged)
+        self.assertEqual(st["def_args"], 1)
+        self.assertEqual(st["call_args"], 0)
+
+    def test_uninitialized_local_standing_in_for_live_in_flagged(self):
+        write(os.path.join(self.out, "src", "heap.c"),
+              "extern void *func_0010CEE0(unsigned n, void *heap, int a);\n"
+              "void func_00496FEC(char *a0) { void *heap; *(void **)(a0 + 0x38F0) = func_0010CEE0(0x22, heap, 4); }\n")
+        flagged, st = self.run_check({"00496FEC": "src/heap.c"},
+                                     {"00496FEC": ["r0", "r1"], "0010CEE0": ["r0", "r1", "r2"]})
+        self.assertTrue(any("EU code reads r1" in r for r in flagged.get("00496FEC", [])), flagged)
+        self.assertEqual(st["def_args"], 1)
+
+    def test_definition_covering_its_live_ins_not_flagged(self):
+        write(os.path.join(self.out, "src", "ok.c"), "int func_00521064(char *p) { return (*(unsigned *)(p + 0x39C) & 7) != 0; }\n")
+        flagged, st = self.run_check({"00521064": "src/ok.c"}, {"00521064": ["r0"]})
+        self.assertNotIn("00521064", flagged)
+        self.assertEqual(st["def_args"], 0)
+
+    def test_cpp_method_parameters_after_dereferenceable_counted(self):
+        # `this` is `ptr noundef nonnull align 4 dereferenceable(8) %0`: the old lazy RE_DEFINE
+        # stopped at its `)` and saw one parameter, so (this, r1) looked like it dropped r1
+        write(os.path.join(self.out, "src", "m.cpp"),
+              "struct Node { int a, b; void set(unsigned v); };\n"
+              "void Node::set(unsigned v) { a = (int)v; }\n"
+              'extern "C" void func_0057EA74(Node *n, unsigned v) { n->set(v); }\n')
+        flagged, st = self.run_check({"0057EA74": "src/m.cpp"}, {"0057EA74": ["r0", "r1"]})
+        self.assertNotIn("0057EA74", flagged)
+        defs, _ = matched_abi.parse_ir(os.path.join(self.ir, "src", "m.cpp.ll"))
+        self.assertEqual(defs["_ZN4Node3setEj"]["kinds"], ["i", "i"])
+
+    def test_dropped_ghidra_parameter_flagged(self):
+        write(os.path.join(self.out, "src", "drop.cpp"),
+              'extern "C" void func_00521064();\nextern "C" void func_00521060(){ func_00521064(); }\n')
+        flagged, st = self.run_check({"00521060": "src/drop.cpp"}, {}, args=False, abi=True,
+                                     sigs={"func_00521060": "bool func_00521060(int param_1)"})
+        self.assertTrue(any(r.startswith("layout: definition drops") for r in flagged.get("00521060", [])), flagged)
+        self.assertEqual(st["def_dropped"], 1)
+
+    def test_dropped_parameter_the_code_never_reads_not_flagged(self):
+        # Ghidra prototypes over-approximate (r2/r3 a function never reads): only a live-in counts
+        write(os.path.join(self.out, "src", "over.c"), "int func_0014D6CC(char *p) { return p[4]; }\n")
+        sig = {"func_0014D6CC": "int func_0014D6CC(int param_1,int param_2,int param_3,int param_4)"}
+        flagged, st = self.run_check({"0014D6CC": "src/over.c"}, {"0014D6CC": ["r0"]}, args=False, abi=True, sigs=sig)
+        self.assertNotIn("0014D6CC", flagged)
+        self.assertEqual(st["def_dropped"], 0)
+        flagged, st = self.run_check({"0014D6CC": "src/over.c"}, {"0014D6CC": ["r0", "r2"]}, args=False, abi=True, sigs=sig)
+        self.assertTrue(any("drops Ghidra register parameter(s) r2 " in r for r in flagged.get("0014D6CC", [])), flagged)
+
+    def test_binds_the_out_of_line_root_not_an_inline_member(self):
+        # 00270B6C: both methods carry the address; the build binds create() (pick_primary: the
+        # inline add() is inlined away), which takes r0-r3; binding add() flagged r2/r3 falsely
+        write(os.path.join(self.out, "src", "c.cpp"),
+              "struct Child; extern \"C\" unsigned func_0010CF28(unsigned, unsigned, unsigned);\n"
+              "struct Container_00270B6C { int count, max; Child **e;\n"
+              "  void add(Child *c) { if (count < max) e[count++] = c; }\n"
+              "  Child *create(unsigned heap, Child *init, unsigned owner); };\n"
+              "Child *Container_00270B6C::create(unsigned heap, Child *init, unsigned owner) {\n"
+              "  if (!func_0010CF28(0x70, heap, 4)) init = 0; add(init); return init; }\n")
+        flagged, st = self.run_check({"00270B6C": "src/c.cpp"}, {"00270B6C": ["r0", "r1", "r2", "r3"]})
+        self.assertNotIn("00270B6C", flagged)
+        self.assertEqual(st["def_args"], 0)
+
+    def test_allowlisted_address_not_flagged(self):
+        write(os.path.join(self.out, "src", "al.c"), "void func_00555CFC(char *p) { p[0] = 1; }\n")
+        flagged, _ = self.run_check({"00555CFC": "src/al.c"}, {"00555CFC": ["r0", "r2", "r3"]})
+        self.assertNotIn("00555CFC", flagged)
+        write(os.path.join(self.out, "src", "nal.c"), "void func_00555D00(char *p) { p[0] = 1; }\n")
+        flagged, _ = self.run_check({"00555D00": "src/nal.c"}, {"00555D00": ["r0", "r2", "r3"]})
+        self.assertIn("00555D00", flagged)
+
+
+class MatchedAbiAllowlist(unittest.TestCase):
+    """ALLOW_DEF_LIVEIN stays tight: every entry names a function whose livein2 entry still has
+    an entry read beyond r0 (otherwise the exception is stale and must go) and gives ARM proof."""
+
+    def test_entries_are_live_and_documented(self):
+        lv = json.load(open(os.path.join(ROOT, "native", "robust", "tools", "livein2.json")))
+        self.assertLessEqual(len(matched_abi.ALLOW_DEF_LIVEIN), 12)
+        for a, why in matched_abi.ALLOW_DEF_LIVEIN.items():
+            self.assertRegex(a, r"^[0-9A-F]{8}$")
+            self.assertIn(a, lv)
+            self.assertTrue(set(lv[a]["final"]) & {"r1", "r2", "r3"}, "%s: stale allowlist entry" % a)
+            self.assertIn("EU ", why)
+
+
+class DefineParams(unittest.TestCase):
+    def test_balanced_parameter_list(self):
+        line = ("define dso_local void @_ZN13Node_0057EA743setEj(ptr noundef nonnull align 4 "
+                "dereferenceable(64) %0, i32 noundef %1) #0 align 2 {")
+        m = matched_abi.RE_DEFINE.match(line)
+        self.assertIsNotNone(m)
+        params = matched_abi.split_top(matched_abi.define_params(line, m.end("name")))
+        self.assertEqual([matched_abi.arg_kind(p) for p in params], ["i", "i"])
+
+    def test_parse_ir_counts_all_parameters(self):
+        with tempfile.TemporaryDirectory() as d:
+            ll = os.path.join(d, "x.ll")
+            write(ll, "define dso_local noundef nonnull align 4 dereferenceable(40) ptr @_ZN7AnimArrixEi("
+                      "ptr noundef nonnull align 4 dereferenceable(24) %0, i32 noundef %1) #0 comdat align 2 {\n"
+                      "  ret ptr %0\n}\n")
+            defs, _ = matched_abi.parse_ir(ll)
+            self.assertEqual(defs["_ZN7AnimArrixEi"]["kinds"], ["i", "i"])
+
+
+class LiveinMemoryOperands(unittest.TestCase):
+    """native/robust/tools/livein.py: a load/store's address registers are read even when
+    capstone's regs_access() omits them (5.0.1: `ldr r0, [r0, #0x39c]` reads nothing)."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, os.path.join(ROOT, "native", "robust", "tools"))
+        import armregs
+        cls.armregs = armregs
+
+    def test_operand_text(self):
+        f = self.armregs.mem_operand_reads
+        self.assertEqual(f("r0, [r0, #0x39c]"), {"r0"})
+        self.assertEqual(f("r0, [r1, r2, lsl #2]"), {"r1", "r2"})
+        self.assertEqual(f("r0, [r1], r2"), {"r1", "r2"})
+        self.assertEqual(f("r2, r3, [r2]"), {"r2"})
+        self.assertEqual(f("r0, [pc, #8]"), {"pc"})
+        self.assertEqual(f("r0, [sp, #4]!"), {"sp"})
+        self.assertEqual(f("r0, r1, r2"), set())
+        self.assertEqual(f("r0!, {r1, r2}"), set())
+
+    def test_capstone_decoded_base_equals_destination(self):
+        try:
+            import capstone
+        except ImportError:
+            self.skipTest("no capstone")
+        md = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_ARM)
+        ins = next(md.disasm(bytes.fromhex("9c0390e5"), 0x52103C))  # EU 0052103C, USA 00521064
+        self.assertEqual((ins.mnemonic, ins.op_str), ("ldr", "r0, [r0, #0x39c]"))
+        self.assertIn("r0", self.armregs.mem_operand_reads(ins.op_str))
+
+    def test_table_has_00521064_reading_r0(self):
+        lv = json.load(open(os.path.join(ROOT, "native", "robust", "tools", "livein2.json")))
+        self.assertIn("r0", lv["00521064"]["final"])
+        self.assertIn("r0", lv["00521060"]["final"])
+
+
+class ExtraFunctionsNoMapCollision(unittest.TestCase):
+    def test_no_extra_eu_start_is_a_map_start(self):
+        emap = json.load(open(os.path.join(ROOT, "decomp", "eu_usa_map.json")))
+        extra = json.load(open(os.path.join(ROOT, "native", "extra_functions.json")))
+        map_eu = {int(v["eu"], 16) for v in emap.values()}
+        hits = sorted("%s -> EU %s" % (u, e) for u, e in extra.items() if int(e, 16) in map_eu)
+        self.assertEqual(hits, [], "native/extra_functions.json names EU starts the map already names")
+        eus = [int(e, 16) for e in extra.values()]
+        self.assertEqual(len(eus), len(set(eus)), "duplicate EU starts inside native/extra_functions.json")
+        self.assertFalse(set(extra) & set(emap), "an extra USA name is also a map USA name")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
