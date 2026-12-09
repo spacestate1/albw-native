@@ -53,9 +53,14 @@ class OpNewSize(unittest.TestCase):
             "void *operator new [] (unsigned int n);": "void *operator new [] (%s n);" % S,
             "void *operator new(unsigned int, void *p);": "void *operator new(%s, void *p);" % S,
             "void *operator new(const unsigned int n);": "void *operator new(const %s n);" % S,
-            "void *operator new(unsigned const int n);": "void *operator new(const %s n);" % S,
-            "void *operator new(unsigned int const n);": "void *operator new(const %s n);" % S,
+            "void *operator new(unsigned const int n);": "void *operator new(__SIZE_TYPE__ const n);",
+            "void *operator new(unsigned int const n);": "void *operator new(__SIZE_TYPE__ const n);",
             "void *operator new(u32 n = 4);": "void *operator new(%s n = 4);" % S,
+            "void *Foo::operator new(u32 n);": "void *Foo::operator new(%s n);" % S,
+            "void *operator new(int unsigned n);": "void *operator new(%s n);" % S,
+            "void *operator new(unsigned /* const marker */ int n);": "void *operator new(%s /* const marker */ n);" % S,
+            "void *operator new(unsigned\r\nint n);": "void *operator new(%s\r\n n);" % S,
+            "void *operator new(unsigned\r\n  int, void *p);": "void *operator new(%s\r\n  , void *p);" % S,
         }
         for src, want in cases.items():
             self.assertEqual(self.rw(src), want, src)
@@ -67,6 +72,9 @@ class OpNewSize(unittest.TestCase):
                 "void *operator new(__SIZE_TYPE__ n);",
                 "void *p = operator new(u32(n));",
                 "void *p = ::operator new(unsigned(n) + 4);",
+                "void *f(size_t u32, void *p) { return ::operator new(u32, p); }",
+                "void *f(size_t u32, void *p) { return operator new(u32, p); }",
+                "void *f(size_t u32, void *p) { return (void *)operator new(u32, p); }",
                 "void *operator new(u32x n);",
                 "void *operator new(unsigned short n);",
                 "// void *operator new(u32 n);",
@@ -83,9 +91,13 @@ class OpNewSize(unittest.TestCase):
         clang = shutil.which("clang")
         if not clang:
             self.skipTest("no clang")
-        src = ("typedef unsigned int u32;\nstruct Tag {};\n"
+        src = ("typedef unsigned int u32;\nstruct Tag {};\nstruct Tag2 {};\nstruct Tag3 {};\n"
                "void *operator new(u32 n, Tag);\nvoid *operator new[] (const unsigned int n, Tag);\n"
                "void *operator new(unsigned const int n, int, Tag);\n"
+               "void *operator new(unsigned /* const marker */ int n, Tag2);\n"
+               "void *operator new(unsigned\r\nint n, Tag3);\n"
+               "void *operator new(u32, void *p);\n"
+               "void *g(__SIZE_TYPE__ u32, void *p) { return ::operator new(u32, p); }\n"
                "void *f() { return operator new(u32(8), Tag()); }\n")
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "t.cpp")
@@ -122,22 +134,43 @@ class OpNewSize(unittest.TestCase):
             # idempotent: nothing left to rewrite, nothing touched
             self.assertEqual(build_decomp.snapshot_op_new_size(out), (0, 0))
 
+    def test_shared_include_and_cycle(self):
+        with tempfile.TemporaryDirectory() as out:
+            src = os.path.join(out, "src")
+            alloc = os.path.join(out, "shared", "include", "alloc.h")
+            write(alloc, "#pragma once\nvoid *operator new(u32 n, int h);\n")
+            write(os.path.join(src, "inc", "a.h"), '#pragma once\n#include "b.h"\n#include <alloc.h>\n')
+            write(os.path.join(src, "inc", "b.h"), '#pragma once\n#include "a.h"\n')
+            write(os.path.join(src, "c1.cpp"), '#include "inc/a.h"\nint c1() { return 1; }\n')
+            write(os.path.join(src, "c2.cpp"), '#include "inc/b.h"\nint c2() { return 2; }\n')
+            write(os.path.join(src, "c3.cpp"), '#include <alloc.h>\nint c3() { return 3; }\n')
+            write(os.path.join(src, "c4.cpp"), "int c4() { return 4; }\n")
+            old = time.time() - 1000
+            for base, _, files in os.walk(out):
+                for f in files:
+                    os.utime(os.path.join(base, f), (old, old))
+            self.assertEqual(build_decomp.snapshot_op_new_size(out), (1, 3))
+            for rel, newer in (("c1.cpp", True), ("c2.cpp", True), ("c3.cpp", True), ("c4.cpp", False)):
+                self.assertEqual(os.path.getmtime(os.path.join(src, rel)) > old + 1, newer, rel)
+            self.assertEqual(build_decomp.snapshot_op_new_size(out), (0, 0))
+
 
 class GenDataNotFunctions(unittest.TestCase):
     def test_fragments_never_function_pointers(self):
         self.assertIn("001AD3DC", not_functions.V4_NOT_FUNCTIONS)
+        self.assertIn("005158F4", not_functions.V4_NOT_FUNCTIONS)
         self.assertIs(build_decomp.V4_NOT_FUNCTIONS, not_functions.V4_NOT_FUNCTIONS)
         with tempfile.TemporaryDirectory() as d:
             m = os.path.join(d, "map.json")
             x = os.path.join(d, "extra.json")
             json.dump({"001AD3DC": {"eu": "001AD3BC"}, "001AD140": {"eu": "001AD120"},
-                       "0035005C": {"eu": "0035003C"}}, open(m, "w"))
+                       "0035005C": {"eu": "0035003C"}, "005158F4": {"eu": "005158CC"}}, open(m, "w"))
             json.dump({"005AD49C": "005AD470", "00600000": "005FFFE0"}, open(x, "w"))
             fn_of = gen_data.load_fn_of(m, x)
             self.assertEqual(fn_of, {0x001AD120: "func_001AD140", 0x005FFFE0: "func_00600000"})
             dec = os.path.join(d, "dec")
             os.makedirs(dec)
-            json.dump({"starts": [0x001AD3DC, 0x001AD140]}, open(os.path.join(dec, "funcs.json"), "w"))
+            json.dump({"starts": [0x001AD3DC, 0x001AD140, 0x005158F4]}, open(os.path.join(dec, "funcs.json"), "w"))
             self.assertEqual(gen_data.load_fn_of(None, None, dec), {0x001AD140: "func_001AD140"})
 
 
@@ -174,6 +207,18 @@ class MatchedAbiSret(unittest.TestCase):
         self.assertTrue(any(r.startswith("sret:") for r in flagged.get("00200300", [])), flagged)
         self.assertTrue(any(r.startswith("sret: call") for r in flagged.get("00200400", [])), flagged)
         self.assertEqual(st["call_sret"], 2)
+
+    def test_internal_sret_helper_not_flagged(self):
+        S3 = "struct S { int a, b, c; };\n"
+        write(os.path.join(self.out, "src", "e.c"),
+              S3 + "static struct S func_00100048(int x) { struct S s = {x, x, x}; return s; }\n"
+              "int func_00200500(int x) { return func_00100048(x).a; }\n")
+        matched = {"00200500": "src/e.c"}
+        sigs = {"func_00100048": "void func_00100048(int *out, int x)"}
+        flagged, st = matched_abi.check(matched, self.out, os.path.join(self.tmp.name, "ir"), sigs, args=False, abi=True,
+                                        jobs=1, livein={}, log=lambda *_: None)
+        self.assertNotIn("00200500", flagged)
+        self.assertEqual(st["call_sret"], 0)
 
 
 if __name__ == "__main__":

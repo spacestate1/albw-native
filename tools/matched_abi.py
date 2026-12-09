@@ -23,7 +23,9 @@ can lose information the ARM calling convention carried implicitly:
            (the caller's stack is off by 4 after the call).
 
 Every check works on clang's LLVM IR of the source (exact argument types after C/C++ rules,
-`this` explicit), produced with the build's own flags.
+`this` explicit), produced with the build's own flags. Call checks (`args`, `layout`, `sret`)
+inspect direct IR calls (`@symbol(...)`) only; indirect calls through function pointers are not
+statically resolved here.
 
   python3 tools/matched_abi.py [--report build/matched_abi.json]   (report only; ~3-5 min)
 
@@ -346,6 +348,19 @@ def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein
                 continue
             for caller, callee, kinds, sret in calls:
                 x = resolve(callee)
+                local = defs.get(callee)
+                if local is not None and (local["internal"] or x not in by_path[p]):
+                    # direct call binds to a same-file definition (static/internal, or a non-primary
+                    # helper localized by build_decomp.py), never to an external func_<x>
+                    if abi and sret != local["sret"]:
+                        for a in owners:
+                            if not any(r.startswith("sret: call") for r in flagged[a]):
+                                stats["call_sret"] += 1
+                            flagged[a].append("sret: call %s -> local %s %s, local definition %s" % (
+                                callee, callee,
+                                "returns a struct by value (hidden pointer)" if sret else "passes no hidden pointer",
+                                "with one" if local["sret"] else "without one"))
+                    continue
                 if not x:
                     continue
                 if args and x in lv:
@@ -361,6 +376,7 @@ def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein
                                     callee, x, "".join(kinds) or "nothing", ",".join(miss)))
                 if abi:
                     cdef = mdef.get(x) if x in mdef and x not in flagged else None
+                    # Direct call sret check (`calls` omits indirect calls via function pointers):
                     # a struct-returning call (hidden result pointer, popped by an i386 sret callee)
                     # must reach a definition that returns it the same way: a Ghidra or native
                     # definition takes the pointer as an ordinary argument (00339B54's Handle)

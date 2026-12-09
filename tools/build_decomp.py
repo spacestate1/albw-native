@@ -59,23 +59,44 @@ RE_TLS = re.compile(r"__asm\s*\{\s*mrc\s+p15\s*,\s*0\s*,\s*(\w+)\s*,\s*c13\s*,\s
 RE_ASM_BLOCK = re.compile(r"__asm\s*\{[^{}]*\}")
 RE_REG_PIN = re.compile(r"__asm\s*\(\s*\"r\d+\"\s*\)")
 # the size parameter of an operator new / new[] declaration or definition typed with the 3DS's 32-bit
-# size type (`unsigned [int]`, `u32`, `uint32_t`, `const` before or after): not a call such as
-# `operator new(u32(n))` (the type must be followed by `,`, `)` or a parameter name), never `unsigned
-# long` / `short` / `char`. Matched against a masked text (op_new_size: comments and literals blank).
-RE_OP_NEW = re.compile(r"\boperator\s+new\s*(?:\[\s*\]\s*)?\(\s*"
-                       r"(?P<type>(?:const\s+)?(?:unsigned(?:\s+const)?(?:\s+int)?|u32|uint32_t)\b(?:\s+const\b)?)"
-                       r"(?=\s*[,)]|\s*(?!(?:const|int|long|short|char|signed|unsigned)\b)[A-Za-z_]\w*\s*(?:[,)=]|\[))")
+# size type (`unsigned [int]`, `int unsigned`, `u32`, `uint32_t`, `const` before or after): requires
+# the `void *` return type (optional `Class::` qualifier) so call expressions like
+# `::operator new(u32, p)` or `operator new(u32(n))` never match, and never `unsigned long` /
+# `short` / `char`. Matched against a masked text (op_new_size: comments and literals blank).
+RE_OP_NEW = re.compile(
+    r"\bvoid\s*\*\s*(?:[A-Za-z_]\w*\s*::\s*)*operator\s+new\s*(?:\[\s*\]\s*)?\(\s*"
+    r"(?P<type>(?:const\s+)?(?:unsigned(?:\s+const)?(?:\s+int)?|int(?:\s+const)?\s+unsigned|u32|uint32_t)\b(?:\s+const\b)?)"
+    r"(?=\s*[,)]|\s*(?!(?:const|int|long|short|char|signed|unsigned)\b)[A-Za-z_]\w*\s*(?:[,)=]|\[))"
+)
+RE_SIZE_TOK = re.compile(r"\b(?:unsigned|int|u32|uint32_t)\b")
+
+
+def _replace_op_new_type(seg, mseg):
+    """Replace the 1-2 size-type tokens inside seg (located via masked mseg) with __SIZE_TYPE__,
+    keeping const, comments, and embedded newlines (including CRLF) intact."""
+    toks = list(RE_SIZE_TOK.finditer(mseg))
+    out = seg
+    if len(toks) == 2:
+        s, e = toks[1].span()
+        ls = s
+        while ls > 0 and out[ls - 1] in " \t":
+            ls -= 1
+        if ls < s and (ls == 0 or out[ls - 1] != "\n"):
+            s = ls
+        out = out[:s] + out[e:]
+    s, e = toks[0].span()
+    return out[:s] + "__SIZE_TYPE__" + out[e:]
 
 
 def op_new_size(text):
-    """(text with every RE_OP_NEW size type made __SIZE_TYPE__ (const kept), number of rewrites);
-    comments and string / character literals are never touched, every other byte is kept."""
+    """(text with every RE_OP_NEW size type made __SIZE_TYPE__ (const, comments and newlines kept),
+    number of rewrites); comments and string / character literals are never touched."""
     if "operator" not in text:
         return text, 0
     masked = pmf_call_fix.mask_source(text)
     spans = [m.span("type") for m in RE_OP_NEW.finditer(masked)]
     for a, b in reversed(spans):
-        text = text[:a] + ("const __SIZE_TYPE__" if re.search(r"\bconst\b", text[a:b]) else "__SIZE_TYPE__") + text[b:]
+        text = text[:a] + _replace_op_new_type(text[a:b], masked[a:b]) + text[b:]
     return text, len(spans)
 RE_HEX_E = re.compile(r"(0[xX][0-9a-fA-F]*[eE])([+-])")
 
@@ -1180,72 +1201,74 @@ def snapshot_layout_fallback(snap, res, nproc, build=None, log=print, localize=N
 
 SRC_EXT = (".c", ".cpp", ".cc", ".cxx")
 HDR_EXT = (".h", ".hpp", ".inc", ".inl")
-RE_QINCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*"([^"]+)"', re.M)
+RE_INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*(["<])([^">]+)[">]', re.M)
 
 
 def snapshot_op_new_size(out):
-    """64-bit snapshot build: the snapshot's C++ texts (sources and headers under out/src) declare
-    operator new / new[] with the 3DS's 32-bit size type (`u32`, `unsigned int`: size_t on i386, so
-    the 32-bit build and the exported texts keep it), which clang rejects on x86-64 ("'operator new'
-    takes type size_t ('unsigned long') as 1st parameter": 399 sources of the 9b615ded snapshot never
-    compiled for x86-64). Rewritten in the build tree only (op_new_size), byte for byte otherwise
-    (line endings included). A rewritten source is newer than its object; every source that reaches a
-    rewritten header through quoted includes (its own directory, out/shared/include) is touched, so
-    its cached object is rebuilt too (build_one compares the source with the object only).
+    """64-bit snapshot build: the snapshot's C++ texts (sources and headers under out/src and
+    out/shared/include) declare operator new / new[] with the 3DS's 32-bit size type (`u32`,
+    `unsigned int`: size_t on i386, so the 32-bit build and the exported texts keep it), which clang
+    rejects on x86-64 ("'operator new' takes type size_t ('unsigned long') as 1st parameter": 399
+    sources of the 9b615ded snapshot never compiled for x86-64). Rewritten in the build tree only
+    (op_new_size), keeping comments and line endings intact. A rewritten source is newer than its
+    object; every source that reaches a rewritten header through quoted or angled includes (its own
+    directory or out/shared/include) is discovered via reverse-include BFS (cycle-safe) and touched,
+    so its cached object is rebuilt too (build_one compares the source with the object only).
     Returns (texts rewritten, includers touched)."""
     src_root = os.path.join(out, "src")
-    n, headers, sources = 0, set(), []
-    for base, _, files in os.walk(src_root):
-        for f in files:
-            if not f.endswith(SRC_EXT + HDR_EXT):
-                continue
-            p = os.path.join(base, f)
-            if f.endswith(SRC_EXT):
-                sources.append(p)
-            with open(p, encoding="latin-1", newline="") as fh:
-                text = fh.read()
-            if "operator" not in text:
-                continue
-            new, k = op_new_size(text)
-            if k:
-                with open(p, "w", encoding="latin-1", newline="") as fh:
-                    fh.write(new)
-                n += 1
-                if f.endswith(HDR_EXT):
-                    headers.add(os.path.normpath(p))
+    inc_root = os.path.join(out, "shared", "include")
+    n, headers, rewritten, sources, all_files = 0, set(), set(), [], []
+    for root, collect_src in ((src_root, True), (inc_root, False)):
+        if not os.path.isdir(root):
+            continue
+        for base, _, files in os.walk(root):
+            for f in files:
+                if not f.endswith(SRC_EXT + HDR_EXT):
+                    continue
+                p = os.path.normpath(os.path.join(base, f))
+                all_files.append(p)
+                if collect_src and f.endswith(SRC_EXT):
+                    sources.append(p)
+                with open(p, encoding="latin-1", newline="") as fh:
+                    text = fh.read()
+                if "operator" not in text:
+                    continue
+                new, k = op_new_size(text)
+                if k:
+                    with open(p, "w", encoding="latin-1", newline="") as fh:
+                        fh.write(new)
+                    n += 1
+                    rewritten.add(p)
+                    if f.endswith(HDR_EXT):
+                        headers.add(p)
     touched = 0
     if headers:
-        inc_dirs = [os.path.join(out, "shared", "include")]
-        memo = {}
-
-        def reaches(path, stack):
-            """True if path (a source or header) includes a rewritten header, directly or not"""
-            path = os.path.normpath(path)
-            if path in memo:
-                return memo[path]
-            if path in stack:
-                return False
-            stack.add(path)
-            hit = False
+        inc_dirs = [inc_root] if os.path.isdir(inc_root) else []
+        rev = collections.defaultdict(set)
+        for p in all_files:
             try:
-                with open(path, encoding="latin-1", newline="") as fh:
-                    names = RE_QINCLUDE.findall(fh.read())
+                with open(p, encoding="latin-1", newline="") as fh:
+                    includes = RE_INCLUDE.findall(fh.read())
             except OSError:
-                names = []
-            for name in names:
-                for d in [os.path.dirname(path)] + inc_dirs:
+                continue
+            p_dir = os.path.dirname(p)
+            for delim, name in includes:
+                dirs = ([p_dir] + inc_dirs) if delim == '"' else inc_dirs
+                for d in dirs:
                     h = os.path.normpath(os.path.join(d, name))
                     if os.path.isfile(h):
-                        if h in headers or reaches(h, stack):
-                            hit = True
+                        rev[h].add(p)
                         break
-                if hit:
-                    break
-            stack.discard(path)
-            memo[path] = hit
-            return hit
+        dirty = set(headers)
+        q = collections.deque(headers)
+        while q:
+            h = q.popleft()
+            for dep in rev.get(h, ()):
+                if dep not in dirty:
+                    dirty.add(dep)
+                    q.append(dep)
         for p in sources:
-            if reaches(p, set()):
+            if p in dirty and p not in rewritten:
                 os.utime(p)
                 touched += 1
     return n, touched
