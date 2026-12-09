@@ -310,7 +310,6 @@ def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein
     mdef_cands = {}
     primaries = collections.defaultdict(set)
     for p, (defs, calls) in info.items():
-        called = {callee for caller, callee, _, _ in calls if caller != callee}
         for a in by_path[p]:
             ext = {n: d for n, d in defs.items() if not d["internal"]}
             exact = ["func_" + a] if ("func_" + a) in ext else []
@@ -318,10 +317,8 @@ def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein
             if not cand and len(ext) == 1:
                 cand = list(ext)
             if cand:
-                sym = sorted(cand, key=len)[0]
-                roots = [n for n in cand if n not in called] if len(cand) > 1 else []
-                possible = sorted({sym, *roots}, key=len)
-                mdef[a] = ext[sym]
+                possible = sorted(cand, key=lambda n: (len(n), n))
+                mdef[a] = ext[possible[0]]
                 mdef_cands[a] = [ext[n] for n in possible]
                 primaries[p].update(possible)
     flagged = collections.defaultdict(list)

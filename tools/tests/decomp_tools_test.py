@@ -313,6 +313,40 @@ class MatchedAbiSret(unittest.TestCase):
         self.assertTrue(any(r.startswith("sret:") for r in flagged.get("0010004C", [])), flagged)
         self.assertEqual(st["def_sret"], 2)
 
+    def test_three_candidate_middle_sret_and_deterministic_layout_stats(self):
+        S3 = "struct S { int a, b, c; };\n"
+        write(os.path.join(self.out, "src", "i.c"),
+              S3 + "int f_00100050(int x) { return x; }\n"
+              "struct S fn_00100050(int x) { struct S s = {x, x, x}; return s; }\n"
+              "int call_0x00100050(int x) { return f_00100050(x) + fn_00100050(x).a; }\n")
+        matched = {"00100050": "src/i.c"}
+        sigs = {"func_00100050": "int func_00100050(int x)"}
+        flagged, st = matched_abi.check(matched, self.out, os.path.join(self.tmp.name, "ir"), sigs, args=False, abi=True,
+                                        jobs=1, livein={}, log=lambda *_: None)
+        self.assertTrue(any(r.startswith("sret:") for r in flagged.get("00100050", [])), flagged)
+        self.assertEqual(st["def_sret"], 1)
+
+        write(os.path.join(self.out, "src", "j.c"),
+              "int f_00100054(long long b) { return (int)b; }\n"
+              "int g_00100054(int a, double b) { return a + (int)b; }\n")
+        ir_dir = os.path.join(self.tmp.name, "ir")
+        probe_script = (
+            "import json, sys; sys.path.insert(0, %r); import matched_abi; "
+            "f, s = matched_abi.check({'00100054': 'src/j.c'}, %r, %r, "
+            "{'func_00100054': 'int func_00100054(double a, long long b, int c)'}, "
+            "args=False, abi=True, jobs=1, livein={}, log=lambda *_: None); "
+            "print(json.dumps({'flagged': f, 'stats': dict(s)}, sort_keys=True))"
+            % (os.path.join(ROOT, "tools"), self.out, ir_dir)
+        )
+        runs = []
+        for seed in ("1", "3"):
+            env = dict(os.environ, PYTHONHASHSEED=seed)
+            r = subprocess.run([sys.executable, "-c", probe_script], capture_output=True, text=True, env=env, check=True)
+            runs.append(json.loads(r.stdout))
+        self.assertEqual(runs[0], runs[1])
+        self.assertEqual(runs[0]["stats"].get("def_layout_i64"), 1)
+        self.assertEqual(runs[0]["stats"].get("def_layout_double", 0), 0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
