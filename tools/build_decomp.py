@@ -1211,13 +1211,13 @@ def snapshot_op_new_size(out):
     rejects on x86-64 ("'operator new' takes type size_t ('unsigned long') as 1st parameter": 399
     sources of the 9b615ded snapshot never compiled for x86-64). Rewritten in the build tree only
     (op_new_size), keeping comments and line endings intact. A rewritten source is newer than its
-    object; every source that reaches a rewritten header through quoted or angled includes (its own
-    directory or out/shared/include) is discovered via reverse-include BFS (cycle-safe) and touched,
-    so its cached object is rebuilt too (build_one compares the source with the object only).
+    object; every source that reaches a rewritten header under build_one's exact `-I out/shared/include
+    -I <source dir>` include search order (quoted or angled, cycle-safe) is touched, so its cached
+    object is rebuilt too (build_one compares the source with the object only).
     Returns (texts rewritten, includers touched)."""
     src_root = os.path.join(out, "src")
     inc_root = os.path.join(out, "shared", "include")
-    n, headers, rewritten, sources, all_files = 0, set(), set(), [], []
+    n, headers, rewritten, sources = 0, set(), set(), []
     for root, collect_src in ((src_root, True), (inc_root, False)):
         if not os.path.isdir(root):
             continue
@@ -1226,7 +1226,6 @@ def snapshot_op_new_size(out):
                 if not f.endswith(SRC_EXT + HDR_EXT):
                     continue
                 p = os.path.normpath(os.path.join(base, f))
-                all_files.append(p)
                 if collect_src and f.endswith(SRC_EXT):
                     sources.append(p)
                 with open(p, encoding="latin-1", newline="") as fh:
@@ -1244,43 +1243,54 @@ def snapshot_op_new_size(out):
     touched = 0
     if headers:
         inc_dirs = [inc_root] if os.path.isdir(inc_root) else []
-        hdr_dirs = sorted({os.path.dirname(h) for h in headers})
-        rev = collections.defaultdict(set)
-        for p in all_files:
-            try:
-                with open(p, encoding="latin-1", newline="") as fh:
-                    includes = RE_INCLUDE.findall(fh.read())
-            except OSError:
+        inc_cache = {}
+        exists_cache = {}
+
+        def get_includes(path):
+            res = inc_cache.get(path)
+            if res is None:
+                try:
+                    with open(path, encoding="latin-1", newline="") as fh:
+                        res = RE_INCLUDE.findall(fh.read())
+                except OSError:
+                    res = []
+                inc_cache[path] = res
+            return res
+
+        def is_file(path):
+            ok = exists_cache.get(path)
+            if ok is None:
+                ok = os.path.isfile(path)
+                exists_cache[path] = ok
+            return ok
+
+        for src in sources:
+            if src in rewritten:
                 continue
-            p_dir = os.path.dirname(p)
-            for delim, name in includes:
-                # build_one passes `-I out/shared/include -I <source dir>`: quoted includes check
-                # the includer's directory first; angled includes check shared/include then local dir.
-                dirs = ([p_dir] + inc_dirs) if delim == '"' else (inc_dirs + [p_dir])
-                found = False
-                for d in dirs:
-                    h = os.path.normpath(os.path.join(d, name))
-                    if os.path.isfile(h):
-                        rev[h].add(p)
-                        found = True
+            src_dir = os.path.dirname(src)
+            seen = {src}
+            q = collections.deque([src])
+            hit = False
+            while q and not hit:
+                cur = q.popleft()
+                cur_dir = os.path.dirname(cur)
+                for delim, name in get_includes(cur):
+                    # Exact build_one search order (`-I out/shared/include -I <src_dir>`):
+                    # quoted includes check cur_dir first; angled includes check shared/include then src_dir.
+                    dirs = ([cur_dir] + inc_dirs + [src_dir]) if delim == '"' else (inc_dirs + [src_dir])
+                    for d in dirs:
+                        h = os.path.normpath(os.path.join(d, name))
+                        if is_file(h):
+                            if h in headers:
+                                hit = True
+                            elif h not in seen:
+                                seen.add(h)
+                                q.append(h)
+                            break
+                    if hit:
                         break
-                if not found:
-                    # transitive header including a file resolved via the root TU's -I <source dir>
-                    for hd in hdr_dirs:
-                        h = os.path.normpath(os.path.join(hd, name))
-                        if h in headers:
-                            rev[h].add(p)
-        dirty = set(headers)
-        q = collections.deque(headers)
-        while q:
-            h = q.popleft()
-            for dep in rev.get(h, ()):
-                if dep not in dirty:
-                    dirty.add(dep)
-                    q.append(dep)
-        for p in sources:
-            if p in dirty and p not in rewritten:
-                os.utime(p)
+            if hit:
+                os.utime(src)
                 touched += 1
     return n, touched
 

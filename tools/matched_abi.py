@@ -307,6 +307,7 @@ def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein
     stats = collections.Counter(ir_failed=sum(1 for v in lls.values() if not v))
     # the definition of each matched address
     mdef = {}
+    mdef_cands = {}
     primaries = collections.defaultdict(set)
     for p, (defs, calls) in info.items():
         called = {callee for caller, callee, _, _ in calls if caller != callee}
@@ -316,37 +317,40 @@ def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein
             cand = exact or [n for n in ext if resolve(n) == a] or [n for n in ext if a.upper() in n.upper()]
             if not cand and len(ext) == 1:
                 cand = list(ext)
-            if len(cand) > 1:
-                roots = [n for n in cand if n not in called]
-                if roots:
-                    cand = roots
             if cand:
                 sym = sorted(cand, key=len)[0]
+                roots = [n for n in cand if n not in called] if len(cand) > 1 else []
+                possible = sorted({sym, *roots}, key=len)
                 mdef[a] = ext[sym]
-                primaries[p].add(sym)
+                mdef_cands[a] = [ext[n] for n in possible]
+                primaries[p].update(possible)
     flagged = collections.defaultdict(list)
     # 1. definitions vs the Ghidra prototype (what Ghidra callers pass) + sret
     if abi:
-        for a, d in mdef.items():
-            if d["sret"]:
+        for a, cands in mdef_cands.items():
+            if any(d["sret"] for d in cands):
                 flagged[a].append("sret: struct returned by value (i386 hidden pointer popped by the callee)")
                 stats["def_sret"] += 1
             g = sigs.get("func_" + a)
             gk = ghidra_kinds(g) if g else None
             if gk is None:
                 continue
-            mm, gm = loc_map(d["kinds"]), loc_map(gk)
-            if mm is None or gm is None:
-                if "b" in d["kinds"]:
-                    flagged[a].append("layout: by-value aggregate parameter")
-                    stats["def_byval"] += 1
-                continue
-            bad = sorted(l for l in set(mm) & set(gm) if mm[l] != gm[l])
-            if bad:
-                why = "l" if "l" in d["kinds"] else ("d" if "d" in d["kinds"] else "f")
-                flagged[a].append("layout: definition %s vs Ghidra %s differ at %s" % (
-                    "".join(d["kinds"]), "".join(gk), ",".join(bad)))
-                stats["def_layout_" + {"l": "i64", "d": "double", "f": "float_order"}[why]] += 1
+            gm = loc_map(gk)
+            for d in cands:
+                mm = loc_map(d["kinds"])
+                if mm is None or gm is None:
+                    if "b" in d["kinds"]:
+                        if not any(r.startswith("layout: by-value") for r in flagged[a]):
+                            stats["def_byval"] += 1
+                        flagged[a].append("layout: by-value aggregate parameter")
+                    continue
+                bad = sorted(l for l in set(mm) & set(gm) if mm[l] != gm[l])
+                if bad:
+                    why = "l" if "l" in d["kinds"] else ("d" if "d" in d["kinds"] else "f")
+                    if not any(r.startswith("layout: definition") for r in flagged[a]):
+                        stats["def_layout_" + {"l": "i64", "d": "double", "f": "float_order"}[why]] += 1
+                    flagged[a].append("layout: definition %s vs Ghidra %s differ at %s" % (
+                        "".join(d["kinds"]), "".join(gk), ",".join(bad)))
     # 2. calls: too few register arguments (args), layout vs the callee's definition (abi);
     # iterated because a fallback changes which definition a callee has
     for it in range(8):

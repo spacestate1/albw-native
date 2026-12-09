@@ -192,6 +192,33 @@ class OpNewSize(unittest.TestCase):
             self.assertEqual(build_decomp.snapshot_op_new_size(out), (1, 1))
             self.assertTrue(os.path.getmtime(os.path.join(src, "dirA", "consumer.cpp")) > old + 1)
 
+    def test_transitive_angled_shadowing_and_relay(self):
+        with tempfile.TemporaryDirectory() as out:
+            src = os.path.join(out, "src")
+            write(os.path.join(src, "dirA", "alloc.h"), "#pragma once\nvoid *operator new(u32 n, int h);\n")
+            write(os.path.join(src, "dirB", "alloc.h"), "#pragma once\nint unchanged_shadow;\n")
+            write(os.path.join(src, "dirB", "mid.h"), "#pragma once\n#include <alloc.h>\n")
+            write(os.path.join(src, "dirA", "probe.cpp"), '#include "../dirB/mid.h"\nint p() { return 1; }\n')
+            old = time.time() - 1000
+            for base, _, files in os.walk(out):
+                for f in files:
+                    os.utime(os.path.join(base, f), (old, old))
+            self.assertEqual(build_decomp.snapshot_op_new_size(out), (1, 1))
+            self.assertTrue(os.path.getmtime(os.path.join(src, "dirA", "probe.cpp")) > old + 1)
+
+        with tempfile.TemporaryDirectory() as out:
+            src = os.path.join(out, "src")
+            write(os.path.join(src, "dirA", "alloc.h"), "#pragma once\nvoid *operator new(u32 n, int h);\n")
+            write(os.path.join(src, "dirA", "relay.h"), '#pragma once\n#include "alloc.h"\n')
+            write(os.path.join(src, "dirB", "mid.h"), "#pragma once\n#include <relay.h>\n")
+            write(os.path.join(src, "dirA", "probe.cpp"), '#include "../dirB/mid.h"\nint p() { return 1; }\n')
+            old = time.time() - 1000
+            for base, _, files in os.walk(out):
+                for f in files:
+                    os.utime(os.path.join(base, f), (old, old))
+            self.assertEqual(build_decomp.snapshot_op_new_size(out), (1, 1))
+            self.assertTrue(os.path.getmtime(os.path.join(src, "dirA", "probe.cpp")) > old + 1)
+
 
 class GenDataNotFunctions(unittest.TestCase):
     def test_fragments_never_function_pointers(self):
@@ -269,6 +296,22 @@ class MatchedAbiSret(unittest.TestCase):
                                         jobs=1, livein={}, log=lambda *_: None)
         self.assertNotIn("00100048", flagged)
         self.assertEqual(st["call_sret"], 0)
+
+    def test_ambiguous_primary_sret_still_flagged(self):
+        S3 = "struct S { int a, b, c; };\n"
+        write(os.path.join(self.out, "src", "g.c"),
+              S3 + "struct S f_00100048(int x) { struct S s = {x, x, x}; return s; }\n"
+              "int call_0x00100048(int x) { return f_00100048(x).a; }\n")
+        write(os.path.join(self.out, "src", "h.c"),
+              S3 + "int f_0010004C(int x) { return x; }\n"
+              "struct S call_0x0010004C(int x) { struct S s = {f_0010004C(x), 0, 0}; return s; }\n")
+        matched = {"00100048": "src/g.c", "0010004C": "src/h.c"}
+        sigs = {"func_00100048": "int func_00100048(int x)", "func_0010004C": "int func_0010004C(int x)"}
+        flagged, st = matched_abi.check(matched, self.out, os.path.join(self.tmp.name, "ir"), sigs, args=False, abi=True,
+                                        jobs=1, livein={}, log=lambda *_: None)
+        self.assertTrue(any(r.startswith("sret:") for r in flagged.get("00100048", [])), flagged)
+        self.assertTrue(any(r.startswith("sret:") for r in flagged.get("0010004C", [])), flagged)
+        self.assertEqual(st["def_sret"], 2)
 
 
 if __name__ == "__main__":
