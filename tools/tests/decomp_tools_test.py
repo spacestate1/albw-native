@@ -383,6 +383,27 @@ class MatchedAbiSret(unittest.TestCase):
         self.assertNotIn("003F7CC8", flagged)
         self.assertEqual(st["call_args"], 1)
 
+    def test_static_func_addr_is_internal_and_does_not_hide_primary(self):
+        S3 = "struct S { int a, b, c; };\n"
+        write(os.path.join(self.out, "src", "o.c"),
+              "static int func_003F7CC4(int a) { return a + 1; }\n"
+              "int f_003F7CC4(int a, int b) { return func_003F7CC4(a) + b; }\n")
+        write(os.path.join(self.out, "src", "p.c"),
+              S3 + "static int func_003F7CCC(int a) { return a + 1; }\n"
+              "struct S f_003F7CCC(int a) { struct S s = {func_003F7CCC(a), a, 0}; return s; }\n")
+        ir_dir = os.path.join(self.tmp.name, "ir")
+        flagged, st = matched_abi.check(
+            {"003F7CC4": "src/o.c"}, self.out, ir_dir, {}, args=True, abi=False,
+            jobs=1, livein={"003F7CC4": ["r0", "r1"]}, log=lambda *_: None)
+        self.assertNotIn("003F7CC4", flagged)
+        self.assertEqual(st["call_args"], 0)
+
+        flagged2, st2 = matched_abi.check(
+            {"003F7CCC": "src/p.c"}, self.out, ir_dir, {"func_003F7CCC": "int func_003F7CCC(int a)"},
+            args=False, abi=True, jobs=1, livein={}, log=lambda *_: None)
+        self.assertTrue(any(r.startswith("sret:") for r in flagged2.get("003F7CCC", [])), flagged2)
+        self.assertEqual(st2["def_sret"], 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

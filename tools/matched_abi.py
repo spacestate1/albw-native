@@ -75,7 +75,7 @@ def make_ir(path, out_dir, ir_dir):
     return ll if r.returncode == 0 else None
 
 
-RE_DEFINE = re.compile(r"^define\s+(?P<attrs>[^@]*?)(?P<ret>\S+(?: \S+)*?)\s+@(?P<name>\"[^\"]+\"|[\w.$]+)\((?P<params>.*?)\)\s*(?:#\d+\s*)?.*\{$", re.M)
+RE_DEFINE = re.compile(r"^define\s+(?P<head>[^@]+?)\s+@(?P<name>\"[^\"]+\"|[\w.$]+)\((?P<params>.*?)\)\s*(?:#\d+\s*)?.*\{$", re.M)
 RE_CALL = re.compile(r"\b(?:call|invoke)\s+(?:\w+\s+)*?(?P<ret>[^@]*?)\s*@(?P<name>\"[^\"]+\"|[\w.$]+)\((?P<args>.*)\)")
 
 
@@ -133,7 +133,8 @@ def parse_ir(ll):
             params = split_top(m.group("params"))
             kinds = [arg_kind(p) for p in params if p and p != "..."]
             sret = any(k == "s" for k in kinds)
-            internal = " internal " in (" " + m.group("attrs") + " ") or " private " in (" " + m.group("attrs") + " ")
+            head_toks = m.group("head").split()
+            internal = bool(head_toks and head_toks[0] in ("internal", "private"))
             defs[name] = {"kinds": [k for k in kinds if k != "s"], "sret": sret, "internal": internal}
             cur = name
             continue
