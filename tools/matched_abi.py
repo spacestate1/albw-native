@@ -308,7 +308,6 @@ def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein
     # the definition of each matched address
     mdef = {}
     mdef_cands = {}
-    primaries = collections.defaultdict(set)
     for p, (defs, calls) in info.items():
         for a in by_path[p]:
             ext = {n: d for n, d in defs.items() if not d["internal"]}
@@ -320,7 +319,6 @@ def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein
                 possible = sorted(cand, key=lambda n: (len(n), n))
                 mdef[a] = ext[possible[0]]
                 mdef_cands[a] = [ext[n] for n in possible]
-                primaries[p].update(possible)
     flagged = collections.defaultdict(list)
     # 1. definitions vs the Ghidra prototype (what Ghidra callers pass) + sret
     if abi:
@@ -357,11 +355,10 @@ def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein
             if all(a in flagged for a in owners):
                 continue
             for caller, callee, kinds, sret in calls:
-                x = resolve(callee)
                 local = defs.get(callee)
-                if local is not None and (local["internal"] or callee not in primaries[p]):
-                    # direct call binds to a same-file definition (static/internal, or a non-primary
-                    # helper localized by build_decomp.py), never to an external func_<x>
+                if local is not None:
+                    # direct call binds to a same-file definition (static/internal, localized
+                    # helper, or same-TU definition), never to an external Ghidra/native callee
                     if abi and sret != local["sret"]:
                         for a in owners:
                             if not any(r.startswith("sret: call") for r in flagged[a]):
@@ -371,6 +368,7 @@ def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein
                                 "returns a struct by value (hidden pointer)" if sret else "passes no hidden pointer",
                                 "with one" if local["sret"] else "without one"))
                     continue
+                x = resolve(callee)
                 if not x:
                     continue
                 if args and x in lv:

@@ -347,6 +347,26 @@ class MatchedAbiSret(unittest.TestCase):
         self.assertEqual(runs[0]["stats"].get("def_layout_i64"), 1)
         self.assertEqual(runs[0]["stats"].get("def_layout_double", 0), 0)
 
+    def test_same_file_helper_call_not_flagged_by_argcheck(self):
+        write(os.path.join(self.out, "src", "k.c"),
+              "int fn_00100058(int a) { return a + 1; }\n"
+              "int f_00100058(int a, int b) { return fn_00100058(a) + b; }\n")
+        write(os.path.join(self.out, "src", "l.c"),
+              "extern int func_0010005C(int a);\n"
+              "int f_00100060(int a) { return func_0010005C(a); }\n")
+        ir_dir = os.path.join(self.tmp.name, "ir")
+        flagged, st = matched_abi.check(
+            {"00100058": "src/k.c"}, self.out, ir_dir, {}, args=True, abi=False,
+            jobs=1, livein={"00100058": ["r0", "r1"]}, log=lambda *_: None)
+        self.assertNotIn("00100058", flagged)
+        self.assertEqual(st["call_args"], 0)
+
+        flagged2, st2 = matched_abi.check(
+            {"00100060": "src/l.c"}, self.out, ir_dir, {}, args=True, abi=False,
+            jobs=1, livein={"0010005C": ["r0", "r1"]}, log=lambda *_: None)
+        self.assertTrue(any(r.startswith("args:") for r in flagged2.get("00100060", [])), flagged2)
+        self.assertEqual(st2["call_args"], 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
