@@ -307,14 +307,23 @@ def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein
     stats = collections.Counter(ir_failed=sum(1 for v in lls.values() if not v))
     # the definition of each matched address
     mdef = {}
+    primaries = collections.defaultdict(set)
     for p, (defs, calls) in info.items():
+        called = {callee for caller, callee, _, _ in calls if caller != callee}
         for a in by_path[p]:
             ext = {n: d for n, d in defs.items() if not d["internal"]}
-            cand = [n for n in ext if resolve(n) == a] or [n for n in ext if a.upper() in n.upper()]
+            exact = ["func_" + a] if ("func_" + a) in ext else []
+            cand = exact or [n for n in ext if resolve(n) == a] or [n for n in ext if a.upper() in n.upper()]
             if not cand and len(ext) == 1:
                 cand = list(ext)
+            if len(cand) > 1:
+                roots = [n for n in cand if n not in called]
+                if roots:
+                    cand = roots
             if cand:
-                mdef[a] = ext[sorted(cand, key=len)[0]]
+                sym = sorted(cand, key=len)[0]
+                mdef[a] = ext[sym]
+                primaries[p].add(sym)
     flagged = collections.defaultdict(list)
     # 1. definitions vs the Ghidra prototype (what Ghidra callers pass) + sret
     if abi:
@@ -349,7 +358,7 @@ def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein
             for caller, callee, kinds, sret in calls:
                 x = resolve(callee)
                 local = defs.get(callee)
-                if local is not None and (local["internal"] or x not in by_path[p]):
+                if local is not None and (local["internal"] or callee not in primaries[p]):
                     # direct call binds to a same-file definition (static/internal, or a non-primary
                     # helper localized by build_decomp.py), never to an external func_<x>
                     if abi and sret != local["sret"]:

@@ -154,6 +154,44 @@ class OpNewSize(unittest.TestCase):
                 self.assertEqual(os.path.getmtime(os.path.join(src, rel)) > old + 1, newer, rel)
             self.assertEqual(build_decomp.snapshot_op_new_size(out), (0, 0))
 
+    def test_angled_sibling_include_and_precedence(self):
+        with tempfile.TemporaryDirectory() as out:
+            src = os.path.join(out, "src")
+            write(os.path.join(src, "sub", "allocator.h"), "#pragma once\nvoid *operator new(u32 n, int h);\n")
+            write(os.path.join(src, "sub", "probe.cpp"), "#include <allocator.h>\nint probe() { return 1; }\n")
+            old = time.time() - 1000
+            for base, _, files in os.walk(out):
+                for f in files:
+                    os.utime(os.path.join(base, f), (old, old))
+            self.assertEqual(build_decomp.snapshot_op_new_size(out), (1, 1))
+            self.assertTrue(os.path.getmtime(os.path.join(src, "sub", "probe.cpp")) > old + 1)
+
+        with tempfile.TemporaryDirectory() as out:
+            src = os.path.join(out, "src")
+            write(os.path.join(out, "shared", "include", "alloc2.h"), "#pragma once\nint shared_only;\n")
+            write(os.path.join(src, "sub", "alloc2.h"), "#pragma once\nvoid *operator new(u32 n, int h);\n")
+            write(os.path.join(src, "sub", "use_angled.cpp"), "#include <alloc2.h>\nint a() { return 1; }\n")
+            write(os.path.join(src, "sub", "use_quoted.cpp"), '#include "alloc2.h"\nint q() { return 2; }\n')
+            old = time.time() - 1000
+            for base, _, files in os.walk(out):
+                for f in files:
+                    os.utime(os.path.join(base, f), (old, old))
+            self.assertEqual(build_decomp.snapshot_op_new_size(out), (1, 1))
+            self.assertFalse(os.path.getmtime(os.path.join(src, "sub", "use_angled.cpp")) > old + 1)
+            self.assertTrue(os.path.getmtime(os.path.join(src, "sub", "use_quoted.cpp")) > old + 1)
+
+        with tempfile.TemporaryDirectory() as out:
+            src = os.path.join(out, "src")
+            write(os.path.join(src, "dirA", "local_alloc.h"), "#pragma once\nvoid *operator new(u32 n, int h);\n")
+            write(os.path.join(src, "dirB", "mid.h"), "#pragma once\n#include <local_alloc.h>\n")
+            write(os.path.join(src, "dirA", "consumer.cpp"), '#include "../dirB/mid.h"\nint c() { return 3; }\n')
+            old = time.time() - 1000
+            for base, _, files in os.walk(out):
+                for f in files:
+                    os.utime(os.path.join(base, f), (old, old))
+            self.assertEqual(build_decomp.snapshot_op_new_size(out), (1, 1))
+            self.assertTrue(os.path.getmtime(os.path.join(src, "dirA", "consumer.cpp")) > old + 1)
+
 
 class GenDataNotFunctions(unittest.TestCase):
     def test_fragments_never_function_pointers(self):
@@ -218,6 +256,18 @@ class MatchedAbiSret(unittest.TestCase):
         flagged, st = matched_abi.check(matched, self.out, os.path.join(self.tmp.name, "ir"), sigs, args=False, abi=True,
                                         jobs=1, livein={}, log=lambda *_: None)
         self.assertNotIn("00200500", flagged)
+        self.assertEqual(st["call_sret"], 0)
+
+    def test_localized_helper_sharing_primary_addr_not_flagged(self):
+        S3 = "struct S { int a, b, c; };\n"
+        write(os.path.join(self.out, "src", "f.c"),
+              S3 + "struct S call_0x00100048(int x) { struct S s = {x, x, x}; return s; }\n"
+              "int func_00100048(int x) { return call_0x00100048(x).a; }\n")
+        matched = {"00100048": "src/f.c"}
+        sigs = {"func_00100048": "int func_00100048(int x)"}
+        flagged, st = matched_abi.check(matched, self.out, os.path.join(self.tmp.name, "ir"), sigs, args=False, abi=True,
+                                        jobs=1, livein={}, log=lambda *_: None)
+        self.assertNotIn("00100048", flagged)
         self.assertEqual(st["call_sret"], 0)
 
 

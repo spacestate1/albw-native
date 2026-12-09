@@ -1244,6 +1244,7 @@ def snapshot_op_new_size(out):
     touched = 0
     if headers:
         inc_dirs = [inc_root] if os.path.isdir(inc_root) else []
+        hdr_dirs = sorted({os.path.dirname(h) for h in headers})
         rev = collections.defaultdict(set)
         for p in all_files:
             try:
@@ -1253,12 +1254,22 @@ def snapshot_op_new_size(out):
                 continue
             p_dir = os.path.dirname(p)
             for delim, name in includes:
-                dirs = ([p_dir] + inc_dirs) if delim == '"' else inc_dirs
+                # build_one passes `-I out/shared/include -I <source dir>`: quoted includes check
+                # the includer's directory first; angled includes check shared/include then local dir.
+                dirs = ([p_dir] + inc_dirs) if delim == '"' else (inc_dirs + [p_dir])
+                found = False
                 for d in dirs:
                     h = os.path.normpath(os.path.join(d, name))
                     if os.path.isfile(h):
                         rev[h].add(p)
+                        found = True
                         break
+                if not found:
+                    # transitive header including a file resolved via the root TU's -I <source dir>
+                    for hd in hdr_dirs:
+                        h = os.path.normpath(os.path.join(hd, name))
+                        if h in headers:
+                            rev[h].add(p)
         dirty = set(headers)
         q = collections.deque(headers)
         while q:
