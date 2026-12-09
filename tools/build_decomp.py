@@ -58,7 +58,8 @@ COMPAT = os.path.join(ROOT, "native", "albw_native.h")
 RE_TLS = re.compile(r"__asm\s*\{\s*mrc\s+p15\s*,\s*0\s*,\s*(\w+)\s*,\s*c13\s*,\s*c0\s*,\s*3\s*\}")
 RE_ASM_BLOCK = re.compile(r"__asm\s*\{[^{}]*\}")
 RE_REG_PIN = re.compile(r"__asm\s*\(\s*\"r\d+\"\s*\)")
-RE_OP_NEW = re.compile(r"(\boperator\s+new(?:\[\])?\s*\(\s*)unsigned(?:\s+int)?\b")
+# (also the 32-bit typedefs the matched C++ uses: u32 / uint32_t; never `unsigned long` / `short` / `char`)
+RE_OP_NEW = re.compile(r"(\boperator\s+new(?:\[\])?\s*\(\s*)(?:unsigned(?:\s+int)?|u32|uint32_t)\b(?!\s+(?:long|short|char)\b)")
 RE_HEX_E = re.compile(r"(0[xX][0-9a-fA-F]*[eE])([+-])")
 
 
@@ -681,8 +682,12 @@ def fconv_enabled():
 
 
 # mid-function blocks of a switch (`switchD_xxx::caseD_..`) that the function table lists as
-# functions: live registers / the parent's frame, not callable C functions (native/compilefix)
-V4_NOT_FUNCTIONS = {"003E5518", "003E5520", "0056B010", "0056B050", "0056B088", "0056B0C0", "0056B0F8"}
+# functions: live registers / the parent's frame, not callable C functions (native/compilefix).
+# The second group: albw-decomp-ai 10a229df shared/not_starts.txt (switch-case fragments upstream
+# removed from its function table; each parent function is matched or has a native override).
+V4_NOT_FUNCTIONS = {"003E5518", "003E5520", "0056B010", "0056B050", "0056B088", "0056B0C0", "0056B0F8",
+                    "0010FC34", "001AD3DC", "001AD404", "001B3778", "002589D8", "0030AC74", "0035005C",
+                    "0035008C", "003CF11C", "00457904", "004C2B24", "004E015C", "004FA420", "005AD49C"}
 
 
 MANGLED = re.compile(r"^_Z(\d+)")
@@ -1159,6 +1164,31 @@ def snapshot_layout_fallback(snap, res, nproc, build=None, log=print, localize=N
     return fbs + kept, layout_n, len(fbs)
 
 
+def snapshot_op_new_size(out):
+    """64-bit snapshot build: the snapshot's C++ texts (sources and headers under out/src) declare
+    operator new / new[] with the 3DS's 32-bit size type (`u32`, `unsigned int`: size_t on i386, so
+    the 32-bit build and the exported texts keep it), which clang rejects on x86-64 ("'operator new'
+    takes type size_t ('unsigned long') as 1st parameter": 399 sources of the 9b615ded snapshot never
+    compiled for x86-64). Rewritten in the build tree only (RE_OP_NEW), byte for byte otherwise;
+    a rewritten source is newer than its object, so it is rebuilt once. Returns the texts changed."""
+    n = 0
+    for base, _, files in os.walk(os.path.join(out, "src")):
+        for f in files:
+            if not f.endswith((".cpp", ".cc", ".cxx", ".h", ".hpp", ".inc", ".inl")):
+                continue
+            p = os.path.join(base, f)
+            with open(p, encoding="latin-1") as fh:
+                text = fh.read()
+            if "operator" not in text:
+                continue
+            new = RE_OP_NEW.sub(r"\1__SIZE_TYPE__", text)
+            if new != text:
+                with open(p, "w", encoding="latin-1", newline="") as fh:
+                    fh.write(new)
+                n += 1
+    return n
+
+
 def snapshot_main(a):
     """Compile the source snapshot (decomp/src, decomp/jobs.json) exactly as the converted build did:
     same flags (round-3 V4 stage 2), no conversion step, the snapshot's texts are final."""
@@ -1196,6 +1226,8 @@ def snapshot_main(a):
         shutil.rmtree(inc)
     shutil.copytree(os.path.join(snap, "include"), inc)
     print("snapshot: %d sources updated, static constructors %d, returns-this %d" % (n, len(CTORS), len(RETURNS_THIS)))
+    if ARCH64:
+        print("snapshot: operator new size parameters made size_t in %d C++ texts (x86-64)" % snapshot_op_new_size(OUT))
     jobs = []
     for path, addrs in json.load(open(os.path.join(snap, "jobs.json"))):
         if not addrs:
