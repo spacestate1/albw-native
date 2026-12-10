@@ -857,6 +857,11 @@ static uint64_t draw_digest(GLenum mode, GLsizei count, int indexed, GLenum ityp
 }
 static void do_draw(uint64_t dg) {
     GLuint f = G.draw_fbo;
+    /* desktop core: an enabled array's current generic value is undefined after the draw. Modelled for replay draws
+       only (what the replay saves must not depend on it); canonical's attribute-value shadow is outside this gate */
+    if (in_replay() && !g_gl_es)
+        for (int i = 0; i < 16; i++)
+            if (g_vao[G.vao].en[i]) { G.ga[i][0] = G.ga[i][1] = G.ga[i][2] = G.ga[i][3] = -7.0f; }
     g_draws++;
     if (in_replay()) g_b_draws++;
     if (!f || f >= MAXN) return;
@@ -3534,6 +3539,33 @@ static void test_rc_generic_attribs(void) {
     render_frame_end();
 }
 
+/* closure re-check #2 (IMPORTANT 4): another GL user's current generic values on an attribute the replay draws only as
+   an array (0) and on one it draws as an array, then as a constant (1): both put back exactly - snapshotted before
+   the replay's first draw, not after an array draw has left the value undefined */
+static void test_rc2_attrib_snapshot(void) {
+    InterpFallback why;
+    static const float k1[4] = {0.25f, 0.5f, 0.75f, 1.0f}, f0[4] = {3, 4, 5, 6}, f1[4] = {7, 8, 9, 10};
+    interp_submission_begin(462);
+    render_fill(g_aux, sizeof g_aux, 0x000000FFu, 32);
+    render_set_target((uintptr_t)g_aux, RFMT_RGBA8, 0, 0, TOP_W, TOP_H);
+    render_set_viewport(0, 0, TOP_W, TOP_H);
+    render_set_program(RPROG_GR_DEFAULT);
+    render_set_texconfig(0, 0);
+    geometry();
+    render_draw(RPRIM_STRIP, 0, 4);   /* attribute 1: an array */
+    geometry();
+    render_set_attrib_const(1, k1);   /* ... then a constant */
+    render_draw(RPRIM_STRIP, 0, 4);
+    top_transfer_of(g_aux);
+    CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 1);
+    uint64_t top = top_now();
+    mk_glVertexAttrib4f(0, f0[0], f0[1], f0[2], f0[3]);   /* another GL user's values */
+    mk_glVertexAttrib4f(1, f1[0], f1[1], f1[2], f1[3]);
+    CHECK(replay_exact(top, &why) == INTERP_REPLAYED);
+    CHECK(!memcmp(G.ga[0], f0, sizeof f0) && !memcmp(G.ga[1], f1, sizeof f1));
+    render_frame_end();
+}
+
 /* closure re-check #2 (CRITICAL 3): another GL user's GL_TIME_ELAPSED query in progress across a replay. The replay
    is not timed (its Begin would fail and its End would end theirs): replayed exactly, their query still active */
 static void test_rc2_foreign_timer(void) {
@@ -3673,6 +3705,7 @@ static int run_suite(void) {
     test_rc_generic_attribs();
     test_rc2_lut_samplers();
     test_rc2_foreign_timer();
+    test_rc2_attrib_snapshot();
     test_perf();
 
     /* the strict profile held throughout */

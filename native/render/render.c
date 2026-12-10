@@ -6292,8 +6292,8 @@ static struct {
 } g_rrp_saved;
 static uint32_t g_rrp_blk[INTERP_BLK_COUNT];   /* blocks applied last in this replay */
 static RGLPhys g_rrp_phys;                      /* the canonical physical GL state at render_replay_begin */
-static uint16_t g_rrp_attr_saved;               /* generic attributes whose current value g_rrp_attr holds */
-static GLfloat g_rrp_attr[RENDER_MAX_ATTRIBS][4];   /* ... as found before the replay's first write */
+static bool g_rrp_attr_saved;                   /* g_rrp_attr holds every generic attribute's current value */
+static GLfloat g_rrp_attr[RENDER_MAX_ATTRIBS][4];   /* ... as found at render_replay_begin, before any replay draw */
 #define RRP_TWIN_KEEP_EPOCHS 240u
 
 int render_replaying(void) { return R.replaying; }
@@ -6344,7 +6344,14 @@ __attribute__((noinline)) int render_replay_begin(void) {
     fraglight_replay_begin();
     gl_shadow_invalidate_all();
     g_gl_rvao_enabled_valid = false;
-    g_rrp_attr_saved = 0;
+    /* every generic attribute's current value, before any replay draw (put back by render_replay_end): read lazily it
+       could already be undefined - desktop core leaves an enabled array's current value undefined after a draw - and an
+       attribute the replay only ever draws as an array would never be saved. 12 queries per replay. Read and written
+       as floats: a value another GL user set with glVertexAttribI4* comes back with float type (limitation; render.c
+       and h3d.c only use float attributes) */
+    for (int i = 0; i < RENDER_MAX_ATTRIBS; i++)
+        rgl_get_vattr_fv((GLuint)i, 0x8626 /* GL_CURRENT_VERTEX_ATTRIB */, g_rrp_attr[i]);
+    g_rrp_attr_saved = true;
     if (!R.replay_vao) {
         /* no name (GLES: VAO 0 is a real object) or a rejected first bind (the previous VAO stays bound): nothing is
            written through it - every replay draw and the scan-out refuse without a replay VAO, and the error stays
@@ -6384,10 +6391,9 @@ __attribute__((noinline)) int render_replay_end(void) {
        fixed-function state): what canonical commands inherit without re-applying is what they had before */
     rgl_phys_restore(&g_rrp_phys);
     /* the current generic vertex attribute values the replay set (context state, not VAO state): put back exactly */
-    for (int i = 0; i < RENDER_MAX_ATTRIBS; i++)
-        if (g_rrp_attr_saved >> i & 1)
-            rglVertexAttrib4f((GLuint)i, g_rrp_attr[i][0], g_rrp_attr[i][1], g_rrp_attr[i][2], g_rrp_attr[i][3]);
-    g_rrp_attr_saved = 0;
+    for (int i = 0; i < RENDER_MAX_ATTRIBS && g_rrp_attr_saved; i++)
+        rglVertexAttrib4f((GLuint)i, g_rrp_attr[i][0], g_rrp_attr[i][1], g_rrp_attr[i][2], g_rrp_attr[i][3]);
+    g_rrp_attr_saved = false;
     /* every GL shadow: the replay bound its own framebuffers, VAO, textures, programs and uniforms */
     gl_shadow_invalidate_all();
     g_gl_rvao_enabled_valid = false;
@@ -6611,10 +6617,6 @@ __attribute__((noinline)) int render_replay_draw(const InterpDraw *d, const uint
             glEnableVertexAttribArray((GLuint)i);
         } else {
             rglDisableVertexAttribArray((GLuint)i);
-            if (!(g_rrp_attr_saved >> i & 1)) {   /* found value, put back by render_replay_end */
-                rgl_get_vattr_fv((GLuint)i, 0x8626 /* GL_CURRENT_VERTEX_ATTRIB */, g_rrp_attr[i]);
-                g_rrp_attr_saved |= (uint16_t)(1u << i);
-            }
             rglVertexAttrib4f((GLuint)i, a->k[0], a->k[1], a->k[2], a->k[3]);
         }
     }
