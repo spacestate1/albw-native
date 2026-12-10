@@ -6080,18 +6080,23 @@ typedef struct {
    thread holding it (a display registration) makes this submission ineligible instead (never_blocks[]). The capture
    window opens here: from now on every GL error taken - pending ones from before included, they are not discarded
    here - fails the capture (gl.h g_gl_err_seen, render_cap_end) */
-/* A sampler object bound on a unit the canonical draws sample (0-3) overrides the texture parameters bind_unit writes:
-   canonical samples with it, the replay with its own (R.replay_samp) - such a frame is never captured. The canonical
-   path binds no sampler and the Qt frontend restores its own binding, so only another GL user leaving one bound
-   (between frames) does this: checked when the capture window opens and again when it closes - 4 binding queries
-   each, with the physical active unit put back and the renderer's shadows untouched */
+/* A sampler object bound on a unit the canonical draws sample (0-3, FL_LUT_UNIT, FOG_LUT_UNIT) overrides the texture
+   parameters canonical wrote: canonical samples with it, the replay with its own (R.replay_samp on 0-3, none on the LUT
+   units: render_replay_begin binds sampler 0 there) - such a frame is never captured. The canonical path binds no
+   sampler and the Qt frontend restores its own binding, so only another GL user leaving one bound (between frames)
+   does this: checked when the capture window opens and again when it closes - 6 binding queries each, with the
+   physical active unit put back and the renderer's shadows untouched.
+   API-contract limitation: a sampler another GL user binds AND unbinds again between two canonical draws inside the
+   capture window is seen by neither check (no production path does this; per-draw queries are not worth it) */
 static __attribute__((noinline)) bool rcap_foreign_sampler(void) {
+    static const int units[6] = {0, 1, 2, 3, FL_LUT_UNIT, FOG_LUT_UNIT};
     if (!rgl_bind_sampler) return false;   /* no sampler objects at all */
     GLint act = 0;
     glGetIntegerv(0x84E0 /* GL_ACTIVE_TEXTURE */, &act);
     bool any = false;
-    for (int u = 0; u < 4 && !any; u++) {
+    for (int k = 0; k < 6 && !any; k++) {
         GLint sm = 0;
+        int u = units[k];
         glActiveTexture(GL_TEXTURE0 + (GLenum)u);
         glGetIntegerv(0x8919 /* GL_SAMPLER_BINDING */, &sm);
         any = sm != 0;
@@ -6331,6 +6336,11 @@ __attribute__((noinline)) int render_replay_begin(void) {
     g_cap_pending = false;
     memset(g_rrp_blk, 0, sizeof g_rrp_blk);
     rgl_phys_save(&g_rrp_phys);   /* put back exactly at render_replay_end */
+    /* units the replay samples beyond 0-3 (the LUTs: FL_LUT_UNIT, FOG_LUT_UNIT, and the rest up to RGL_UNITS): a
+       sampler another GL user left bound there (a mipmapped one makes the single-level LUT incomplete) is replaced
+       by none, as the capture had (rcap_foreign_sampler); rgl_phys_restore binds it again */
+    for (int u = 4; u < RGL_UNITS; u++)
+        if (g_rrp_phys.samp[u]) rgl_bind_sampler((GLuint)u, 0);
     fraglight_replay_begin();
     gl_shadow_invalidate_all();
     g_gl_rvao_enabled_valid = false;

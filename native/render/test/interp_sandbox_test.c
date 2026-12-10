@@ -835,8 +835,9 @@ static uint64_t draw_digest(GLenum mode, GLsizei count, int indexed, GLenum ityp
     /* the shader's texcube0 (unit 3): sampled when texture 0 is on with a cube type (texcfg.x & 1, texcfg.z == 1) */
     if (p && (p->tc[0] & 1) && p->tc[2] == 1)
         h = h_mix(h_mix(h_mix(h, 0xC0B3), tex_content(G.tcube[3])), tex_eff_params(G.tcube[3], 3));
-    if (p && p->fog0 == 5) h = h_mix(h, tex_content(G.t2d[6]));
-    if (p && p->set[LOC_FL_L]) h = h_mix(h, tex_content(G.t2d[4]));
+    /* the LUTs, sampled with the bound sampler's state when there is one (a mipmapped one: incomplete) */
+    if (p && p->fog0 == 5) h = h_mix(h_mix(h, tex_content(G.t2d[6])), tex_eff_params(G.t2d[6], 6));
+    if (p && p->set[LOC_FL_L]) h = h_mix(h_mix(h, tex_content(G.t2d[4])), tex_eff_params(G.t2d[4], 4));
     const MVao *v = &g_vao[G.vao];
     for (GLsizei k = 0; k < count; k++) {
         int64_t vtx = first + k;
@@ -3455,6 +3456,46 @@ static void test_rc_foreign_sampler(void) {
 
 /* IMPORTANT: the current generic vertex attribute values (context state) the replay sets for constant inputs are put
    back: a canonical constant set after the seal is what GL holds after the replay (run_b compares them all) */
+/* closure re-check #2 (CRITICAL 2): the replay also samples the fragment-lighting LUT (unit 4) and the fog LUT (unit 6).
+   A foreign sampler there - a mipmapped one makes the single-level LUT incomplete - bound after the seal: the replay
+   samples without it (as the capture did) and binds it again; bound when the capture opens (gone again before the
+   seal) or inside the capture: not captured */
+static void test_rc2_lut_samplers(void) {
+    static const int lu[2] = {4, 6};
+    InterpFrameInfo fi;
+    InterpFallback why;
+    GLuint fs = 0;
+    mk_GenSamplers(1, &fs);
+    mk_SamplerParameteri(fs, 0x2801 /* MIN */, 0x2700 /* NEAREST_MIPMAP_NEAREST */);
+    mk_SamplerParameteri(fs, 0x2800 /* MAG */, 0x2600);
+    /* warm-up (not captured): the mock digests every uniform a program has set, read or not - test_r4_fog left a
+       fog colour in the GR program that game_frame's fog-off draws do not read (nor re-upload) */
+    game_frame(0);
+    render_frame_end();
+    for (int k = 0; k < 2; k++) {
+        GLuint u = (GLuint)lu[k];
+        CHECK(captured_frame(450 + (uint32_t)k, 0) == 1);
+        mk_BindSampler(u, fs);
+        CHECK(replay_exact(top_now(), &why) == INTERP_REPLAYED);
+        CHECK(G.samp[u] == fs);
+        mk_BindSampler(u, 0);
+        render_frame_end();
+        for (int inside = 0; inside < 2; inside++) {
+            if (!inside) mk_BindSampler(u, fs);   /* before the capture */
+            interp_submission_begin(452 + (uint32_t)(2 * k + inside));
+            if (inside) mk_BindSampler(u, fs);
+            game_frame(0);
+            CHECK(G.samp[u] == fs);   /* another GL user's binding: never changed */
+            if (!inside) mk_BindSampler(u, 0);   /* unbound again before the seal: only the entry check sees it */
+            CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 0);
+            CHECK(interp_debug_frame_info(0, &fi) && fi.why == INTERP_FB_UNCAPTURED_DRAW);
+            CHECK(replay_exact(top_now(), &why) != INTERP_REPLAYED);
+            mk_BindSampler(u, 0);
+            render_frame_end();
+        }
+    }
+}
+
 static void test_rc_generic_attribs(void) {
     InterpFallback why;
     static const float k1[4] = {0.25f, 0.5f, 0.75f, 1.0f}, k2[4] = {0.9f, 0.8f, 0.7f, 0.6f};
@@ -3600,6 +3641,7 @@ static int run_suite(void) {
     test_rc_surface_no_fbo();
     test_rc_foreign_sampler();
     test_rc_generic_attribs();
+    test_rc2_lut_samplers();
     test_perf();
 
     /* the strict profile held throughout */
