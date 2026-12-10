@@ -172,7 +172,8 @@ uint64_t albw_gfx_dbuf_serial(uint32_t dbuf_id) {
 }
 void albw_gfx_mark_early_submission(uint32_t top, uint32_t bot) {
     log_call(C_MARK, top, bot);
-    if (g_sim.active) g_sim.early_cb_fired = 1;
+    /* mirrors sdk/gfx.c: marked only when the early run fired irq_on_done */
+    if (g_sim.active) g_sim.early_cb_fired = g_sim.list.req_run > 0 && g_sim.list.irq_on_done;
 }
 
 /* ------------------------------------------------------------------ helpers */
@@ -458,6 +459,42 @@ static void test_loader_append_stopped(void) {
     CHECK(g_sim.main_cbs == 3);
 }
 
+/* irq_on_done off during the early run, enabled during the unlocked wait: the early run fired no
+ * completion callback, so the post-wait run must fire it once - live and after a save-state
+ * restore of the same mid-wait state alike. */
+static void test_irq_enabled_during_wait(void) {
+    for (int restored = 0; restored < 2; restored++) {
+        reset();
+        g_sim.active = 1;
+        g_sim.sim_decomp = 1;
+        g_sim.cur_thread = 1;
+        g_self[0x49] = 1;
+        g_self[0x53] = 2;
+        g_pending_top_slot = 1;
+        g_pending_bot_slot = 1;
+        g_sim.list.irq_on_done = 0;
+        g_sim.list.req_used = 2;
+        g_sim.list.req_run = 0;
+        func_0032259C(g_self, 0x11, 0x22);
+        CHECK(g_sim.list.req_run == 2);
+        CHECK(g_sim.main_cbs == 0);
+        CHECK(g_sim.early_cb_fired == 0);
+        if (restored)   /* state saved mid-wait before the enable; early_reset_window() predicate */
+            g_sim.early_cb_fired = (g_sim.running && !g_sim.run_enabled &&
+                                    g_sim.list.req_run > 0 && g_sim.list.irq_on_done);
+        g_sim.list.irq_on_done = 1;
+        g_sim.cur_thread = 2;
+        uint32_t idx = g_sim.list.req_used++;
+        g_sim.list.req_is_dma[idx] = 1;
+        sim_kick();
+        CHECK(g_sim.prep_cbs == 0);
+        g_sim.cur_thread = 1;
+        func_00601390();
+        CHECK(g_sim.list.req_run == 3);
+        CHECK(g_sim.main_cbs == 1);
+    }
+}
+
 int main(void) {
     test_boot_frame();
     test_normal_tick();
@@ -468,6 +505,7 @@ int main(void) {
     test_guards();
     test_multitick_rotation();
     test_loader_append_stopped();
+    test_irq_enabled_during_wait();
     if (g_fail) {
         fprintf(stderr, "render_early_test: %d failure(s)\n", g_fail);
         return 1;

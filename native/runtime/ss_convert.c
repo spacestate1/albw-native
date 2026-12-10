@@ -679,25 +679,77 @@ static uint32_t x86_step(const uint8_t *code, uint32_t len, uint32_t pos, uint32
     return p + (uint32_t)imm;
 }
 
-/* prologue: up to the first sub $imm8/$imm32, %esp (83 EC ib / 81 EC id) within 32 bytes */
+/* does the decoded instruction [pos, next) write %esp other than by push / pop / call / ret?
+ * (sub/add/and/... $imm or %reg into %esp, mov/lea into %esp, mov $imm32, %esp) */
+static int writes_esp(const uint8_t *code, uint32_t pos, uint32_t next) {
+    uint32_t p = pos;
+    while (p < next && (code[p] == 0x66 || code[p] == 0x67 || code[p] == 0xF0 || code[p] == 0xF2 ||
+                        code[p] == 0xF3 || code[p] == 0x26 || code[p] == 0x2E || code[p] == 0x36 ||
+                        code[p] == 0x3E || code[p] == 0x64 || code[p] == 0x65)) p++;
+    if (p >= next) return 0;
+    uint8_t op = code[p];
+    if (op == 0xBC) return 1;
+    if (p + 1 >= next) return 0;
+    uint8_t m = code[p + 1], mod = m >> 6, reg = (m >> 3) & 7u, rm = m & 7u;
+    switch (op) {
+    case 0x81: case 0x83: return mod == 3 && rm == 4 && reg != 7;   /* not cmp */
+    case 0x01: case 0x09: case 0x11: case 0x19: case 0x21: case 0x29: case 0x31: case 0x89: case 0xC7:
+        return mod == 3 && rm == 4;
+    case 0x03: case 0x0B: case 0x13: case 0x1B: case 0x23: case 0x2B: case 0x33: case 0x8B: case 0x8D:
+        return reg == 4;
+    }
+    return 0;
+}
+
+/* frame setup: the bytes up to the end of the first instruction in the first 64 that writes %esp
+ * other than push/pop/call and stack alignment (`and $-n, %esp`), before any ret: `sub $n, %esp`,
+ * a register-sized frame (`mov $n, %eax; [call ___chkstk_ms;] sub %eax, %esp`), `lea`/`mov` into
+ * %esp. 0 = none. */
 static uint32_t prologue_len(const uint8_t *code, uint32_t sz) {
     uint32_t pos = 0, reloc[2];
     int nreloc;
-    while (pos + 2 < 32 && pos + 2 < sz) {
+    while (pos < 64 && pos < sz) {
         uint32_t next = x86_step(code, sz, pos, reloc, &nreloc);
-        if (!next) return 0;
-        if (next - pos == 3 && code[pos] == 0x83 && code[pos + 1] == 0xEC) return next;
-        if (next - pos == 6 && code[pos] == 0x81 && code[pos + 1] == 0xEC) return next;
+        if (!next || code[pos] == 0xC3 || code[pos] == 0xC2) return 0;
+        int is_and = (code[pos] == 0x81 || code[pos] == 0x83) && next - pos >= 2 && code[pos + 1] == 0xE4;
+        if (!is_and && writes_esp(code, pos, next)) return next;
         pos = next;
     }
     return 0;
 }
 
-/* the prologues of an old and a new function the same, allowing relocated -fPIC GOT setup
- * (`call __x86.get_pc_thunk.*` E8 rel32 and `add $imm32, %reg` 81 C0+r id, r != esp), which changes
- * whenever surrounding code shifts without the frame changing. Everything that shapes the frame
- * (pushes, `sub $n, %esp`) must still match byte for byte. */
-static int same_prologue(const uint8_t *o, const uint8_t *n, uint32_t len) {
+/* the current build's bytes at a are an i386 -fPIC get-pc thunk `mov (%esp), %reg; ret`
+ * (8B 04|r<<3 24 C3), inside an executable section of the current image */
+static int is_pc_thunk(const Conv *c, uint32_t a) {
+    for (int i = 0; i < c->cur->nsec; i++) {
+        const Sec *s = &c->cur->sec[i];
+        if (!(s->flags & SHF_EXECINSTR) || s->size < 4 || a < s->addr || a - s->addr > s->size - 4) continue;
+        const uint8_t *p = (const uint8_t *)(uintptr_t)a;
+        return p[0] == 0x8B && (p[1] & 0xC7u) == 0x04u && ((p[1] >> 3) & 7u) != 4u && p[2] == 0x24 && p[3] == 0xC3;
+    }
+    return 0;
+}
+
+/* a call in the frame setup still reaches an equivalent callee: the same symbol (by key) in the
+ * current build, or a get-pc thunk (which returns at once leaving the stack depth unchanged) */
+static int same_callee(const Conv *c, uint32_t otgt, uint32_t ntgt) {
+    if (is_pc_thunk(c, ntgt)) return 1;
+    int f, k = sym_at(&c->old, otgt, &f);
+    for (int i = 0; i < k; i++) {
+        const Sym *os = &c->old.sym[f + i];
+        if (os->addr != otgt) continue;
+        const Sym *nt = find_key(c->cur, os);
+        if (nt && nt->addr == ntgt) return 1;
+    }
+    return 0;
+}
+
+/* the frame setups (prologue_len bytes) of an old function at oaddr and a new one at naddr the
+ * same: pushes, %esp arithmetic and every register immediate (mov $imm32, %reg: B8+r, C7 /0 mod=3 -
+ * it can size the frame through `sub %reg, %esp`) byte for byte; a `call rel32` only to an
+ * equivalent callee (never to / from `call .+0`, which leaves a word on the stack); other 32-bit
+ * relocatable fields (GOT `add $imm32, %ebx`, absolute addresses) within +-16 MiB. */
+static int same_prologue(const Conv *c, uint32_t oaddr, const uint8_t *o, uint32_t naddr, const uint8_t *n, uint32_t len) {
     uint32_t pos = 0;
     while (pos < len) {
         uint32_t reloc[2];
@@ -708,12 +760,22 @@ static int same_prologue(const uint8_t *o, const uint8_t *n, uint32_t len) {
             pos++;
             continue;
         }
-        int allow_rel = (next - pos == 5 && o[pos] == 0xE8) ||
-                        (next - pos == 6 && o[pos] == 0x81 && (o[pos + 1] & 0xF8u) == 0xC0u && (o[pos + 1] & 7u) != 4u);
+        uint32_t opi = pos;
+        while (opi + 1 < next && (o[opi] == 0x66 || o[opi] == 0x67 || o[opi] == 0xF0 || o[opi] == 0xF2 ||
+                                  o[opi] == 0xF3 || o[opi] == 0x26 || o[opi] == 0x2E || o[opi] == 0x36 ||
+                                  o[opi] == 0x3E || o[opi] == 0x64 || o[opi] == 0x65)) opi++;
+        int reg_imm = (o[opi] >= 0xB8 && o[opi] <= 0xBF) || (o[opi] == 0xC7 && opi + 1 < next && (o[opi + 1] >> 6) == 3);
+        int is_call = (next - pos == 5 && o[pos] == 0xE8);
         for (uint32_t k = pos; k < next;) {
-            if (allow_rel && nreloc == 1 && k == reloc[0] && k + 4 <= next) {
-                int32_t d = (int32_t)(rd32(n + k) - rd32(o + k));
-                if (d <= -0x1000000 || d >= 0x1000000) return 0;
+            int is_rel = !reg_imm && ((nreloc > 0 && k == reloc[0]) || (nreloc > 1 && k == reloc[1]));
+            if (is_rel && k + 4 <= next) {
+                uint32_t ro = rd32(o + k), rn = rd32(n + k);
+                if (is_call && ro != rn) {
+                    if (!ro || !rn || !same_callee(c, oaddr + next + ro, naddr + next + rn)) return 0;
+                } else {
+                    int32_t d = (int32_t)(rn - ro);
+                    if (d <= -0x1000000 || d >= 0x1000000) return 0;
+                }
                 k += 4;
             } else {
                 if (o[k] != n[k]) return 0;
@@ -725,8 +787,12 @@ static int same_prologue(const uint8_t *o, const uint8_t *n, uint32_t len) {
     return 1;
 }
 
-static int same_code(const Conv *c, const uint8_t *o, const uint8_t *n, uint32_t len) {
-    (void)c;
+/* old code o (at oaddr) and new code n (at naddr) the same up to relocations: the frame setup
+ * by same_prologue, then every instruction in lockstep (x86_step relocatable fields within
+ * +-16 MiB, everything else byte for byte) */
+static int same_code(const Conv *c, uint32_t oaddr, const uint8_t *o, uint32_t naddr, const uint8_t *n, uint32_t len) {
+    uint32_t pl = prologue_len(o, len);
+    if (pl && !same_prologue(c, oaddr, o, naddr, n, pl)) { g_same_code_fail = 0; return 0; }
     uint32_t pos = 0;
     while (pos < len) {
         uint32_t reloc[2];
@@ -774,7 +840,7 @@ static uint32_t callsite_map(Conv *c, const Sym *s, const Sym *n, const uint8_t 
     if (off < 5 || off > osz || oc[off - 5] != 0xE8) return 0;
     const uint8_t *nc = (const uint8_t *)(uintptr_t)n->addr;
     uint32_t pl = prologue_len(oc, osz);
-    if (!pl || pl > n->size || !same_prologue(oc, nc, pl)) return 0;
+    if (!pl || pl > n->size || !same_prologue(c, s->addr, oc, n->addr, nc, pl)) return 0;
     uint32_t otgt = v + (uint32_t)rd32(oc + off - 4);
     int f, k = sym_at(&c->old, otgt, &f);
     const Sym *ot = NULL;
@@ -1165,7 +1231,7 @@ static uint32_t map_word(Conv *c, const uint8_t *at, uint32_t v, int pol) {
                 return na;
             }
         }
-        if (n->size != osz || !same_code(c, oc, (const uint8_t *)(uintptr_t)n->addr, osz)) {
+        if (n->size != osz || !same_code(c, s->addr, oc, n->addr, (const uint8_t *)(uintptr_t)n->addr, osz)) {
             /* Wrapped function (native/wraps.txt): when <name>__decomp exists in c->cur, check only
              * <name>__decomp (ret-decomp then ret-decomp-callsite) and refuse if neither matches —
              * never callsite_map onto a changed wrapper n whose saved registers can differ. */
@@ -1179,7 +1245,7 @@ static uint32_t map_word(Conv *c, const uint8_t *at, uint32_t v, int pol) {
             }
             if (d) {
                 if (d->exec && (d->sized ? d->size == osz : d->size >= osz) &&
-                    same_code(c, oc, (const uint8_t *)(uintptr_t)d->addr, osz)) {
+                    same_code(c, s->addr, oc, d->addr, (const uint8_t *)(uintptr_t)d->addr, osz)) {
                     c->code++;
                     logw(c, at, v, d->addr + off, "ret-decomp", d->name, off);
                     return d->addr + off;

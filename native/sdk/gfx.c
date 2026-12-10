@@ -1836,7 +1836,11 @@ __attribute__((noinline)) void albw_gfx_mark_early_submission(uint32_t top_dbuf_
     int report = 0;
     bool gl = on_gl_thread();
     lock();
-    g_early_cb_fired = G.bound;
+    /* only when the early 00601390 actually fired irq_on_done (same predicate as the
+     * save-state reconstruction in early_reset_window). Residual: a state saved after
+     * irq_on_done is switched ON during the wait restores as "fired" (the flag history is not
+     * in the state and sizeof(G)/sizeof(CmdList) stay fixed); the game sets it at list setup. */
+    g_early_cb_fired = (G.bound && G.bound->req_run > 0 && G.bound->irq_on_done) ? G.bound : NULL;
     uint64_t presents = gl ? G.presents : 0;
     g_early.seq++;
     g_early.top = top_dbuf_id;

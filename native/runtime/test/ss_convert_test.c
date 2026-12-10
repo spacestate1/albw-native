@@ -451,6 +451,11 @@ enum {
     WRAP_REFUSE_EBP_DISP,
     WRAP_OK_PIC_CALL_PRE_SUB,
     WRAP_CALLSITE_PIC_PRE_SUB,
+    WRAP_REFUSE_REG_FRAME,
+    WRAP_REFUSE_MOV_ESP_IMM,
+    WRAP_REFUSE_EBP_SIB_DISP,
+    WRAP_REFUSE_PIC_CALL_ZERO,
+    WRAP_REFUSE_PIC_CALL_OTHER,
 };
 
 /* Pre-wrap & post-wrap saved return addresses when func_004A12E0 is wrapped in native/wraps.txt
@@ -460,10 +465,14 @@ static void test_wrapped_decomp_return(int mode) {
     uint32_t cur_text = (uint32_t)(uintptr_t)cur_mem;
     static const uint32_t decomp_off = 0x500, helper_off_old = 0x800, helper_off_cur = 0x900;
     int is_post_wrap = (mode == WRAP_REFUSE_CHANGED_WRAPPER);
-    int is_pic_pre_sub = (mode == WRAP_OK_PIC_CALL_PRE_SUB || mode == WRAP_CALLSITE_PIC_PRE_SUB);
+    int is_pic_pre_sub = (mode == WRAP_OK_PIC_CALL_PRE_SUB || mode == WRAP_CALLSITE_PIC_PRE_SUB ||
+                          mode == WRAP_REFUSE_PIC_CALL_ZERO || mode == WRAP_REFUSE_PIC_CALL_OTHER);
     int unsym_callee = (mode == WRAP_REFUSE_OPCODE || mode == WRAP_REFUSE_PUSH_IN_NOP ||
                         mode == WRAP_REFUSE_SUB_IMM32 || mode == WRAP_REFUSE_ESP_DISP ||
-                        mode == WRAP_REFUSE_EBP_DISP || mode == WRAP_OK_PIC_CALL_PRE_SUB);
+                        mode == WRAP_REFUSE_EBP_DISP || mode == WRAP_OK_PIC_CALL_PRE_SUB ||
+                        mode == WRAP_REFUSE_REG_FRAME || mode == WRAP_REFUSE_MOV_ESP_IMM ||
+                        mode == WRAP_REFUSE_EBP_SIB_DISP || mode == WRAP_REFUSE_PIC_CALL_ZERO ||
+                        mode == WRAP_REFUSE_PIC_CALL_OTHER);
     uint32_t old_sz = is_post_wrap ? 0x40u : 0x124u;
     uint32_t cur_decomp_sz = (mode == WRAP_CALLSITE_PRIO || mode == WRAP_CALLSITE_PIC_PRE_SUB) ? 0x128u : 0x124u;
 
@@ -548,12 +557,40 @@ static void test_wrapped_decomp_return(int mode) {
         memcpy(rec + 8 + 0x24, b0, 6);
         memcpy(cur_mem + decomp_off + 0x24, b1, 6);
     }
+    if (mode == WRAP_REFUSE_REG_FRAME) {
+        /* register-sized frame in place of `sub $0x10, %esp` (+3): mov $0x100 -> $0x108, %eax;
+         * sub %eax, %esp (B8 imm32 must not relocate) */
+        static const uint8_t r0[7] = {0xB8, 0x00, 0x01, 0x00, 0x00, 0x29, 0xC4};
+        static const uint8_t r1[7] = {0xB8, 0x08, 0x01, 0x00, 0x00, 0x29, 0xC4};
+        memcpy(rec + 8 + 3, r0, 7);
+        memcpy(cur_mem + decomp_off + 3, r1, 7);
+    }
+    if (mode == WRAP_REFUSE_MOV_ESP_IMM) {
+        static const uint8_t m0[5] = {0xBC, 0x00, 0x01, 0x00, 0x00}; /* mov $0x100, %esp */
+        static const uint8_t m1[5] = {0xBC, 0x08, 0x01, 0x00, 0x00}; /* mov $0x108, %esp */
+        memcpy(rec + 8 + 3, m0, 5);
+        memcpy(cur_mem + decomp_off + 3, m1, 5);
+    }
+    if (mode == WRAP_REFUSE_EBP_SIB_DISP) {
+        static const uint8_t b0[7] = {0x8B, 0x84, 0x25, 0x00, 0x01, 0x00, 0x00}; /* mov 0x100(%ebp,%eiz), %eax */
+        static const uint8_t b1[7] = {0x8B, 0x84, 0x25, 0x08, 0x01, 0x00, 0x00}; /* mov 0x108(%ebp,%eiz), %eax */
+        memcpy(rec + 8 + 0x24, b0, 7);
+        memcpy(cur_mem + decomp_off + 0x24, b1, 7);
+    }
     if (is_pic_pre_sub) {
-        /* push %ebp; mov %esp, %ebp; push %ebx; call rel32; add $imm32, %ebx; sub $0x10, %esp */
+        /* push %ebp; mov %esp, %ebp; push %ebx; call rel32; add $imm32, %ebx; sub $0x10, %esp.
+         * The current build's call reaches a get-pc thunk (mov (%esp), %ebx; ret) at +0xA00, or
+         * (REFUSE_*) `call .+0` / a non-thunk unsymbolized target at +0xA10. */
         static const uint8_t pic0[18] = {0x55, 0x89, 0xE5, 0x53, 0xE8, 0x00, 0x10, 0x00, 0x00,
                                          0x81, 0xC3, 0x90, 0x90, 0x00, 0x00, 0x83, 0xEC, 0x10};
-        static const uint8_t pic1[18] = {0x55, 0x89, 0xE5, 0x53, 0xE8, 0x00, 0x10, 0x02, 0x00,
-                                         0x81, 0xC3, 0xA0, 0x90, 0x02, 0x00, 0x83, 0xEC, 0x10};
+        uint8_t pic1[18] = {0x55, 0x89, 0xE5, 0x53, 0xE8, 0x00, 0x00, 0x00, 0x00,
+                            0x81, 0xC3, 0xA0, 0x90, 0x02, 0x00, 0x83, 0xEC, 0x10};
+        static const uint8_t thunk[4] = {0x8B, 0x1C, 0x24, 0xC3};
+        memcpy(cur_mem + 0xA00, thunk, sizeof thunk);
+        memset(cur_mem + 0xA10, 0x90, 4);
+        uint32_t tgt = (mode == WRAP_REFUSE_PIC_CALL_OTHER) ? 0xA10u : 0xA00u;
+        uint32_t rel = (mode == WRAP_REFUSE_PIC_CALL_ZERO) ? 0u : tgt - (decomp_off + 9u);
+        memcpy(pic1 + 5, &rel, 4);
         memcpy(rec + 8, pic0, sizeof pic0);
         memcpy(cur_mem + decomp_off, pic1, sizeof pic1);
     }
@@ -604,6 +641,11 @@ int main(void) {
     test_wrapped_decomp_return(WRAP_REFUSE_EBP_DISP);
     test_wrapped_decomp_return(WRAP_OK_PIC_CALL_PRE_SUB);
     test_wrapped_decomp_return(WRAP_CALLSITE_PIC_PRE_SUB);
+    test_wrapped_decomp_return(WRAP_REFUSE_REG_FRAME);
+    test_wrapped_decomp_return(WRAP_REFUSE_MOV_ESP_IMM);
+    test_wrapped_decomp_return(WRAP_REFUSE_EBP_SIB_DISP);
+    test_wrapped_decomp_return(WRAP_REFUSE_PIC_CALL_ZERO);
+    test_wrapped_decomp_return(WRAP_REFUSE_PIC_CALL_OTHER);
 #endif
     if (fails) {
         fprintf(stderr, "ss_convert_test (%d-bit): %d of %d checks FAILED\n", (int)(sizeof(void *) * 8), fails, checks);
