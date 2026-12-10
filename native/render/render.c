@@ -2160,6 +2160,22 @@ int render_ready(void) {
     return 1;
 }
 
+/* ================================================================== GL errors */
+
+#ifndef GL_NO_ERROR
+#define GL_NO_ERROR 0
+#endif
+/* errors of earlier calls are not ours (bounded: a lost context may report one forever) */
+static __attribute__((noinline)) void render_gl_err_drain(void) {
+    for (int i = 0; i < 8 && glGetError() != GL_NO_ERROR; i++) {}
+}
+/* the first error since the last drain / take (GL_NO_ERROR: none); the rest are drained */
+static __attribute__((noinline)) GLenum render_gl_err_take(void) {
+    GLenum e = glGetError();
+    if (e != GL_NO_ERROR) render_gl_err_drain();
+    return e;
+}
+
 /* ================================================================== surfaces */
 
 /* 0: the FBO is incomplete (logged) */
@@ -2378,8 +2394,13 @@ static Display *display_at(uintptr_t a) {
     return NULL;
 }
 
+/* The configuration generation is bumped INSIDE the render lock, before the display is invalidated: a replay
+ * (which holds the lock from render_replay_begin to render_replay_end) either ran entirely before this change, or
+ * runs after it and its final generation check (interp_replay_frame, after the unlock) sees the bump - it can
+ * never accept output for a display that was already invalid. */
 void render_display_register(const void *mem, size_t bytes, int w, int h, int fmt) {
     lock();
+    interp_notify_cfg_change();   /* display change: retained frames show other buffers */
     Display *d = display_at((uintptr_t)mem);
     if (!d) {
         VEC_PUSH(R.disp, R.ndisp, R.capdisp);
@@ -2388,7 +2409,6 @@ void render_display_register(const void *mem, size_t bytes, int w, int h, int fm
     }
     d->mem = (uintptr_t)mem; d->bytes = bytes; d->w = w; d->h = h; d->fmt = fmt; d->valid = false;
     unlock();
-    interp_notify_cfg_change();   /* display change: retained frames show other buffers */
 }
 
 /* The display image's GL objects are never deleted here: the caller (gfx.c nngxDisplaybufferStorage) may run on a
@@ -3032,11 +3052,15 @@ static int tex_replacement_fits(int cw, int ch) {
     if (!warned++) fprintf(stderr, "texpack: %dx%d is larger than this GPU's texture limit (%d); using the game's own texture\n", cw, ch, (int)maxtex);
     return 0;
 }
+/* Returns 1 when it is in, 0 when it does not fit (nothing was touched), -1 on a GL error (GL_OUT_OF_MEMORY...):
+   the bound object's storage is then undefined - the caller uploads the game's own texture into it, or (tp_drain's
+   candidate) drops the candidate and keeps the entry's object - and a capture in progress is ineligible. */
 static int tex_put_replacement(TexEnt *t, GLenum target, uint8_t *cp, int cw, int ch, int max_first) {
     if (!tex_replacement_fits(cw, ch)) {
         free(cp);
         return 0;
     }
+    render_gl_err_drain();
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, cw, ch, 0, GL_RGBA, GL_UNSIGNED_BYTE, cp);
     free(cp);
     int n = tex_pack_levels(t);
@@ -3049,6 +3073,12 @@ static int tex_put_replacement(TexEnt *t, GLenum target, uint8_t *cp, int cw, in
         if (genmip && n > 1) genmip(GL_TEXTURE_2D);
         glTexParameteri(target, GL_TEXTURE_BASE_LEVEL, 0);
         glTexParameteri(target, GL_TEXTURE_MAX_LEVEL, n - 1);
+    }
+    GLenum err = render_gl_err_take();
+    if (err != GL_NO_ERROR) {
+        WARN_ONCE("texpack: replacement %dx%d upload failed (GL error %#x): the game's own texture is kept", cw, ch, (unsigned)err);
+        if (interp_capturing()) interp_cap_fail(INTERP_FB_MISSING_RESOURCE);
+        return -1;
     }
     t->up_levels = n;
     t->dirty = false;
@@ -3127,7 +3157,7 @@ static void tex_upload(TexEnt *t) {
             } else {   /* queue full: as before, on this thread */
                 x->tp_seq = 0;
                 uint8_t *cp = texpack_load(t->fmt, t->w, t->h, (const void *)t->addr, rawn, &cw, &ch);
-                if (cp && tex_put_replacement(t, target, cp, cw, ch, 1)) {
+                if (cp && tex_put_replacement(t, target, cp, cw, ch, 1) > 0) {
                     x->tp_shown = 1;
                     x->tp_hash = t->hash;
                     x->tp_levels = (uint8_t)t->up_levels;
@@ -3136,7 +3166,7 @@ static void tex_upload(TexEnt *t) {
             }
         } else {
             uint8_t *cp = texpack_load(t->fmt, t->w, t->h, (const void *)t->addr, rawn, &cw, &ch);
-            if (cp && tex_put_replacement(t, target, cp, cw, ch, 0)) return;
+            if (cp && tex_put_replacement(t, target, cp, cw, ch, 0) > 0) return;
         }
     }
     for (int f = 0; f < nfaces; f++) {
@@ -4770,14 +4800,16 @@ static __attribute__((noinline)) void tp_drain(void) {
             if (tex_replacement_fits(res.w, res.h) && t->tex && interp_active_texture_referenced(t->tex)) glGenTextures(1, &cand);
             bind_tex2d(7, cand ? cand : t->tex);
             int put = tex_put_replacement(t, GL_TEXTURE_2D, res.rgba, res.w, res.h, 1);
-            if (cand && put) {
+            if (cand && put > 0) {
                 rrp_tex_publish(t, cand);
-            } else if (cand) {   /* never sampled: nothing can still read it */
+            } else if (cand) {   /* not in (a GL error): never published, never sampled - the entry keeps its object */
                 bind_tex2d(7, 0);
                 invalidate_tex_id(cand);
                 glDeleteTextures(1, &cand);
+            } else if (put < 0) {   /* the entry's own object took the failed upload: the game's texture again */
+                t->dirty = true;
             }
-            if (put) {
+            if (put > 0) {
                 x->tp_shown = 1;
                 x->tp_hash = t->hash;
                 x->tp_levels = (uint8_t)t->up_levels;
@@ -5524,16 +5556,44 @@ static void rcap_last2d(int i, uint8_t pair, GLuint gl, uint32_t tex, int32_t su
     g_cap_last2d[i].tex = tex;
     g_cap_last2d[i].surf = surf;
 }
-/* a cube draw on unit i: bind_unit leaves unit i's 2D binding as it was. It is what this submission's last
-   captured bind put there while the GL binding still holds it; otherwise (bound before the submission, or by
-   something else since) the replay keeps what it finds */
-static void rcap_cube_pair(int i, InterpUnit *cu) {
+/* a cube draw on unit i: bind_unit leaves unit i's 2D binding as it was, and the replay must bind exactly that.
+   The GL binding (the shadow, or a query when it is not known) is what this submission's last captured bind put
+   there; otherwise (bound before the submission, or by something else since) it is identified explicitly: no
+   texture, or a texture entry's object (retained like any sampled one). Anything else - a render target, a
+   replay / LUT object, an object of an unknown origin - makes the frame ineligible: the replay never leaves the
+   binding to whatever its own setup installed */
+#define GL_TEXTURE_BINDING_2D_ 0x8069
+static __attribute__((noinline)) void rcap_cube_pair(int i, InterpUnit *cu) {
     cu->pair = INTERP_PAIR_KEEP;
     cu->pair_surf = -1;
-    if (glshadow_disabled() || !g_gl_tex2d_valid[i] || g_gl_tex2d[i] != g_cap_last2d[i].gl) return;
-    cu->pair = g_cap_last2d[i].pair;
-    cu->pair_tex = g_cap_last2d[i].tex;
-    cu->pair_surf = g_cap_last2d[i].surf;
+    GLuint cur;
+    if (!glshadow_disabled() && g_gl_tex2d_valid[i]) {
+        cur = g_gl_tex2d[i];
+    } else {
+        GLint v = 0;
+        set_active_tex(i);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D_, &v);
+        cur = (GLuint)v;
+    }
+    if (cur == g_cap_last2d[i].gl) {
+        cu->pair = g_cap_last2d[i].pair;
+        cu->pair_tex = g_cap_last2d[i].tex;
+        cu->pair_surf = g_cap_last2d[i].surf;
+        return;
+    }
+    if (!cur) {
+        cu->pair = INTERP_PAIR_ZERO;
+        rcap_last2d(i, INTERP_PAIR_ZERO, 0, 0, -1);
+        return;
+    }
+    for (size_t k = 0; k < R.ntex; k++)
+        if (!R.tex[k].cube && R.tex[k].tex == cur) {
+            cu->pair = INTERP_PAIR_TEX;
+            cu->pair_tex = cur;
+            rcap_last2d(i, INTERP_PAIR_TEX, cur, cur, -1);
+            return;
+        }
+    interp_cap_fail(INTERP_FB_UNCAPTURED_DRAW);
 }
 
 static void rcap_fl_block(InterpDraw *dr) {
@@ -5728,9 +5788,24 @@ static __attribute__((noinline)) Surface *rrp_surface_new(const InterpSurfDesc *
     if (!s) abort();
     s->addr = d->addr; s->w = d->w; s->h = d->h; s->fmt = d->fmt; s->depth = d->depth != 0;
     s->bytes = (size_t)d->w * (size_t)d->h * 4;
+    /* surface_alloc binds the new texture on unit 0. A seed is made in the middle of a canonical frame (a first
+       touch): unit 0's 2D binding is put back, so the canonical draws that follow (a cube unit keeps its 2D
+       binding, rcap_cube_pair) see exactly what they would without the capture */
+    GLuint keep0 = 0;
+    if (!R.replaying) {
+        if (!glshadow_disabled() && g_gl_tex2d_valid[0]) {
+            keep0 = g_gl_tex2d[0];
+        } else {
+            GLint v = 0;
+            set_active_tex(0);
+            glGetIntegerv(GL_TEXTURE_BINDING_2D_, &v);
+            keep0 = (GLuint)v;
+        }
+    }
     RStats st = R.st;
     int complete = surface_alloc(s);   /* the same storage / swizzle / sampler defaults as the canonical surface */
     R.st = st;
+    if (!R.replaying) bind_tex2d(0, keep0);
     /* incomplete, or the widescreen shape changed under the capture (cfg gen also catches it) */
     if (!complete || !s->fbo || !s->tex || sph(s) != d->ph) {
         rrp_surface_free(s);
@@ -5757,8 +5832,13 @@ static __attribute__((noinline)) void rrp_surface_free(Surface *s) {
     }
     free(s);
 }
+/* a whole-surface copy (seed snapshot at capture, seed -> twin at replay); false when it cannot be made or GL
+   reported an error (the copy is then undefined: no seed / no twin, never a silent wrong version). Outside a
+   replay earlier errors are drained first (not ours); inside one they are not - any error of the replay so far
+   fails it as well */
 static __attribute__((noinline)) bool rrp_blit_whole(Surface *src, Surface *dst) {
     if (!src || !dst || !src->fbo || !dst->fbo || src->depth != dst->depth || src->w != dst->w || sph(src) != sph(dst)) return false;
+    if (!R.replaying) render_gl_err_drain();
     glDisable(GL_SCISSOR_TEST);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, src->fbo);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, dst->fbo);
@@ -5775,7 +5855,7 @@ static __attribute__((noinline)) bool rrp_blit_whole(Surface *src, Surface *dst)
     invalidate_frag_gl();
     R.frag_dirty = true;
     bind_fbo(R.cur_fbo);
-    return true;
+    return render_gl_err_take() == GL_NO_ERROR;
 }
 __attribute__((noinline)) void render_replay_seed_free(uintptr_t seed) {
     if (!seed) return;
@@ -5860,6 +5940,7 @@ __attribute__((noinline)) int render_replay_begin(void) {
     g_replay_violation = false;
     g_cap_pending = false;
     memset(g_rrp_blk, 0, sizeof g_rrp_blk);
+    render_gl_err_drain();   /* canonical errors before the replay are not its own (render_replay_end checks those) */
     fraglight_replay_begin();
     gl_shadow_invalidate_all();
     g_gl_rvao_enabled_valid = false;
@@ -5916,6 +5997,13 @@ __attribute__((noinline)) int render_replay_end(void) {
             i++;
         }
     }
+    /* any GL error the replay raised (a draw, fill, clear, blit, seed copy or the scan-out): its output is undefined,
+       the frame falls back - never INTERP_REPLAYED from a command GL rejected */
+    GLenum err = render_gl_err_take();
+    if (err != GL_NO_ERROR) {
+        WARN_ONCE("interp: GL error %#x during a replay: frames with errors fall back to canonical", (unsigned)err);
+        g_replay_violation = true;
+    }
     bool violation = g_replay_violation;
     g_replay_violation = false;
     R.replaying = false;
@@ -5961,7 +6049,7 @@ __attribute__((noinline)) int render_replay_blit(const InterpBlit *b, const uint
                        b->linear ? GL_LINEAR : GL_NEAREST);
     invalidate_frag_gl();
     R.frag_dirty = true;
-    return 1;
+    return render_gl_err_take() == GL_NO_ERROR;   /* a failed blit leaves the twin undefined: the whole frame falls back */
 }
 
 /* render_transfer's post-transfer clear of the copied rows, into the source's twin (its own graph node) */
@@ -6005,12 +6093,13 @@ static __attribute__((noinline)) int rrp_bind_unit(int i, const InterpUnit *cu, 
             switch (cu->pair) {
             case INTERP_PAIR_ZERO: bind_tex2d(i, 0); break;
             case INTERP_PAIR_TEX: if (!cu->pair_tex) return 0; bind_tex2d(i, cu->pair_tex); break;
-            case INTERP_PAIR_RTT: {
+            case INTERP_PAIR_RTT: {   /* a node read of the surface (interp.c): its twin holds that version */
                 Surface *ps = cu->pair_surf >= 0 ? (Surface *)twins[cu->pair_surf] : NULL;
-                if (ps) bind_tex2d(i, ps->tex);   /* not replayed (not sampled): left as found */
+                if (!ps) return 0;
+                bind_tex2d(i, ps->tex);
                 break;
             }
-            default: break;   /* INTERP_PAIR_KEEP */
+            default: return 0;   /* KEEP (unknown) is never captured: rcap_cube_pair rejects the frame */
             }
             bind_texcube3(cu->tex);
         } else {
@@ -6032,9 +6121,12 @@ __attribute__((noinline)) int render_replay_draw(const InterpDraw *d, const uint
     if (!R.replaying || !d || !arena) return 0;
     Program *p = (Program *)d->prog;
     if (!p || !d->prog_name || p->prog != d->prog_name) return 0;   /* validated, never rebuilt */
+    /* a depth / stencil attachment the draw neither tests nor writes is not part of its graph node (interp.c):
+       not bound - with both tests off GL never touches it, so the colour twin alone renders the same */
+    int32_t surf_d = d->rw & (INTERP_RW_D_WRITE | INTERP_RW_D_READ) ? d->surf_d : -1;
     Surface *c = d->surf_c >= 0 ? (Surface *)twins[d->surf_c] : NULL;
-    Surface *z = d->surf_d >= 0 ? (Surface *)twins[d->surf_d] : NULL;
-    if ((d->surf_c >= 0 && !c) || (d->surf_d >= 0 && !z) || (!c && !z)) return 0;
+    Surface *z = surf_d >= 0 ? (Surface *)twins[surf_d] : NULL;
+    if ((d->surf_c >= 0 && !c) || (surf_d >= 0 && !z) || (!c && !z)) return 0;
     if (!d->blk[INTERP_BLK_STATE] || !d->blk[INTERP_BLK_VSF]) return 0;
     if (d->blk[INTERP_BLK_STATE] != g_rrp_blk[INTERP_BLK_STATE]) {
         RRState st;

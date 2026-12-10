@@ -34,6 +34,15 @@
  *      the shown replacement; independent multi-fence retirement, the no-sync grace, the post-scan-out race.
  *  12. a cube unit keeps its paired 2D binding; H3D draws replay the uploaded bytes (not mutated guest RAM);
  *      fragment-lighting rows replay from immutable copies.
+ *  13. H3D model draws go through the real render/h3d.c extension (a decoded blob CALL in every game_frame, A, B
+ *      and C alike): captured, in the closure and replayed (counted) - a rejected H3D capture fails the suite.
+ *      Needs guest addresses below 4 GiB: always on Linux (64 / 32-bit), skipped on arm64 macOS.
+ *  14. GL errors never produce INTERP_REPLAYED: a failed seed copy (capture or replay) or replayed blit falls
+ *      back; a failed texture-pack upload keeps the entry's object (no fork) and rejects a capture in progress.
+ *  15. the graph: no depth dependency for a draw with depth and stencil tests off; sampling the attached depth
+ *      texture is rejected even with depth writes masked; a frame's first cube draw captures the inherited 2D
+ *      binding explicitly (or is rejected); H3D forgets overlap entries that start before the range; a LUT
+ *      replacement racing the row upload; render_display_register bumps inside the render lock.
  */
 #define _GNU_SOURCE
 #include "../render.h"
@@ -113,6 +122,8 @@ static unsigned g_incomplete;      /* glCheckFramebufferStatus that is not COMPL
 /* fault injection */
 static int g_inject_upload_oom;    /* next glBuffer(Sub)Data on GL_COPY_WRITE_BUFFER: GL_OUT_OF_MEMORY */
 static int g_inject_fbo_incomplete;   /* FBOs created while replaying report incomplete */
+static int g_inject_teximage_oom;  /* next level-0 glTexImage2D with data: GL_OUT_OF_MEMORY, nothing specified */
+static int g_inject_blit_err;      /* next glBlitFramebuffer: GL_INVALID_OPERATION, nothing copied */
 static GLenum g_gl_error;
 static unsigned g_copy_write_specs;   /* glBuffer(Sub)Data through GL_COPY_WRITE_BUFFER (not VAO state) */
 static GLint g_max_tex = 64;       /* GL_MAX_TEXTURE_SIZE */
@@ -222,7 +233,7 @@ static const GLubyte *mk_glGetString(GLenum n) { U(n); return (const GLubyte *)"
 static GLenum mk_glGetError(void) { GLenum e = g_gl_error; g_gl_error = 0; return e; }
 static void mk_glGetIntegerv(GLenum p, GLint *v) {
     if (!v) return;
-    *v = p == 0x0D33 ? g_max_tex : p == 0x84E0 ? (GLint)(0x84C0 + G.unit) : 0;
+    *v = p == 0x0D33 ? g_max_tex : p == 0x84E0 ? (GLint)(0x84C0 + G.unit) : p == 0x8069 ? (GLint)G.t2d[G.unit & 7] : 0;
 }
 static void mk_glPixelStorei(GLenum p, GLint v) { U(p); U(v); }
 static void mk_glGenTextures(GLsizei n, GLuint *ids) {
@@ -262,6 +273,7 @@ static void mk_glTexImage2D(GLenum t, GLint l, GLint ifmt, GLsizei w, GLsizei h,
     U(b);
     GLuint tex = bound_tex(t);
     if (!tex || tex >= MAXN || !g_tex[tex].alive) return;
+    if (g_inject_teximage_oom && l == 0 && p) { g_inject_teximage_oom = 0; g_gl_error = 0x0505; return; }
     note_write_tex(tex);
     MTex *m = &g_tex[tex];
     int bpp = fmt_bpp(fmt, ty);
@@ -549,6 +561,7 @@ static void blit_one(GLuint src, GLuint dst, const GLint r[8], GLenum filter) {
 }
 static void mk_BlitFramebuffer(GLint a, GLint b, GLint c, GLint d, GLint e, GLint f, GLint g, GLint h, GLbitfield m, GLenum fl) {
     GLint r[8] = {a, b, c, d, e, f, g, h};
+    if (g_inject_blit_err) { g_inject_blit_err = 0; g_gl_error = 0x0502; return; }
     GLuint rf = G.read_fbo, df = G.draw_fbo;
     if (!rf || !df || rf >= MAXN || df >= MAXN) return;
     if (m & 0x4000) blit_one(g_fbo[rf].color, g_fbo[df].color, r, fl);
@@ -729,11 +742,17 @@ static struct {
     struct { uint64_t tag; uint32_t seq; } req[64];
     int nready;
     TexpackResult ready[8];
+    int load_w, load_h;   /* texpack_load (the synchronous path): a load_w x load_h replacement when set */
 } g_tp;
 int texpack_active(void) { return g_tp.active; }
 uint8_t *texpack_load(int fmt, int w, int h, const void *src, size_t bytes, int *out_w, int *out_h) {
-    U(fmt); U(w); U(h); U(src); U(bytes); U(out_w); U(out_h);
-    return NULL;
+    U(fmt); U(w); U(h); U(src); U(bytes);
+    if (!g_tp.load_w || !g_tp.load_h) return NULL;
+    *out_w = g_tp.load_w;
+    *out_h = g_tp.load_h;
+    uint8_t *p = malloc((size_t)g_tp.load_w * (size_t)g_tp.load_h * 4);
+    if (p) memset(p, 0x6B, (size_t)g_tp.load_w * (size_t)g_tp.load_h * 4);
+    return p;
 }
 int texpack_async_enabled(void) { return g_tp.active && g_tp.async; }
 int texpack_request(int fmt, int w, int h, const void *raw, size_t rawsize, uint64_t tag, uint32_t seq) {
@@ -791,8 +810,75 @@ static float g_pos[4 * 3] = {0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0};
 static float g_col[4 * 4] = {1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 1, 1, 1, 1, 1, 1};
 static float g_uv[4 * 2] = {0, 0, 1, 0, 0, 1, 1, 1};
 static uint16_t g_idx[6] = {0, 1, 2, 2, 1, 3};
-static const char MOCK_H3D_VS[] = "void main(){ gl_Position = vec4(0.0); }\n";
-static void mock_h3d_defines(int variant, char *out, size_t n) { snprintf(out, n, "#define MOCK_VAR %d\n", variant); }
+
+/* H3D through the real extension (render/h3d.c): a model mesh drawn by a decoded blob CALL, as the game's model
+   files are. Its vertex / index buffers and the blob live in a guest-addressed arena below 4 GiB (H3dVtx and the
+   draw op hold 32-bit addresses). Linux (64- and 32-bit) always has one; arm64 macOS cannot map one (4 GiB
+   __PAGEZERO): the H3D cases are skipped there, never on Linux */
+#define LOW_SIZE 0x10000u
+static uint8_t *g_low;
+static H3dVtx *g_h3d_vtx;
+static uint32_t g_h3d_blob;
+static float *g_h3d_pos;   /* 4 vertices: x y z, r g b a */
+static int g_h3d_on;
+static void h3d_fixture_init(void) {
+    /* below 4 GiB and clear of the addresses test_invalidation / test_h3d_forget_overlap use (0x2000xxxx,
+       0x30000000..): a few hints, then (x86-64 Linux) MAP_32BIT */
+    static const uintptr_t hints[] = {0x3C000000u, 0x50000000u, 0x68000000u, 0x7C000000u};
+    void *p = MAP_FAILED;
+    for (int k = 0; k < (int)(sizeof hints / sizeof hints[0]) + 1 && p == MAP_FAILED; k++) {
+        int fl = MAP_PRIVATE | MAP_ANONYMOUS;
+        void *want = k < (int)(sizeof hints / sizeof hints[0]) ? (void *)hints[k] : NULL;
+#ifdef MAP_32BIT
+        if (!want) fl |= MAP_32BIT;
+#else
+        if (!want) break;
+#endif
+        p = mmap(want, LOW_SIZE, PROT_READ | PROT_WRITE, fl, -1, 0);
+        uint64_t a = p == MAP_FAILED ? 0 : (uint64_t)(uintptr_t)p;
+        if (p != MAP_FAILED && (a + LOW_SIZE > 0x100000000ull || (a < 0x31000000u && a + LOW_SIZE > 0x20000000u))) {
+            munmap(p, LOW_SIZE);
+            p = MAP_FAILED;
+        }
+    }
+#ifdef __linux__
+    CHECK(p != MAP_FAILED);   /* never skipped on Linux */
+#endif
+    if (p == MAP_FAILED) {
+        printf("interp_sandbox_test: no guest address below 4 GiB on this host: H3D cases skipped\n");
+        return;
+    }
+    g_low = p;
+    g_h3d_pos = (float *)(void *)(g_low + 0x100);
+    static const float v[4][7] = {{0, 0, 0, 1, 1, 0, 1}, {1, 0, 0, 0, 1, 1, 1}, {0, 1, 0, 1, 0, 1, 1}, {1, 1, 0.5f, 1, 1, 1, 1}};
+    memcpy(g_h3d_pos, v, sizeof v);
+    uint16_t *ix = (uint16_t *)(void *)(g_low + 0x400);
+    static const uint16_t idx[6] = {0, 1, 2, 2, 1, 3};
+    memcpy(ix, idx, sizeof idx);
+    g_h3d_vtx = h3d_vtx_new();
+    g_h3d_vtx->addr = (uint32_t)(uintptr_t)g_h3d_pos;
+    g_h3d_vtx->stride = 28;
+    g_h3d_vtx->nattr = 2;
+    g_h3d_vtx->attr[0].reg = 0; g_h3d_vtx->attr[0].type = RATTR_FLOAT; g_h3d_vtx->attr[0].comps = 3; g_h3d_vtx->attr[0].offset = 0;
+    g_h3d_vtx->attr[1].reg = 3; g_h3d_vtx->attr[1].type = RATTR_FLOAT; g_h3d_vtx->attr[1].comps = 4; g_h3d_vtx->attr[1].offset = 12;
+    ROp ops[2];
+    memset(ops, 0, sizeof ops);
+    ops[0].type = ROP_EXT; ops[0].u.ext.kind = H3D_VTX; ops[0].u.ext.ptr = (uintptr_t)g_h3d_vtx;
+    ops[1].type = ROP_EXT; ops[1].u.ext.kind = H3D_DRAW; ops[1].flags = 1; ops[1].unit = 1;   /* absolute u16 index buffer */
+    ops[1].u.ext.a = (uint32_t)(uintptr_t)ix; ops[1].u.ext.b = 6; ops[1].u.ext.c = RPRIM_TRIANGLES;
+    g_h3d_blob = (uint32_t)(uintptr_t)(g_low + 0x800);
+    h3d_blob_set(g_h3d_blob, 64, ops, 2);
+    g_h3d_on = 1;
+}
+static void h3d_call(void) {
+    if (!g_h3d_on) return;
+    ROp call;
+    memset(&call, 0, sizeof call);
+    call.type = ROP_CALL;
+    call.u.call.addr = g_h3d_blob;
+    call.u.call.size = 64;
+    render_exec_op(&call);
+}
 
 static RTexUnit tex_unit(const void *addr, int w, int h) {
     RTexUnit u;
@@ -851,12 +937,7 @@ static void game_frame(int flags) {
     fog.u.fog.rgb[0] = 200; fog.u.fog.rgb[1] = 40;
     fog.u.fog.key = 0x51515151u;
     render_exec_op(&fog);
-    RenderExt ext;
-    memset(&ext, 0, sizeof ext);
-    ext.h3d_vs_body = MOCK_H3D_VS;
-    ext.h3d_defines = mock_h3d_defines;
-    render_set_ext(&ext);
-    render_set_program_variant(RPROG_H3D_DEFAULT, 0);
+    render_set_program_variant(RPROG_H3D_DEFAULT, 0);   /* the real render/h3d.c extension (h3d_init) */
     FLEnv env;
     memset(&env, 0, sizeof env);
     env.enable = 1; env.nlights = 1; env.ambient[0] = 30;
@@ -884,6 +965,7 @@ static void game_frame(int flags) {
     render_set_program(RPROG_GR_DEFAULT);
     render_set_texconfig(0, 0);
     render_draw(RPRIM_TRIANGLES, 1, 3);
+    h3d_call();   /* a model mesh: decoded blob CALL -> H3D_VTX + H3D_DRAW through render/h3d.c */
     fog.u.fog.mode = 0;
     render_exec_op(&fog);
     f = render_frag_state();
@@ -971,6 +1053,9 @@ static void test_sandbox_and_exactness(void) {
     CHECK(g_copy_write_specs >= cw0 + 2);
     InterpFrameInfo fi;
     CHECK(interp_debug_frame_info(0, &fi) && fi.sealed && fi.eligible);
+    /* the frame's H3D model draw was captured and is in the top output's closure (a rejected H3D capture makes
+       the whole frame ineligible: the eligibility above already depends on it) */
+    if (g_h3d_on) CHECK(fi.ext_draws > 0 && fi.kept_ext_draws == fi.ext_draws);
     uint64_t top_canon = tex_content(render_debug_display_tex((uintptr_t)g_disp_top, NULL));
     uint64_t canon_before = canonical_textures_hash();
     unsigned fog_canon = render_debug_fog_tex(0), fl_canon = fraglight_debug_tex(0);
@@ -984,6 +1069,8 @@ static void test_sandbox_and_exactness(void) {
     CHECK(run_b(&why) == INTERP_REPLAYED);
     CHECK(why == INTERP_FB_NONE);
 
+    /* every kept H3D draw was replayed (from the frame's own staging) */
+    if (g_h3d_on) CHECK(interp_debug_frame_info(0, &fi) && fi.replayed_ext_draws == fi.kept_ext_draws && fi.replayed_ext_draws > 0);
     /* 1. live attachments never writable in B; twins used, and exact */
     CHECK(g_live_writes == 0);
     CHECK(g_replay_writes > 0);
@@ -1553,7 +1640,336 @@ static void test_invalidation(void) {
     inval_bumped();
 }
 
-/* 7. telemetry */
+
+/* ================================================================== review regressions (2) */
+
+/* 5. H3D model draws through the real extension: captured into the frame, replayed from the bytes the canonical GL
+   buffers were specified with - not from guest memory the CPU rewrote afterwards without announcing it */
+static void test_h3d_replay(void) {
+    if (!g_h3d_on) return;
+    InterpFrameInfo fi;
+    InterpFallback why;
+    CHECK(captured_frame(80, 0) == 1);
+    CHECK(interp_debug_frame_info(0, &fi) && fi.eligible && fi.ext_draws > 0 && fi.kept_ext_draws == fi.ext_draws);
+    uint64_t top = tex_content(render_debug_display_tex((uintptr_t)g_disp_top, NULL));
+    float saved = g_h3d_pos[2];
+    g_h3d_pos[2] = 0.75f;   /* guest RAM changes after the capture (no render_mem_written) */
+    CHECK(run_b(&why) == INTERP_REPLAYED);
+    CHECK(g_live_writes == 0);
+    CHECK(tex_content(render_replay_disp_tex(0)) == top);
+    CHECK(interp_debug_frame_info(0, &fi) && fi.replayed_ext_draws == fi.kept_ext_draws && fi.replayed_ext_draws > 0);
+    g_h3d_pos[2] = saved;
+    render_frame_end();
+    /* sensitivity: the H3D draw matters to the output (a different mesh gives a different top screen) */
+    g_h3d_pos[1] = 0.5f;
+    h3d_forget_range((uintptr_t)g_h3d_pos, (uintptr_t)g_h3d_pos + 4);   /* re-upload */
+    CHECK(captured_frame(81, 0) == 1);
+    CHECK(tex_content(render_debug_display_tex((uintptr_t)g_disp_top, NULL)) != top);
+    g_h3d_pos[1] = 0.0f;
+    h3d_forget_range((uintptr_t)g_h3d_pos, (uintptr_t)g_h3d_pos + 4);
+    render_frame_end();
+}
+
+/* 1. an H3D forget whose range starts INSIDE an existing blob / index buffer / vertex buffer overlaps it */
+static void test_h3d_forget_overlap(void) {
+    ROp op;
+    memset(&op, 0, sizeof op);
+    op.type = ROP_FOG;
+    g_inval0 = interp_inval_gen();
+    h3d_blob_set(0x20007000u, 0x100, &op, 1);
+    CHECK(!inval_bumped());
+    h3d_forget_range(0x20007080u, 0x20007090u);   /* inside the blob, past its base */
+    CHECK(inval_bumped());
+    CHECK(!h3d_blob_known(0x20007000u));
+    h3d_forget_range(0x20007100u, 0x20007200u);   /* adjacent, not overlapping */
+    CHECK(!inval_bumped());
+    if (!g_h3d_on) return;
+    /* the model's index / vertex buffers (uploaded by the captured frames above): a range starting inside them */
+    h3d_forget_range((uintptr_t)(g_low + 0x400 + 4), (uintptr_t)(g_low + 0x400 + 6));
+    CHECK(inval_bumped());
+    h3d_forget_range((uintptr_t)g_h3d_pos + 30, (uintptr_t)g_h3d_pos + 31);
+    CHECK(inval_bumped());
+    render_frame_end();
+}
+
+/* 3a. a draw with depth AND stencil tests off does not depend on its depth attachment's version: with seeding off
+   (an unseeded depth from before the capture) it is still eligible and exact */
+static void test_depth_untested(void) {
+    InterpFrameInfo fi;
+    InterpFallback why;
+    interp_debug_set_seeding(0);
+    interp_submission_begin(82);
+    render_fill(g_aux, sizeof g_aux, 0x000000FFu, 32);
+    draw_quad((uintptr_t)g_aux, (uintptr_t)g_depth, 0, 0);   /* g_depth bound, never tested / written / filled */
+    render_transfer(g_aux, TOP_W, TOP_H, RFMT_RGBA8, g_disp_top, TOP_W, TOP_H, RFMT_RGBA8, 0, 0);
+    CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 1);
+    CHECK(interp_debug_frame_info(0, &fi) && fi.eligible && fi.seeds_needed == 0);
+    interp_debug_set_seeding(1);
+    uint64_t top = tex_content(render_debug_display_tex((uintptr_t)g_disp_top, NULL));
+    CHECK(run_b(&why) == INTERP_REPLAYED);
+    CHECK(g_live_writes == 0);
+    CHECK(tex_content(render_replay_disp_tex(0)) == top);
+    render_frame_end();
+}
+
+/* 3b. sampling the depth texture attached to the bound draw framebuffer is a feedback loop even with depth writes
+   masked (depth test on, write off): never captured */
+static void test_depth_feedback(void) {
+    InterpFrameInfo fi;
+    interp_submission_begin(83);
+    render_fill(g_main, sizeof g_main, 0x101010FFu, 32);
+    render_fill(g_depth, sizeof g_depth, 0x00FFFFFFu, 32);
+    render_set_target((uintptr_t)g_main, RFMT_RGBA8, (uintptr_t)g_depth, RDEPTH_D24S8, TOP_W, TOP_H);
+    render_set_viewport(0, 0, TOP_W, TOP_H);
+    RFragState *f = render_frag_state();
+    f->depth_test = 1; f->depth_func = 4; f->depth_write = 0; f->blend_enable = 0;
+    render_frag_dirty();
+    render_set_program(RPROG_GR_DEFAULT);
+    RTexUnit u = tex_unit(g_depth, TOP_W, TOP_H);
+    render_set_texunit(0, &u);
+    render_set_texconfig(1, 0);
+    geometry();
+    render_draw(RPRIM_STRIP, 0, 4);
+    render_transfer(g_main, TOP_W, TOP_H, RFMT_RGBA8, g_disp_top, TOP_W, TOP_H, RFMT_RGBA8, 0, 0);
+    CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 0);
+    CHECK(interp_debug_frame_info(0, &fi) && !fi.eligible && fi.why == INTERP_FB_UNCAPTURED_DRAW);
+    render_set_texconfig(0, 0);
+    render_frame_end();
+}
+
+/* 4. GL errors in blits / seed copies: never INTERP_REPLAYED */
+static void test_blit_errors(void) {
+    InterpFrameInfo fi;
+    InterpFallback why;
+    /* the replay's seed -> twin copy fails */
+    CHECK(captured_frame(84, 1) == 1);
+    CHECK(interp_debug_frame_info(0, &fi) && fi.eligible && fi.seeds_needed > 0);
+    g_inject_blit_err = 1;
+    CHECK(run_b(&why) == INTERP_CANONICAL);
+    CHECK(g_inject_blit_err == 0);   /* reached */
+    CHECK(why == INTERP_FB_MISSING_RESOURCE);
+    CHECK(interp_replay_output_tex() == 0);
+    CHECK(g_live_writes == 0);
+    render_frame_end();
+    /* a replayed transfer (blit node) fails */
+    CHECK(captured_frame(85, 0) == 1);
+    CHECK(interp_debug_frame_info(0, &fi) && fi.eligible && fi.seeds_needed == 0);
+    g_inject_blit_err = 1;
+    CHECK(run_b(&why) == INTERP_CANONICAL);
+    CHECK(g_inject_blit_err == 0);
+    CHECK(why == INTERP_FB_MISSING_RESOURCE);
+    CHECK(interp_replay_output_tex() == 0);
+    render_frame_end();
+    /* the capture's seed snapshot fails: no seed, so the frame needing it is ineligible */
+    g_inject_blit_err = 1;
+    interp_submission_begin(86);
+    draw_quad((uintptr_t)g_aux, 0, 0, 0);   /* loads g_aux as it was before the capture: seed at first touch */
+    render_transfer(g_aux, TOP_W, TOP_H, RFMT_RGBA8, g_disp_top, TOP_W, TOP_H, RFMT_RGBA8, 0, 0);
+    CHECK(g_inject_blit_err == 0);
+    CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 0);
+    CHECK(interp_debug_frame_info(0, &fi) && !fi.eligible && fi.why == INTERP_FB_UNCAPTURED_DEP);
+    render_frame_end();
+    /* and recovers */
+    CHECK(captured_frame(87, 0) == 1);
+    uint64_t top = tex_content(render_debug_display_tex((uintptr_t)g_disp_top, NULL));
+    CHECK(run_b(&why) == INTERP_REPLAYED);
+    CHECK(tex_content(render_replay_disp_tex(0)) == top);
+    render_frame_end();
+}
+
+/* 2. a texture-pack replacement whose upload fails (GL_OUT_OF_MEMORY): the entry keeps its usable object (no fork,
+   nothing retired), the retained frame replays exactly; during a capture the frame is ineligible */
+static size_t tex_index_of(const void *addr) {
+    size_t n = render_debug_tex_count();
+    for (size_t i = 0; i < n; i++) {
+        uintptr_t a = 0;
+        render_debug_tex_info(i, &a, NULL, NULL, NULL, NULL, NULL);
+        if (a == (uintptr_t)addr) return i;
+    }
+    return (size_t)-1;
+}
+static void test_texpack_upload_error(void) {
+    InterpFallback why;
+    InterpFrameInfo fi;
+    /* asynchronous: tp_drain's candidate */
+    g_tp.active = 1;
+    g_tp.async = 1;
+    g_tp.nreq = 0;
+    g_tex2[2] ^= 0x44;
+    render_mem_written(g_tex2, sizeof g_tex2);
+    CHECK(captured_frame(88, 0) == 1);
+    size_t idx = tex_index_of(g_tex2);
+    CHECK(idx != (size_t)-1);
+    if (idx == (size_t)-1) return;
+    uint32_t seq = 0;
+    for (int i = 0; i < g_tp.nreq; i++) if (g_tp.req[i].tag == idx) seq = g_tp.req[i].seq;
+    CHECK(seq != 0);
+    GLuint old = render_debug_tex_gl(idx);
+    uint64_t old_content = tex_content(old);
+    CHECK(interp_active_texture_referenced(old));
+    uint64_t top = tex_content(render_debug_display_tex((uintptr_t)g_disp_top, NULL));
+    unsigned long f0 = render_debug_tex_forks();
+    size_t pend0 = interp_retire_pending();
+    TexpackResult r = {idx, seq, 64, 64, calloc(64 * 64, 4)};
+    g_tp.ready[g_tp.nready++] = r;
+    g_inject_teximage_oom = 1;
+    render_frame_end();   /* tp_drain */
+    CHECK(g_inject_teximage_oom == 0);   /* the candidate's upload was reached */
+    CHECK(render_debug_tex_forks() == f0);
+    CHECK(render_debug_tex_gl(idx) == old && g_tex[old].alive && !g_tex[old].deleted && tex_content(old) == old_content);
+    CHECK(interp_retire_pending() <= pend0);
+    CHECK(run_b(&why) == INTERP_REPLAYED);
+    CHECK(tex_content(render_replay_disp_tex(0)) == top);
+    render_frame_end();
+    /* synchronous (texpack_load) inside a capture: the frame is ineligible, the game's own texture is uploaded */
+    g_tp.async = 0;
+    g_tp.load_w = g_tp.load_h = 32;
+    g_tex2[3] ^= 0x22;
+    render_mem_written(g_tex2, sizeof g_tex2);
+    g_inject_teximage_oom = 1;
+    CHECK(captured_frame(89, 0) == 0);
+    CHECK(g_inject_teximage_oom == 0);
+    CHECK(interp_debug_frame_info(0, &fi) && !fi.eligible && fi.why == INTERP_FB_MISSING_RESOURCE);
+    GLuint now = render_debug_tex_gl(idx);
+    CHECK(g_tex[now].alive && g_tex[now].w == 32 && g_tex[now].px);   /* the game's 32x32 level 0 */
+    render_frame_end();
+    g_tp.load_w = g_tp.load_h = 0;
+    g_tp.active = 0;
+    g_tex2[3] ^= 0x22;
+    render_mem_written(g_tex2, sizeof g_tex2);
+    game_frame(0);
+    render_frame_end();
+}
+
+/* 6. a frame's FIRST cube draw on a unit inherits that unit's 2D binding from before the capture: it is captured
+   explicitly (a texture entry's object), never left to what the replay's own setup bound there; an inherited
+   binding that cannot be identified (a render target) makes the frame ineligible */
+static void cube_unit(RTexUnit *uc) {
+    *uc = tex_unit(g_cube[0], 16, 16);
+    uc->type = 1;
+    for (int i = 0; i < 6; i++) uc->cube[i] = (uintptr_t)g_cube[i];
+}
+static void plain_draw_unit0(const void *tex, int w, int h) {   /* outside any capture: binds `tex` on unit 0 */
+    render_set_target((uintptr_t)g_aux2, RFMT_RGBA8, 0, 0, TOP_W, TOP_H);
+    render_set_viewport(0, 0, TOP_W, TOP_H);
+    render_set_program(RPROG_GR_DEFAULT);
+    RTexUnit u = tex_unit(tex, w, h);
+    render_set_texunit(0, &u);
+    render_set_texconfig(1, 0);
+    geometry();
+    render_draw(RPRIM_STRIP, 0, 4);
+}
+static void cube_first_frame(uint32_t id) {
+    interp_submission_begin(id);
+    render_fill(g_main, sizeof g_main, 0x101010FFu, 32);
+    render_set_target((uintptr_t)g_main, RFMT_RGBA8, 0, 0, TOP_W, TOP_H);
+    render_set_viewport(0, 0, TOP_W, TOP_H);
+    RFragState *f = render_frag_state();
+    f->depth_test = 0; f->depth_write = 0;
+    render_frag_dirty();
+    render_set_program(RPROG_GR_DEFAULT);
+    RTexUnit uc;
+    cube_unit(&uc);
+    render_set_texunit(0, &uc);
+    render_set_texconfig(1, 0);
+    geometry();
+    render_draw(RPRIM_TRIANGLES, 1, 3);
+    render_transfer(g_main, TOP_W, TOP_H, RFMT_RGBA8, g_disp_top, TOP_W, TOP_H, RFMT_RGBA8, 0, 0);
+}
+static void test_cube_first_draw(void) {
+    InterpFallback why;
+    InterpFrameInfo fi;
+    for (int pass = 0; pass < 2; pass++) {   /* the inherited 2D binding known to the shadow, or queried */
+        plain_draw_unit0(g_tex1, 16, 16);
+        if (pass) render_frame_end();   /* GL shadows invalidated */
+        cube_first_frame(90 + (uint32_t)pass);
+        CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 1);
+        uint64_t top = tex_content(render_debug_display_tex((uintptr_t)g_disp_top, NULL));
+        plain_draw_unit0(g_tex2, 32, 32);   /* canonical work after the seal binds something else on unit 0 */
+        CHECK(run_b(&why) == INTERP_REPLAYED);
+        CHECK(tex_content(render_replay_disp_tex(0)) == top);
+        render_frame_end();
+    }
+    /* inherited: a render target's texture - not identifiable as a retained object */
+    render_fill(g_rtt, sizeof g_rtt, 0x000000FFu, 32);
+    plain_draw_unit0(g_rtt, 64, 64);
+    cube_first_frame(92);
+    CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 0);
+    CHECK(interp_debug_frame_info(0, &fi) && !fi.eligible && fi.why == INTERP_FB_UNCAPTURED_DRAW);
+    render_set_texconfig(0, 0);
+    render_frame_end();
+}
+
+/* 7. a LUT replacement racing the canonical row upload (between its unlocked prologue and the registry lock): the
+   changed rows are uploaded, never marked current while stale */
+static float g_race_rows[256][2];
+static int g_race_fire;
+static void *race_set_thread(void *arg) { U(arg); fraglight_lut_set(0x7777, (const float(*)[2])g_race_rows); return NULL; }
+static void race_hook(void) {
+    if (!g_race_fire) return;
+    g_race_fire = 0;
+    pthread_t th;
+    pthread_create(&th, NULL, race_set_thread, NULL);
+    pthread_join(th, NULL);
+}
+static void test_fraglight_upload_race(void) {
+    fraglight_lut_set(0x8888, (const float(*)[2])g_fl_lut);
+    FLLutBind b1 = {1, {0}, fraglight_lut_find(0x8888)};
+    ROp op = fraglight_op(FL_LUT, &b1, sizeof b1);
+    render_exec_op(&op);
+    game_frame(0);   /* rows 0 (0x7777) and 1 (0x8888) uploaded */
+    render_frame_end();
+    FLLutBind b0 = {1, {0}, 0};
+    op = fraglight_op(FL_LUT, &b0, sizeof b0);
+    render_exec_op(&op);   /* row 1 changes binding: the next upload is a partial one */
+    for (int i = 0; i < 256; i++) { g_race_rows[i][0] = 1.0f - (float)i / 512.0f; g_race_rows[i][1] = 0.5f; }
+    fraglight_debug_set_upload_hook(race_hook);
+    g_race_fire = 1;
+    game_frame(0);
+    fraglight_debug_set_upload_hook(NULL);
+    CHECK(g_race_fire == 0);   /* the race window was reached */
+    GLuint t = fraglight_debug_tex(0);
+    CHECK(t && g_tex[t].px && g_tex[t].pxn >= sizeof g_race_rows);
+    if (t && g_tex[t].px && g_tex[t].pxn >= sizeof g_race_rows) CHECK(!memcmp(g_tex[t].px, g_race_rows, sizeof g_race_rows));   /* row 0 */
+    render_frame_end();
+    fraglight_lut_set(0x7777, (const float(*)[2])g_fl_lut);
+    game_frame(0);
+    render_frame_end();
+}
+
+/* 8. render_display_register bumps the configuration generation INSIDE the render lock, before the display is
+   invalidated (a replay holds that lock from begin to end: its final generation check can never accept output for a
+   display already invalidated). Probed at the bump: another thread asking for the render lock must still wait */
+static volatile int g_probe_got;
+static int g_probe_result = -1;
+static pthread_t g_probe_th;
+static void *lock_probe_thread(void *arg) {
+    U(arg);
+    render_debug_tex_info(0, NULL, NULL, NULL, NULL, NULL, NULL);   /* takes the render lock */
+    g_probe_got = 1;
+    return NULL;
+}
+static void cfg_probe_hook(void) {
+    if (g_probe_result != -1) return;
+    g_probe_got = 0;
+    pthread_create(&g_probe_th, NULL, lock_probe_thread, NULL);
+    usleep(30000);
+    g_probe_result = g_probe_got ? 0 : 1;   /* 1: the bump happened while the render lock was held */
+}
+static void test_display_register_order(void) {
+    InterpFallback why;
+    CHECK(captured_frame(93, 0) == 1);
+    g_probe_result = -1;
+    interp_debug_set_cfg_hook(cfg_probe_hook);
+    render_display_register(g_disp_top, sizeof g_disp_top, TOP_W, TOP_H, RFMT_RGBA8);
+    interp_debug_set_cfg_hook(NULL);
+    CHECK(g_probe_result == 1);
+    if (g_probe_result != -1) pthread_join(g_probe_th, NULL);
+    CHECK(run_b(&why) == INTERP_CANONICAL && why == INTERP_FB_CFG_GEN);
+    render_frame_end();
+    game_frame(0);   /* the display image is made again */
+    render_frame_end();
+}
 
 /* 7. telemetry */
 static void test_perf(void) {
@@ -1601,6 +2017,8 @@ static int run_suite(void) {
     init_mock_gl();
     CHECK(render_ready() == 1);
     CHECK(interp_enabled());
+    h3d_init();   /* the real render/h3d.c extension: model blob CALLs, H3D_VTX / H3D_DRAW */
+    h3d_fixture_init();
 
     /* load time (before any capture): LUTs, displays, texture bytes */
     for (int i = 0; i < 128; i++) { g_fog_lut[i][0] = (float)i / 128.0f; g_fog_lut[i][1] = 0.001f; }
@@ -1623,14 +2041,21 @@ static int run_suite(void) {
     test_self_feedback();
     test_cube_pair();
     test_invalidation();
+    test_h3d_replay();
+    test_h3d_forget_overlap();
+    test_depth_untested();
+    test_depth_feedback();
+    test_blit_errors();
+    test_texpack_upload_error();
+    test_cube_first_draw();
+    test_fraglight_upload_race();
+    test_display_register_order();
     test_perf();
 
     /* the strict profile held throughout */
     CHECK(g_core_violations == 0);
     CHECK(g_es_violations == 0);
     CHECK(g_incomplete == 0);
-    /* H3D upload-copy replay (h3d_interp_capture) needs guest addresses below 4 GiB: covered on Linux by
-       the game itself (ALBW_INTERP=1); arm64 macOS cannot map them */
 
     const char *prof = g_gl_es ? "GLES 3.2" : "GL 3.3 core";
     if (g_failures) {

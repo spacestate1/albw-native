@@ -1000,6 +1000,11 @@ static uint32_t map_word(Conv *c, const uint8_t *at, uint32_t v, int pol) {
                                                     "fraglight_snapshot", "fraglight_replay_begin",
                                                     "fraglight_replay_apply", "fraglight_replay_end", "fl_state_set",
                                                     "h3d_interp_capture",
+                                                    /* review fixes: GL error checks of replay / seed copies /
+                                                       texture-pack uploads, explicit cube pairing, H3D forget
+                                                       overlap, LUT generation hint (noinline, one definition) */
+                                                    "render_gl_err_drain", "render_gl_err_take", "rcap_cube_pair",
+                                                    "h3d_span_hits", "h3d_vtx_hits", "fl_lut_gen_hint",
                                                     NULL };
         for (int i = 0; never_blocks[i]; i++)
             if (!strcmp(s->name, never_blocks[i])) return v;

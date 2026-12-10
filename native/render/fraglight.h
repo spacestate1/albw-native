@@ -121,6 +121,7 @@ void fraglight_replay_begin(void);
 int fraglight_replay_apply(const void *snap, const uint8_t *arena);
 void fraglight_replay_end(void);
 unsigned fraglight_debug_tex(int replay);      /* tests: the LUT row texture (canonical / replay) */
+void fraglight_debug_set_upload_hook(void (*fn)(void));   /* tests: called before the row upload takes its lock */
 
 /* debugging */
 const FLEnv *fraglight_env(void);

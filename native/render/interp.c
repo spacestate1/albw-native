@@ -111,8 +111,16 @@ static uint32_t g_interp_inval_gen = 1;
 static uint32_t g_interp_cfg_gen = 1;
 
 /* producers call these INSIDE the mutex that guards the mutated data, before unlocking it */
-__attribute__((noinline)) void interp_notify_inval(void) { __atomic_fetch_add(&g_interp_inval_gen, 1, __ATOMIC_RELEASE); }
-__attribute__((noinline)) void interp_notify_cfg_change(void) { __atomic_fetch_add(&g_interp_cfg_gen, 1, __ATOMIC_RELEASE); }
+/* sequentially consistent: the bump is ordered before the producer's following mutation as well as after its
+   preceding ones (a release-only add would let the mutation become visible first to a lock-free reader) */
+__attribute__((noinline)) void interp_notify_inval(void) { __atomic_fetch_add(&g_interp_inval_gen, 1, __ATOMIC_SEQ_CST); }
+static void (*volatile g_cfg_hook)(void);   /* tests: runs right after a configuration bump, on the bumping thread */
+__attribute__((noinline)) void interp_notify_cfg_change(void) {
+    __atomic_fetch_add(&g_interp_cfg_gen, 1, __ATOMIC_SEQ_CST);
+    void (*hook)(void) = g_cfg_hook;
+    if (hook) hook();
+}
+void interp_debug_set_cfg_hook(void (*fn)(void)) { g_cfg_hook = fn; }
 uint32_t interp_inval_gen(void) { return __atomic_load_n(&g_interp_inval_gen, __ATOMIC_ACQUIRE); }
 uint32_t interp_cfg_gen(void) { return __atomic_load_n(&g_interp_cfg_gen, __ATOMIC_ACQUIRE); }
 
@@ -157,6 +165,7 @@ typedef struct {
     uint32_t last_blk[INTERP_BLK_COUNT];
     int32_t out_node, out_surf;
     uint32_t draws, kept, kept_draws, seeds_needed, ops;
+    uint32_t ext_draws, kept_ext_draws, replayed_ext_draws;   /* extension (H3D) draws; replayed: by the last replay */
     uint64_t t_begin;
     uint64_t last_replay_fence;   /* fence point after the last replay of this frame (0 none) */
 } Frame;
@@ -362,6 +371,7 @@ static void ip_frame_clear(Frame *f) {
     f->why = INTERP_FB_NONE;
     f->out_node = f->out_surf = -1;
     f->draws = f->kept = f->kept_draws = f->seeds_needed = f->ops = 0;
+    f->ext_draws = f->kept_ext_draws = f->replayed_ext_draws = 0;
     f->last_replay_fence = 0;
 }
 
@@ -589,11 +599,16 @@ __attribute__((noinline)) void interp_cap_draw(const InterpDraw *d) {
     Frame *f = ip_building();
     if (!f || f->failed) return;
     bool cw = (d->rw & INTERP_RW_C_WRITE) != 0, dw = (d->rw & INTERP_RW_D_WRITE) != 0;
-    /* sampling an attachment the draw writes is an undefined feedback loop: never replay it */
+    bool dr = (d->rw & INTERP_RW_D_READ) != 0;
+    /* Sampling a texture attached to the bound draw framebuffer is an undefined feedback loop in core GL
+       (GL 3.3 core §4.4.3, GLES 3.2 §9.3.1) whatever the write masks say: never replay it. That includes the
+       2D texture a cube unit leaves bound on its own unit (PAIR_RTT) */
     for (int i = 0; i < 3; i++) {
         const InterpUnit *u = &d->unit[i];
-        if (u->mode != INTERP_UNIT_RTT || u->surf < 0) continue;
-        if ((cw && u->surf == d->surf_c) || (dw && u->surf == d->surf_d)) { interp_cap_fail(INTERP_FB_UNCAPTURED_DRAW); return; }
+        int32_t s = u->mode == INTERP_UNIT_RTT ? u->surf
+                  : u->mode == INTERP_UNIT_CUBE && u->pair == INTERP_PAIR_RTT ? u->pair_surf : -1;
+        if (s < 0) continue;
+        if (s == d->surf_c || s == d->surf_d) { interp_cap_fail(INTERP_FB_UNCAPTURED_DRAW); return; }
     }
     uint32_t off = ip_arena_put(f, REC_DRAW, (uint16_t)d->kind, d, sizeof *d);
     if (!off) return;
@@ -603,12 +618,17 @@ __attribute__((noinline)) void interp_cap_draw(const InterpDraw *d) {
         if (u->mode == INTERP_UNIT_RTT) ip_node_read(f, n, u->surf);
         else if (u->mode == INTERP_UNIT_TEX2D || u->mode == INTERP_UNIT_CUBE) ip_tref_add(f, u->tex);
         if (u->mode == INTERP_UNIT_CUBE && u->pair == INTERP_PAIR_TEX) ip_tref_add(f, u->pair_tex);
+        /* the surface a cube unit leaves bound in 2D: replayed bound to its twin at this version */
+        if (u->mode == INTERP_UNIT_CUBE && u->pair == INTERP_PAIR_RTT) ip_node_read(f, n, u->pair_surf);
     }
-    /* a written attachment: blends / tests against what it held (load). One only tested against (depth /
-       stencil test without writes) or masked off entirely is a read of its current version */
+    /* a written attachment: blends / tests against what it held (load). A colour attachment masked off is a read
+       of its current version (conservative). The depth / stencil attachment is a dependency only when the draw
+       tests or writes it: with both tests off (and so no depth / stencil writes) nothing of it reaches the
+       output - no node read, and the replay binds the colour twin alone (render_replay_draw) */
     if (ip_surf_ok(f, d->surf_c)) { if (cw) ip_node_write(f, n, d->surf_c, 1); else ip_node_read(f, n, d->surf_c); }
-    if (ip_surf_ok(f, d->surf_d)) { if (dw) ip_node_write(f, n, d->surf_d, 1); else ip_node_read(f, n, d->surf_d); }
+    if (ip_surf_ok(f, d->surf_d)) { if (dw) ip_node_write(f, n, d->surf_d, 1); else if (dr) ip_node_read(f, n, d->surf_d); }
     f->draws++;
+    if (d->kind == INTERP_DRAW_EXT) f->ext_draws++;
     g_perf.draws_captured++;
 }
 
@@ -689,7 +709,11 @@ static __attribute__((noinline)) void ip_closure(Frame *f, uintptr_t top_display
 #undef NEED
     free(need);
     for (uint32_t i = 0; i < f->nnode; i++) {
-        if (f->node[i].keep) { f->kept++; if (f->node[i].type == REC_DRAW) f->kept_draws++; }
+        if (!f->node[i].keep) continue;
+        f->kept++;
+        if (f->node[i].type != REC_DRAW) continue;
+        f->kept_draws++;
+        if (ip_rec_hdr(f, f->node[i].rec)->kind == INTERP_DRAW_EXT) f->kept_ext_draws++;
     }
 }
 
@@ -826,7 +850,7 @@ __attribute__((noinline)) InterpStatus interp_replay_frame(float alpha, int out_
         g_twins[s] = render_replay_twin(&f->surf[s].d, f->surf[s].need0 ? f->surf[s].seed : 0);
         if (!g_twins[s]) r = INTERP_FB_MISSING_RESOURCE;
     }
-    uint32_t draws = 0;
+    uint32_t draws = 0, ext_draws = 0;
     for (uint32_t i = 0; i < f->nnode && !r; i++) {
         const Node *n = &f->node[i];
         if (!n->keep) continue;
@@ -840,6 +864,7 @@ __attribute__((noinline)) InterpStatus interp_replay_frame(float alpha, int out_
             memcpy(&d, f->arena + n->rec, sizeof d);
             ok = render_replay_draw(&d, f->arena, g_twins, f->vbo, f->ibo);
             draws++;
+            if (ok && d.kind == INTERP_DRAW_EXT) ext_draws++;
             break;
         }
         case REC_FILL: {
@@ -890,6 +915,7 @@ __attribute__((noinline)) InterpStatus interp_replay_frame(float alpha, int out_
     g_perf.replay_ns += dt;
     if (dt > g_perf.replay_ns_max) g_perf.replay_ns_max = dt;
     ip_ring_put(INTERP_PCT_REPLAY, dt);
+    f->replayed_ext_draws = r ? 0 : ext_draws;
     if (r) return ip_replay_fail(r, why);
     g_out_tex = out_w > 0 && out_h > 0 ? render_replay_screen_tex(0) : 0;
     g_perf.replayed++;
@@ -1003,6 +1029,9 @@ int interp_debug_frame_info(int which, InterpFrameInfo *out) {
     out->kept = f->kept;
     out->draws = f->draws;
     out->kept_draws = f->kept_draws;
+    out->ext_draws = f->ext_draws;
+    out->kept_ext_draws = f->kept_ext_draws;
+    out->replayed_ext_draws = f->replayed_ext_draws;
     out->surfaces = f->nsurf;
     out->seeds_needed = f->seeds_needed;
     out->texrefs = f->ntref;

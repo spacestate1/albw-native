@@ -110,7 +110,8 @@ void interp_reset(void);
 
 /* loader / memory invalidation: h3d_forget_range, h3d_register_file_body (through h3d_forget_range and
  * h3d_blob_set), h3d_blob_set / _drop / _set_texaddr, render_mem_written, render_display_unregister,
- * fog / fragment-lighting LUT registration. One atomic add (release); never locks, never touches GL. */
+ * fog / fragment-lighting LUT registration. One sequentially consistent atomic add, made inside the producer's own
+ * critical section (before the mutation is released to readers); never locks, never touches GL. */
 void interp_notify_inval(void);
 /* render configuration: resize / scale / widescreen / zoom / state load / pause / display change */
 void interp_notify_cfg_change(void);
@@ -185,6 +186,8 @@ typedef struct {
     InterpFallback why;
     uint32_t submission_id, cfg_gen, inval_gen;
     uint32_t nodes, kept, draws, kept_draws, surfaces, seeds_needed, texrefs, ops;
+    uint32_t ext_draws, kept_ext_draws;   /* extension (render/h3d.c) draws captured / in the closure */
+    uint32_t replayed_ext_draws;          /* extension draws the last replay of this frame drew (0 after a fallback) */
     size_t arena_bytes, vtx_bytes, idx_bytes;
 } InterpFrameInfo;
 /* which: 0 current, 1 previous, 2 building */
@@ -195,6 +198,8 @@ void interp_debug_set_seeding(int on);
 void interp_debug_set_node_hook(void (*fn)(int node));
 /* called after the scan-out and the replay's fence, right before the final generation check */
 void interp_debug_set_post_hook(void (*fn)(void));
+/* called right after every interp_notify_cfg_change bump, on the bumping thread */
+void interp_debug_set_cfg_hook(void (*fn)(void));
 /* 0: behave as if glFenceSync were unavailable (the INTERP_NULL_FENCE_GRACE path) */
 void interp_debug_set_fences(int on);
 
@@ -219,19 +224,20 @@ enum { INTERP_UNIT_NONE = 0, INTERP_UNIT_TEX2D, INTERP_UNIT_CUBE, INTERP_UNIT_RT
 enum { INTERP_DRAW_ARRAYS = 1, INTERP_DRAW_INDEXED, INTERP_DRAW_EXT };
 enum { INTERP_BLIT_TRANSFER = 1, INTERP_BLIT_COPY };
 
-/* CUBE: unit i's 2D binding, which bind_unit leaves as it was (the cube map goes to unit 3) */
+/* CUBE: unit i's 2D binding, which bind_unit leaves as it was (the cube map goes to unit 3). KEEP (unknown) is
+   never captured: a binding that cannot be identified makes the frame ineligible (render.c rcap_cube_pair) */
 enum { INTERP_PAIR_KEEP = 0, INTERP_PAIR_ZERO, INTERP_PAIR_TEX, INTERP_PAIR_RTT };
 
 typedef struct {
     uint8_t mode;            /* INTERP_UNIT_*; CUBE binds unit 3 and keeps unit i's 2D binding */
-    uint8_t pair;            /* CUBE: INTERP_PAIR_* - unit i's 2D binding as the canonical draw had it
-                                (KEEP: from before the submission, left as replay finds it) */
+    uint8_t pair;            /* CUBE: INTERP_PAIR_* - unit i's 2D binding as the canonical draw had it (also one
+                                inherited from before the submission, identified explicitly) */
     uint8_t pad[2];
     int32_t surf;            /* RTT: graph surface (exact-base bind_unit match) */
     uint32_t tex;            /* TEX2D / CUBE: the GL texture object (retained version) */
     int32_t eff, minl;       /* TEX2D / CUBE: levels sampled (MAX_LEVEL = eff - 1), MIN_LOD */
     uint32_t pair_tex;       /* CUBE, PAIR_TEX: unit i's 2D texture object (retained) */
-    int32_t pair_surf;       /* CUBE, PAIR_RTT: graph surface bound on unit i (its twin, if replayed) */
+    int32_t pair_surf;       /* CUBE, PAIR_RTT: graph surface bound on unit i (a node read: its twin at that version) */
     RTexUnit u;              /* the unit as the draw saw it (wrap / filter / border / LOD bias) */
 } InterpUnit;
 
@@ -300,7 +306,7 @@ int64_t interp_cap_vtx(const void *src, size_t n);              /* staging offse
 int64_t interp_cap_idx(const void *src, size_t n);
 void interp_cap_fill(const InterpFill *f);
 void interp_cap_blit(const InterpBlit *b);   /* post_clear: a separate INTERP_NODE_CLEAR of the source */
-void interp_cap_draw(const InterpDraw *d);   /* an RTT unit sampling a written attachment: UNCAPTURED_DRAW */
+void interp_cap_draw(const InterpDraw *d);   /* sampling a texture attached to the draw FBO: UNCAPTURED_DRAW */
 
 /* -- renderer backend (render.c) */
 void render_cap_entry(void);                                     /* interp_submission_begin */

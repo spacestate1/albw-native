@@ -158,8 +158,13 @@ static void *xrealloc(void *p, size_t n) {
     return q;
 }
 
-/* LUT tables changed (a re-registered address): rows of bound ids are re-uploaded */
+/* LUT tables changed (a re-registered address): rows of bound ids are re-uploaded. Written under g_mx (atomic
+   increments); the GL thread's unlocked read in fraglight_upload is only a hint - upload_rows reads it again
+   under g_mx, with the rows */
 static uint32_t g_lut_gen;
+static __attribute__((noinline)) uint32_t fl_lut_gen_hint(void) { return __atomic_load_n(&g_lut_gen, __ATOMIC_ACQUIRE); }
+static void (*g_upload_hook)(void);   /* tests: runs in upload_rows right before it takes g_mx */
+void fraglight_debug_set_upload_hook(void (*fn)(void)) { g_upload_hook = fn; }
 /* frame interpolation: a version per handle's CONTENT (new on every change), parallel to g_lut (whose layout
    save states export). A captured draw copies each bound row once per version into its frame's arena
    (fraglight_snapshot -> interp_cap_keyed): the replay reads only those immutable copies, never g_lut. */
@@ -193,7 +198,7 @@ void fraglight_lut_set(uintptr_t blob, const float e[256][2]) {
     g_lut[i].blob = blob;
     memcpy(g_lut[i].e, e, sizeof g_lut[i].e);
     g_lut_ver[i] = g_lut_ver_next++;
-    g_lut_gen++;
+    __atomic_fetch_add(&g_lut_gen, 1, __ATOMIC_RELEASE);
     if (existed) interp_notify_inval();   /* a handle's content changed under retained frames */
     pthread_mutex_unlock(&g_mx);
 }
@@ -261,7 +266,7 @@ int fraglight_import(const void *in, size_t n) {
     memcpy(g_mat, b + 12 + (size_t)nl * sizeof *g_lut, (size_t)nm * sizeof *g_mat);
     lut_ver_ensure(nl);
     for (uint32_t i = 0; i < nl; i++) g_lut_ver[i] = g_lut_ver_next++;
-    g_lut_gen++;
+    __atomic_fetch_add(&g_lut_gen, 1, __ATOMIC_RELEASE);
     interp_notify_inval();   /* every handle replaced: inside g_mx, before the rows are readable */
     pthread_mutex_unlock(&g_mx);
     return 0;
@@ -342,7 +347,7 @@ uint64_t fraglight_state_hash(void) {
     const size_t sizes[4] = {sizeof S.env, sizeof S.light, sizeof S.in, sizeof S.bound};
     for (int k = 0; k < 4; k++)
         for (size_t i = 0; i < sizes[k]; i++) h = (h ^ parts[k][i]) * 1099511628211ull;
-    return (h ^ g_lut_gen) * 1099511628211ull;
+    return (h ^ fl_lut_gen_hint()) * 1099511628211ull;
 }
 void fraglight_debug_print(FILE *f) {
     fprintf(f, "h3d-dump:   env enable %u n %u amb %u %u %u config %u lut_off %#x spot %#x da %#x\n", S.env.enable,
@@ -535,7 +540,9 @@ static void rows_tex_make(GLuint *tex) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 }
 
-/* the LUT rows of the bound ids into the canonical texture (from the registry, under g_mx) */
+/* the LUT rows of the bound ids into the canonical texture (from the registry, under g_mx). The generation is read
+   under the same lock as the rows: a replacement between an unlocked read and the lock would otherwise skip its
+   (changed) rows and still record the new generation - stale rows marked current */
 static void upload_rows(void) {
     if (!S.tex) {
         rows_tex_make(&S.tex);
@@ -543,8 +550,10 @@ static void upload_rows(void) {
     } else {
         glBindTexture(GL_TEXTURE_2D, S.tex);
     }
-    bool all = S.lut_gen_up != g_lut_gen;
+    if (g_upload_hook) g_upload_hook();
     pthread_mutex_lock(&g_mx);
+    uint32_t gen = g_lut_gen;
+    bool all = S.lut_gen_up != gen;
     for (int i = 0; i < 24; i++) {
         uint32_t h = S.bound[i];
         if (!all && S.tex_bound[i] == h) continue;
@@ -552,7 +561,7 @@ static void upload_rows(void) {
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, i, 256, 1, GL_RG_, GL_FLOAT, src);
         S.tex_bound[i] = h;
     }
-    S.lut_gen_up = g_lut_gen;
+    S.lut_gen_up = gen;
     pthread_mutex_unlock(&g_mx);
     S.rows_dirty = false;
 }
@@ -597,7 +606,7 @@ void fraglight_upload(FLLoc *loc, int unit) {
     glActiveTexture(GL_TEXTURE0 + (GLenum)unit);
     if (S.replaying) {   /* rows compared per source: the replay texture follows whatever snapshot is applied */
         upload_replay_rows();
-    } else if (S.rows_dirty || !S.tex || S.lut_gen_up != g_lut_gen) {
+    } else if (S.rows_dirty || !S.tex || S.lut_gen_up != fl_lut_gen_hint()) {
         upload_rows();
     } else {
         glBindTexture(GL_TEXTURE_2D, S.tex);

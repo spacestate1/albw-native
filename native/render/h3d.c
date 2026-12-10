@@ -439,24 +439,41 @@ H3dVtx *h3d_vtx_new(void) {
 static void vsh_drop(const H3dVtx *v);
 static void ib_shadow_drop(Ibuf *b) { free(b->shadow); b->shadow = NULL; }
 
-/* A file unloaded / reloaded. The interpolation invalidation is bumped only when an entry really overlapped
- * [lo, hi) - a blob decode, a vertex layout or an index buffer of that memory - and then inside g_mx, before
- * the change is observable (never under the render lock: lock-free). */
+/* [a, a + n) (n 0: the address alone) overlaps [lo, hi); overflow-safe */
+static __attribute__((noinline)) int h3d_span_hits(uintptr_t a, uint64_t n, uintptr_t lo, uintptr_t hi) {
+    uint64_t e = (uint64_t)a + (n ? n : 1);
+    return (uint64_t)a < (uint64_t)hi && e > (uint64_t)lo;
+}
+/* the game memory a vertex layout's GL buffer was / will be filled from (ext_mem's extent) */
+static __attribute__((noinline)) int h3d_vtx_hits(const H3dVtx *v, uintptr_t lo, uintptr_t hi) {
+    if (v->addr && h3d_span_hits(v->addr, (uint64_t)v->verts * v->stride, lo, hi)) return 1;
+    for (int k = 1; h3d_vtx_ext(v) && k < v->nbuffers && k < H3D_MAX_VBUF; k++)
+        if (v->baddr[k] && h3d_span_hits(v->baddr[k], (uint64_t)v->verts * v->bstride[k], lo, hi)) return 1;
+    return 0;
+}
+
+/* A file unloaded / reloaded. Every entry whose memory OVERLAPS [lo, hi) goes - a blob decode, a vertex layout or
+ * an index buffer that starts before the range but extends into it as well as one starting inside it - and the
+ * interpolation invalidation is bumped only when one did, inside g_mx, before the change is observable (never
+ * under the render lock: lock-free). */
 void h3d_forget_range(uintptr_t lo, uintptr_t hi) {
+    if (hi <= lo) return;
     pthread_mutex_lock(&g_mx);
     size_t keep = 0;
     int hit = 0;
     for (size_t i = 0; i < g_capblob; i++)
-        if (g_blob[i].addr >= lo && g_blob[i].addr < hi) { pf(g_blob[i].ops); g_blob[i].ops = NULL; g_blob[i].addr = 0; hit = 1; }
+        if (g_blob[i].addr && h3d_span_hits(g_blob[i].addr, g_blob[i].bytes, lo, hi)) { pf(g_blob[i].ops); g_blob[i].ops = NULL; g_blob[i].addr = 0; hit = 1; }
         else if (g_blob[i].addr) keep++;
     g_nblob = keep;
     if (hit && g_capblob) blob_rehash(g_capblob);
     /* vertex layouts and GL buffers of that memory are re-uploaded on their next use (they may be
        referenced by pooled ops, so the objects themselves stay); their upload copies go */
     for (size_t i = 0; i < g_nvtx; i++)
-        if (g_vtx[i]->addr >= lo && g_vtx[i]->addr < hi) { g_vtx[i]->dirty = 1; vsh_drop(g_vtx[i]); hit = 1; }
+        if (h3d_vtx_hits(g_vtx[i], lo, hi)) { g_vtx[i]->dirty = 1; vsh_drop(g_vtx[i]); hit = 1; }
     for (size_t i = 0; i < g_nib; i++)
-        if (g_ib[i]->addr >= lo && g_ib[i]->addr < hi) { g_ib[i]->dirty = 1; ib_shadow_drop(g_ib[i]); hit = 1; }
+        if (g_ib[i]->addr && h3d_span_hits(g_ib[i]->addr, (uint64_t)g_ib[i]->count << g_ib[i]->u16, lo, hi)) {
+            g_ib[i]->dirty = 1; ib_shadow_drop(g_ib[i]); hit = 1;
+        }
     if (hit) interp_notify_inval();
     pthread_mutex_unlock(&g_mx);
 }
