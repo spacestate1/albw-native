@@ -557,8 +557,8 @@ static void test_relc_compare(void) {
      * belongs to the other object and is compared by that object's references (exact extents) */
     rel_case(V_ZERO_WORD, 1, 1, "C5: constant 0 followed by a changed object (k8 + 4: another object start)");
     /* C5: jump-table words are labels only with relocation evidence in both builds */
-    rel_case(V_JT_NOREL, 0, 1, "C5: jump table without .rodata relocations in the new build");
-    rel_case(V_JT_NOREL_OLD, 0, 1, "C5: jump table without .rodata relocations in the old build");
+    rel_case(V_JT_NOREL, 0, 0, "C5: jump table without .rodata relocations in the new build");
+    rel_case(V_JT_NOREL_OLD, 0, 0, "C5: jump table without .rodata relocations in the old build");
     /* C4: no stem fallback - a renumbered function-local static is another key (refused,
      * conservatively); the parked functions keep no such statics (hoisted to file scope) */
     rel_case(V_LOCAL_RENUM, 0, 0, "C4: function-local static renumbered (fn.until.426 -> .428) refuses");
@@ -567,32 +567,125 @@ static void test_relc_compare(void) {
     g_hello_ext = 0;
 }
 
-/* where fn_decode stops (`66 e8 rel16`: not decoded), scan_branches: an E8 + rel32 after it to a
- * function start names the same function in the new build; one that lands on no function start
- * (a stray byte) is left to the byte comparison */
-static void test_scan_fallback(void) {
+/* C2: unrelocated branches compare by what they reach. Where decoding stops (`66 e8 rel16`) the
+ * comparison refuses (it used to scan the rest for E8 / E9 to a function start and compare the
+ * remaining bytes); a decodable E8 / E9 / EB out of the function must reach the start of the same
+ * function in both builds - not an interior address of two different helpers at the same distance,
+ * not an address no function starts at */
+static void test_ubr(void) {
     static RImg ro, rn;
     uint32_t lab[LAB_N] = {0};
     if (rimg(&ro, &LAY_OLD, 0x10, lab, V_BASE, 0) || rimg(&rn, &LAY_NEW, 0x10, lab, V_BASE, 1)) { fails++; return; }
-    struct { uint32_t old_t, new_t; int want; const char *what; } cs[] = {
-        {LAY_OLD.helper, LAY_NEW.helper2, 0, "after an undecodable instruction: another helper at the old distance"},
-        {LAY_OLD.helper, LAY_NEW.helper, 0, "after an undecodable instruction: a moved helper (bytes differ: refused)"},
-        {LAY_OLD.fn + 0x812, LAY_NEW.fn + 0x812, 1, "after an undecodable instruction: E8 to no function start"},
+    struct { int undec; uint8_t op; uint32_t old_t, new_t; int want; const char *what; } cs[] = {
+        {1, 0xE8, LAY_OLD.helper, LAY_NEW.helper2, 0, "after an undecodable instruction: another helper at the old distance"},
+        {1, 0xE8, LAY_OLD.helper, LAY_NEW.helper, 0, "C2: after an undecodable instruction: refused (no byte scan)"},
+        {1, 0xE8, LAY_OLD.fn + 0x812, LAY_NEW.fn + 0x812, 0, "C2: after an undecodable instruction, E8 to no function start"},
+        {0, 0xE8, LAY_OLD.helper, LAY_NEW.helper, 1, "unrelocated call to a moved static helper"},
+        {0, 0xE8, LAY_OLD.helper + 4, LAY_NEW.helper2 + 4, 0, "C2: equal call bytes into two different helpers' interiors"},
+        {0, 0xE9, LAY_OLD.helper + 4, LAY_NEW.helper + 4, 0, "C2: jmp into a helper's interior (no function start)"},
+        {0, 0xE9, LAY_OLD.fn + 0x812, LAY_NEW.fn + 0x812, 0, "C2: jmp to an address no function starts at, equal bytes"},
+        {0, 0xEB, LAY_OLD.fn - 0x10, LAY_NEW.fn - 0x10, 0, "C2: short jmp out of the function to no function start"},
+        {0, 0xE9, LAY_OLD.callee, LAY_NEW.callee, 1, "unrelocated tail jump to a moved function"},
+        {0, 0xE9, LAY_OLD.callee, LAY_NEW.callee2, 0, "unrelocated tail jump to another function"},
     };
     for (size_t k = 0; k < sizeof cs / sizeof *cs; k++) {
         uint8_t ob[0x10], nb[0x10];
-        static const uint8_t head[] = {0x66, 0xE8, 0x00, 0x00};
         memset(ob, 0xC3, sizeof ob);
         memset(nb, 0xC3, sizeof nb);
-        memcpy(ob, head, 4);
-        memcpy(nb, head, 4);
-        ob[4] = nb[4] = 0xE8;
-        uint32_t ro_ = cs[k].old_t - (LAY_OLD.fn + 9), rn_ = cs[k].new_t - (LAY_NEW.fn + 9);
-        memcpy(ob + 5, &ro_, 4);
-        memcpy(nb + 5, &rn_, 4);
+        uint32_t at = 0;
+        if (cs[k].undec) {
+            static const uint8_t head[] = {0x66, 0xE8, 0x00, 0x00};
+            memcpy(ob, head, 4);
+            memcpy(nb, head, 4);
+            at = 4;
+        }
+        ob[at] = nb[at] = cs[k].op;
+        if (cs[k].op == 0xEB) {
+            ob[at + 1] = (uint8_t)(cs[k].old_t - (LAY_OLD.fn + at + 2));
+            nb[at + 1] = (uint8_t)(cs[k].new_t - (LAY_NEW.fn + at + 2));
+        } else {
+            uint32_t ro_ = cs[k].old_t - (LAY_OLD.fn + at + 5), rn_ = cs[k].new_t - (LAY_NEW.fn + at + 5);
+            memcpy(ob + at + 1, &ro_, 4);
+            memcpy(nb + at + 1, &rn_, 4);
+        }
         Fn fo = {&ro.im, LAY_OLD.fn, sizeof ob, ob, NULL, 0}, fn = {&rn.im, LAY_NEW.fn, sizeof nb, nb, NULL, 0};
-        CHECK_EQ(fn_decode(&fo, sizeof ob, NULL, NULL, NULL), 0u, "66 e8: not decoded");
+        if (cs[k].undec) CHECK_EQ(fn_decode(&fo, sizeof ob, NULL, NULL, NULL), 0u, "66 e8: not decoded");
         CHECK_EQ(same_code_rel(&fo, &fn), cs[k].want, cs[k].what);
+    }
+    rimg_free(&ro);
+    rimg_free(&rn);
+}
+
+/* C1: callsite_rel maps a return address only when the call is reached through the compared prefix
+ * alone. Functions of LAY_OLD / LAY_NEW (an unrelocated call to callee, which both builds have):
+ *   ROTATED  push %ebp; jmp X; call callee; add $16,%esp; pop %ebp; ret; X: sub $16,%esp; jmp call
+ *            (new: $32 at X and after the call: the prefix through the call is the same, the frame
+ *            at the call is not - refused);
+ *   LOOP     push %ebp; L: call callee; dec %eax; jne L; pop %ebp; ret (the call inside a loop whose
+ *            back edge lies after it; new: another instruction after the call - refused);
+ *   COND     push %ebp; je past; call callee; past: ...: a prefix branch leaving it - mapped;
+ *   PRELOOP  push %ebp; L: dec %eax; jne L; call callee; ...: a loop before the call - mapped;
+ *   END      the new function ends right after the call (the return would run into the next
+ *            function) - refused;
+ *   IJMP     an indirect jump without a provable table after the call - refused;
+ *   MIDCALL  a prefix branch into the middle of the call instruction - refused. */
+enum { C1_ROTATED, C1_LOOP, C1_COND, C1_PRELOOP, C1_END, C1_IJMP, C1_MIDCALL };
+static uint32_t c1_code(uint8_t *b, int v, int is_new, uint32_t fa, uint32_t callee, uint32_t *ce) {
+    uint32_t n = 0, call_at;
+    b[n++] = 0x55;
+    if (v == C1_ROTATED) { b[n++] = 0xEB; b[n++] = 0; }               /* jmp X (patched) */
+    if (v == C1_COND) { b[n++] = 0x74; b[n++] = 5; }                   /* je past the call */
+    if (v == C1_MIDCALL) { b[n++] = 0x74; b[n++] = 2; }                /* je into the call */
+    if (v == C1_PRELOOP) { b[n++] = 0x48; b[n++] = 0x75; b[n++] = 0xFD; }
+    call_at = n;
+    b[n++] = 0xE8;
+    uint32_t rel = callee - (fa + n + 4);
+    memcpy(b + n, &rel, 4);
+    n += 4;
+    *ce = n;
+    if (v == C1_END && is_new) return n;
+    if (v == C1_LOOP) {
+        b[n++] = is_new ? 0x40 : 0x48;   /* inc / dec %eax */
+        b[n++] = 0x75;
+        b[n] = (uint8_t)(call_at - (n + 1));
+        n++;
+    }
+    if (v == C1_IJMP) { b[n++] = 0xFF; b[n++] = 0xE0; }
+    b[n++] = 0x83; b[n++] = 0xC4; b[n++] = v == C1_ROTATED && is_new ? 0x20 : 0x10;
+    b[n++] = 0x5D;
+    b[n++] = 0xC3;
+    if (v == C1_ROTATED) {
+        b[2] = (uint8_t)(n - 3);
+        b[n++] = 0x83; b[n++] = 0xEC; b[n++] = is_new ? 0x20 : 0x10;
+        b[n++] = 0xEB;
+        b[n] = (uint8_t)(call_at - (n + 1));
+        n++;
+    }
+    return n;
+}
+static void test_callsite_flow(void) {
+    static RImg ro, rn;
+    uint32_t lab[LAB_N] = {0};
+    if (rimg(&ro, &LAY_OLD, 0x40, lab, V_BASE, 0) || rimg(&rn, &LAY_NEW, 0x40, lab, V_BASE, 1)) { fails++; return; }
+    struct { int v, want; const char *what; } cs[] = {
+        {C1_ROTATED, 0, "C1: rotated loop (frame set up past the call, jump back to it)"},
+        {C1_LOOP, 0, "C1: call inside a loop whose back edge follows it"},
+        {C1_COND, 1, "conditional call (a prefix branch leaving the prefix)"},
+        {C1_PRELOOP, 1, "a loop wholly before the call"},
+        {C1_END, 0, "C1: return address at the new function's end"},
+        {C1_IJMP, 0, "C1: indirect jump without a provable jump table"},
+        {C1_MIDCALL, 0, "a branch into the middle of the call instruction"},
+    };
+    for (size_t k = 0; k < sizeof cs / sizeof *cs; k++) {
+        uint8_t ob[0x40], nb[0x40];
+        uint32_t ceo, cen;
+        memset(ob, 0xCC, sizeof ob);
+        memset(nb, 0xCC, sizeof nb);
+        uint32_t on = c1_code(ob, cs[k].v, 0, LAY_OLD.fn, LAY_OLD.callee, &ceo);
+        uint32_t nn = c1_code(nb, cs[k].v, 1, LAY_NEW.fn, LAY_NEW.callee, &cen);
+        Fn fo = {&ro.im, LAY_OLD.fn, on, ob, NULL, 0}, fn = {&rn.im, LAY_NEW.fn, nn, nb, NULL, 0};
+        CHECK_EQ(ceo, cen, "C1 fixture: the call ends at one offset");
+        CHECK_EQ(callsite_rel(&fo, &fn, ceo), cs[k].want ? LAY_NEW.fn + ceo : 0u, cs[k].what);
     }
     rimg_free(&ro);
     rimg_free(&rn);
@@ -1152,7 +1245,8 @@ int main(void) {
     test_relc_compare();
     test_decoder();
     test_anon_rules();
-    test_scan_fallback();
+    test_ubr();
+    test_callsite_flow();
     test_relc_roundtrip();
     test_relc_valid();
 #if UINTPTR_MAX == 0xFFFFFFFFu

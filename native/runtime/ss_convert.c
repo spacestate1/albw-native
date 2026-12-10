@@ -919,38 +919,18 @@ SS_UNUSED static int exec_start(const Image *im, uint32_t a) {
     return 0;
 }
 
-/* an unrelocated branch at the same place in fo and fn: a target inside the function by the same
- * displacement (the same bytes) in both; outside both, where a function starts in either build, the
- * start of functions with the same key (a static function the link moved; not another function at
- * the old distance); outside both and no function start in either (no branch a compiler makes: a
- * misdecoded byte), the same bytes */
+/* an unrelocated branch at the same place in fo and fn, compared by what it reaches, not by its
+ * displacement bytes: a target inside the function at the same offset in both; outside it, in each
+ * build, the start of a function, and the two functions of the same key (a static function the link
+ * moved). Anything else - an interior address of another function (equal displacements can land in
+ * two different helpers), no function at all, inside in one build only - is not provable: 0 */
 SS_UNUSED static int ubr_same(const Fn *fo, const Fn *fn, const Ubr *u) {
     int32_t ro = u->w == 4 ? (int32_t)rd32(fo->code + u->off) : (int8_t)fo->code[u->off];
     int32_t rn = u->w == 4 ? (int32_t)rd32(fn->code + u->off) : (int8_t)fn->code[u->off];
     int64_t to = (int64_t)u->next + ro, tn = (int64_t)u->next + rn;
     int in_o = to >= 0 && to < (int64_t)fo->size, in_n = tn >= 0 && tn < (int64_t)fn->size;
-    if (in_o || in_n) return in_o && in_n && ro == rn;
-    uint32_t oa = fo->addr + (uint32_t)to, na = fn->addr + (uint32_t)tn;
-    if (exec_start(fo->im, oa) || exec_start(fn->im, na)) return exec_start_same(fo->im, oa, fn->im, na);
-    return ro == rn;
-}
-
-/* past the point fn_decode reached (from): every E8 / E9 + rel32 of fo outside a relocated field
- * whose target outside the function starts a function (a stray E8 / E9 byte inside another
- * instruction almost never does) names the same function in fn */
-SS_UNUSED static int scan_branches(const Fn *fo, const Fn *fn, uint32_t from, uint32_t end, uint32_t n) {
-    for (uint32_t i = from; i + 5 <= end; i++) {
-        if (fo->code[i] != 0xE8 && fo->code[i] != 0xE9) continue;
-        int in_rel = 0;
-        for (uint32_t k = 0; k < n && !in_rel; k++)
-            in_rel = fo->r[k].off < i + 5 && fo->r[k].off + rel_width(ELF32_R_TYPE(fo->r[k].info)) > i;
-        if (in_rel) continue;
-        int64_t to = (int64_t)i + 5 + (int32_t)rd32(fo->code + i + 1);
-        if (to >= 0 && to < (int64_t)fo->size) continue;
-        uint32_t oa = fo->addr + (uint32_t)to, na = fn->addr + i + 5 + rd32(fn->code + i + 1);
-        if (exec_start(fo->im, oa) && !exec_start_same(fo->im, oa, fn->im, na)) { g_same_code_fail = i; return 0; }
-    }
-    return 1;
+    if (in_o || in_n) return in_o && in_n && to == tn;
+    return exec_start_same(fo->im, fo->addr + (uint32_t)to, fn->im, fn->addr + (uint32_t)tn);
 }
 
 /* the bytes [a, b) of fo and fn equal */
@@ -960,17 +940,19 @@ SS_UNUSED static int same_bytes(const Fn *fo, const Fn *fn, uint32_t a, uint32_t
     return 1;
 }
 
-/* fo and fn the same over [0, end) with their first n relocations each: the bytes outside the
- * relocated fields equal; the fields at the same offsets with the same types, inside the range,
- * naming the same things (ref_same); the decoded unrelocated branches (fn_decode) to the same
- * place (ubr_same) - where decoding stops, E8 / E9 to a function start checked by scan_branches */
+/* fo and fn the same over [0, end) with their first n relocations each: every instruction of the
+ * range decoded (fn_decode: an undecodable byte refuses - the unrelocated branches past it could
+ * not be checked); the bytes outside the relocated fields equal; the fields at the same offsets with
+ * the same types, inside the range, naming the same things (ref_same); the unrelocated branches to
+ * the same place (ubr_same) */
 SS_UNUSED static int same_rel_range(const Fn *fo, const Fn *fn, uint32_t end, uint32_t n) {
     g_same_code_fail = 0;
     if (end > fo->size || end > fn->size) return 0;
     Ubr *ub = malloc((end / 2 + 1) * sizeof *ub);
     if (!ub) return 0;
     uint32_t nub, dec = fn_decode(fo, end, ub, &nub, NULL), pos = 0, i = 0, j = 0;
-    int ok = 1;
+    int ok = dec == end;
+    if (!ok) g_same_code_fail = dec;
     while (ok && (i < n || j < nub)) {
         uint32_t at, w;
         if (i < n && (j >= nub || fo->r[i].off < ub[j].off)) {
@@ -1001,7 +983,6 @@ SS_UNUSED static int same_rel_range(const Fn *fo, const Fn *fn, uint32_t end, ui
         pos = at + w;
     }
     if (ok) ok = same_bytes(fo, fn, pos, end);
-    if (ok && dec < end) ok = scan_branches(fo, fn, dec, end, n);
     free(ub);
     return ok;
 }
@@ -1017,17 +998,85 @@ SS_UNUSED static int same_code_rel(const Fn *fo, const Fn *fn) {
     return same_rel_range(fo, fn, fo->size, fo->nr);
 }
 
+/* the jump table of the indirect jump d at pos of f, when provable: `jmp *disp32(,%reg,4)` (ff 24,
+ * SIB base 101, scale 4) whose disp32 carries an R_386_32 relocation designating .rodata, with the
+ * table's entries proven labels of f (the relocation's ext: SS_EXT_NLAB - the saving build's count
+ * in RELC, ro_labels for this build in fn_view). Its first word's bytes (*tab) and entry count
+ * (*n); 0 = another indirect jump, or a table without that evidence */
+SS_UNUSED static int jt_of(const Fn *f, uint32_t pos, const Insn *d, const uint8_t **tab, uint32_t *n) {
+    uint32_t fo = d->nf == 1 ? d->f[0] : 0, x, t;
+    if (fo < pos + 3 || d->next != fo + 4 || f->code[fo - 3] != 0xFF || f->code[fo - 2] != 0x24 ||
+        (f->code[fo - 1] & 0xC7) != 0x85 || ((f->code[fo - 1] >> 3) & 7u) == 4u)
+        return 0;
+    const RelE *e = NULL;
+    for (uint32_t k = 0; k < f->nr && !e; k++) if (f->r[k].off == fo) e = &f->r[k];
+    const Image *im = f->im;
+    if (!e || ELF32_R_TYPE(e->info) != R_386_32 || !im->ro ||
+        !rel_xt(im, R_386_32, f->code + fo, f->addr + fo, 0, &x, &t) || t - im->ro_addr >= im->ro_size)
+        return 0;
+    *n = SS_EXT_NLAB(e->ext);
+    if (!*n || (im->ro_size - (t - im->ro_addr)) / 4 < *n) return 0;
+    *tab = im->ro + (t - im->ro_addr);
+    return 1;
+}
+
+/* f's control flow reaches the call that ends at ce only from f's start through the instructions
+ * before it, so the frame at the call is what those instructions (the compared prefix) built. f
+ * decodes whole (x86_insn, every instruction, to its end); every branch, call or jump-table entry
+ * that lands inside f lands on an instruction start; none located at or after the call lands before
+ * ce (a loop around the call; a rotated loop - jump past the call, set up the frame there, jump back
+ * to it - whose setup the prefix comparison never sees); an indirect jump only through a jump table
+ * with label evidence (jt_of), its entries then checked the same way. Branches of the prefix may
+ * leave it (a conditional call): the call is then reached only by coming back, which is refused.
+ * Not seen: a jump into f from another function (a split-off f.cold part: GCC; clang does not
+ * split functions unasked). */
+SS_UNUSED static int fn_prefix_only(const Fn *f, uint32_t ce) {
+    uint8_t *start = calloc(f->size + 1u, 1);
+    if (!start) return 0;
+    int ok = 1;
+    uint32_t pos = 0;
+    for (Insn d; ok && pos < f->size; pos = d.next) {
+        ok = x86_insn(f->code, f->size, pos, &d);
+        if (ok) start[pos] = 1;
+    }
+    ok = ok && pos == f->size && start[0];
+    for (pos = 0; ok && pos < f->size;) {
+        Insn d;
+        x86_insn(f->code, f->size, pos, &d);
+        int prefix = d.next < ce;
+        if (d.call || d.br) {
+            int64_t tg = (int64_t)d.next + d.rel;
+            if (tg >= 0 && tg < (int64_t)f->size && (!start[tg] || (!prefix && tg < (int64_t)ce))) ok = 0;
+        }
+        if (d.ijmp) {
+            const uint8_t *tab;
+            uint32_t n;
+            if (!jt_of(f, pos, &d, &tab, &n)) ok = 0;
+            for (uint32_t k = 0; ok && k < n; k++) {
+                uint32_t lo = rd32(tab + 4 * k) - f->addr;
+                if (lo >= f->size || !start[lo] || (!prefix && lo < ce)) ok = 0;
+            }
+        }
+        pos = d.next;
+    }
+    free(start);
+    return ok;
+}
+
 /* callsite_map for a state with relocations (RELC) and a binary with them: the return address at
  * offset off of the changed old function fo follows a call instruction (decoded from the function's
  * start: never a stray E8 byte or an E8 opcode-extension byte such as `81 e8 imm32`, sub $imm,%eax),
- * and everything from the start through that call is the same in fn up to relocation (same_rel_range
+ * the call is reached only through the instructions before it in both builds (fn_prefix_only), and
+ * everything from the start through that call is the same in fn up to relocation (same_rel_range
  * over [0, off), the same relocations there): the frame at the call - pushes, every %esp adjustment,
  * spills, the call's own target - is what fn builds by the same point, so the return goes to the
- * same offset of fn. A change before the call refuses (0); a change after it does not matter. */
+ * same offset of fn, which must be inside fn (not its end: padding or the next function). A change
+ * before the call refuses (0); a change after it does not matter. */
 SS_UNUSED static uint32_t callsite_rel(const Fn *fo, const Fn *fn, uint32_t off) {
     int is_call = 0;
-    if (off < 2 || off > fo->size || off > fn->size) return 0;
+    if (off < 2 || off >= fo->size || off >= fn->size) return 0;
     if (fn_decode(fo, off, NULL, NULL, &is_call) != off || !is_call) return 0;
+    if (!fn_prefix_only(fo, off) || !fn_prefix_only(fn, off)) return 0;
     uint32_t no = 0, nn = 0;
     while (no < fo->nr && fo->r[no].off < off) no++;
     while (nn < fn->nr && fn->r[nn].off < off) nn++;
