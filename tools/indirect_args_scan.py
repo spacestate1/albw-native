@@ -314,7 +314,8 @@ def jump_table(ops, addrs, pos, i, word, targets=frozenset()):
     """indices of the case targets of a switch at instruction i (pc + 8 is case 0; the default
     is the fall-through): `addCC pc, pc, rX, lsl #2` + `b` slots, `ldrCC pc, [pc, rX, lsl #2]` +
     address words. With a bound every slot is checked (an address outside the function is
-    skipped); without one the run of `b` slots / function-internal words is followed."""
+    skipped); without one the locally compared range (if any) is still scanned slot-by-slot so
+    external words inside it never hide later slots, then the run continues past it."""
     op, args = ops[i]
     b = split_op(op)[0]
     m = TABLE.match(args) if b in ("add", "ldr") else None
@@ -322,18 +323,22 @@ def jump_table(ops, addrs, pos, i, word, targets=frozenset()):
         return []
     idx = m.group(1) or m.group(2)
     n = table_bound(ops, i, idx, targets)
-    slots = range(i + 2, min(len(ops), i + 2 + n)) if n is not None else None
-    if b == "add":
-        if slots is not None:
+    if n is not None:
+        slots = range(i + 2, min(len(ops), i + 2 + n))
+        if b == "add":
             return list(slots)
-        out, j = [], i + 2
+        return [pos[word(addrs[j])] for j in slots if word(addrs[j]) in pos]
+    n_min = table_bound(ops, i, idx, frozenset()) or 0
+    end_min = min(len(ops), i + 2 + n_min)
+    if b == "add":
+        out = list(range(i + 2, end_min))
+        j = end_min
         while j < len(ops) and ops[j][0] == "b":
             out.append(j)
             j += 1
         return out
-    if slots is not None:
-        return [pos[word(addrs[j])] for j in slots if word(addrs[j]) in pos]
-    out, j = [], i + 2
+    out = [pos[word(addrs[j])] for j in range(i + 2, end_min) if word(addrs[j]) in pos]
+    j = end_min
     while j < len(ops) and word(addrs[j]) in pos:
         out.append(pos[word(addrs[j])])
         j += 1

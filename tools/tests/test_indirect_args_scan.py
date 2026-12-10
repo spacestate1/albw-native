@@ -604,6 +604,41 @@ class Switches(unittest.TestCase):
 """, 0x6300, 0x634C, ONE_ARG)
         self.assertEqual(cands, [(0x6344, 3, 2)])
 
+    def test_bypassed_ldr_table_keeps_slots_past_external_word(self):
+        # Sol round 4: `ldrlo` lands directly on a second `ldrlo` whose slots start with an
+        # external word before an internal call (plus an extra internal case beyond the local cmp)
+        _, cands = scan("""
+6400: push {r4, lr}
+6404: mov r4, r0
+6408: mov r2, #7
+640c: cmp r5, #1
+6410: ldrlo pc, [pc, r5, lsl #2]
+6414: b 0x6420
+6418: 00006424 andeq r6, r0, r0
+641c: 00000000 andeq r0, r0, r0
+6420: cmp r3, #2
+6424: ldrlo pc, [pc, r3, lsl #2]
+6428: b 0x646c
+642c: 00009000 andeq r9, r0, r0
+6430: 0000643c andeq r6, r0, r4
+6434: 00006454 andeq r6, r0, r4
+6438: 00000000 andeq r0, r0, r0
+643c: ldr r0, [r4]
+6440: ldr r12, [r0, #0x10]
+6444: mov r1, #1
+6448: mov r0, r4
+644c: blx r12
+6450: pop {r4, pc}
+6454: ldr r0, [r4]
+6458: ldr r12, [r0, #0x10]
+645c: mov r1, #1
+6460: mov r0, r4
+6464: blx r12
+6468: pop {r4, pc}
+646c: pop {r4, pc}
+""", 0x6400, 0x6470, ONE_ARG)
+        self.assertEqual(cands, [(0x644C, 3, 2), (0x6464, 3, 2)])
+
 
 class Consumers(unittest.TestCase):
     """other readers of a write, on feasible paths only (Sol round 2, finding 3)"""
