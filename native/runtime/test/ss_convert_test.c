@@ -258,7 +258,8 @@ static const RLay LAY_NEW = {0x00110000u, 0x00110180u, 0x00110480u, 0x00110540u,
                             0x00200490u, 0x00110900u, 0x00110880u, 0x002004A0u, 0x00400114u, 0x00400118u};
 enum { V_BASE, V_CONST, V_CALLSWAP, V_PLTSWAP, V_STRING, V_JT, V_TINY, V_TINY_SHRUNK, V_X87, V_X87_ONE, V_TYPE,
        V_EXTRA_REL, V_FRAME, V_LEA_ADD, V_TRUNC, V_FAKE_E8, V_BRANCH_OUT, V_OBJ_OFF, V_GOTPC, V_STRING_LAST,
-       V_STRING_TAIL, V_STRING_TAILOK, V_PREFIX_STACK, V_SUB_PC32, V_UNREL_OTHER, V_PLT16, V_GOT4, V_ZERO_WORD };
+       V_STRING_TAIL, V_STRING_TAILOK, V_PREFIX_STACK, V_SUB_PC32, V_UNREL_OTHER, V_PLT16, V_GOT4, V_ZERO_WORD,
+       V_LOCAL_RENUM, V_LOCAL_AMBIG, V_LOCAL_OTHER };
 enum { LAB_RETA, LAB_L1, LAB_L2, LAB_L3, LAB_RETB, LAB_FAKE, LAB_ICALL, LAB_SUB, LAB_N };
 
 typedef struct { uint8_t b[0x100]; uint32_t n, addr, got; RelE r[32]; uint32_t nr; } Code;
@@ -372,6 +373,11 @@ static int rimg(RImg *r, const RLay *l, uint32_t fnsz, const uint32_t *lab, int 
     im->sec[3] = (Sec){l->got, 0x40, SHF_ALLOC, ".got.plt"};
     im->sec[4] = (Sec){l->plt, 0x40, SHF_ALLOC | SHF_EXECINSTR, ".plt"};
     uint32_t tiny_sz = var == V_TINY_SHRUNK && is_new ? 4u : l->tiny_sz;
+    /* obj2 as a function-local static (LLVM's module-wide ".N" uniquing suffix): RENUM renumbers
+     * it in the new build, AMBIG also gives tiny the same stem there, OTHER renames its stem */
+    int local2 = var == V_LOCAL_RENUM || var == V_LOCAL_AMBIG || var == V_LOCAL_OTHER;
+    const char *obj2_nm = !local2 ? "obj2" : !is_new ? "fn.until.426" : var == V_LOCAL_OTHER ? "fn.shown.428" : "fn.until.428";
+    const char *tiny_nm = var == V_LOCAL_AMBIG && is_new ? "fn.until.430" : "tiny";
     const Spec sp[RS_N] = {
         [RS_NULL] = {"", 0, 0, STT_NOTYPE, STB_LOCAL, SHN_UNDEF},
         [RS_FILE] = {"a.c", 0, 0, STT_FILE, STB_LOCAL, SHN_ABS},
@@ -383,8 +389,8 @@ static int rimg(RImg *r, const RLay *l, uint32_t fnsz, const uint32_t *lab, int 
         [RS_THUNK] = {"__x86.get_pc_thunk.bx", l->thunk, 4, STT_FUNC, STB_GLOBAL, 1},
         [RS_X87] = {"callee__x87pop", l->x87, 0x10, STT_FUNC, STB_GLOBAL, 1},
         [RS_OBJ] = {"obj", l->obj, 16, STT_OBJECT, STB_GLOBAL, 3},
-        [RS_OBJ2] = {"obj2", l->obj2, 16, STT_OBJECT, STB_GLOBAL, 3},
-        [RS_TINY] = {"tiny", l->tiny, tiny_sz, STT_OBJECT, STB_GLOBAL, 3},
+        [RS_OBJ2] = {obj2_nm, l->obj2, 16, STT_OBJECT, local2 ? STB_LOCAL : STB_GLOBAL, 3},
+        [RS_TINY] = {tiny_nm, l->tiny, tiny_sz, STT_OBJECT, var == V_LOCAL_AMBIG && is_new ? STB_LOCAL : STB_GLOBAL, 3},
         [RS_MEMCPY] = {"memcpy@GLIBC_2.0", 0, 0, STT_FUNC, STB_GLOBAL, SHN_UNDEF},   /* GNU ld's .symtab name */
         [RS_MEMMOVE] = {"memmove", 0, 0, STT_FUNC, STB_GLOBAL, SHN_UNDEF},
         [RS_HELPER] = {"helper", l->helper, 0x20, STT_FUNC, STB_LOCAL, 1},
@@ -531,6 +537,9 @@ static void test_relc_compare(void) {
     rel_case(V_PLT16, 0, 0, "memcpy@PLT -> memcpy@PLT+16 (another symbol's entry)");
     rel_case(V_GOT4, 0, 0, "foreign@GOT -> foreign@GOT+4 (another symbol's slot)");
     rel_case(V_ZERO_WORD, 0, 1, "8-byte constant 0,1 -> 0,2 with a 4-byte extent (zero word)");
+    rel_case(V_LOCAL_RENUM, 1, 1, "function-local static renumbered (fn.until.426 -> .428)");
+    rel_case(V_LOCAL_AMBIG, 0, 0, "renumbered local whose stem is not unique in the new build");
+    rel_case(V_LOCAL_OTHER, 0, 0, "local static with another stem (fn.until.426 -> fn.shown.428)");
     g_hello_ext = 0;
 }
 
