@@ -17,9 +17,13 @@
  *
  * The capture never changes what the canonical frame renders: a seed snapshot taken in the middle of it puts the
  * physical GL state (every unit's bindings, framebuffers, VAO, program, masks, scissor, fixed-function state) and the
- * renderer's shadows back exactly. A GL error raised by a canonical command of the submission (a rejected transfer
- * into the display, a draw) makes it ineligible (INTERP_FB_GL_ERROR): the errors pending at begin are cleared, any
- * drained while capturing is attributed to the capture, the transfers check their own, the seal checks the rest.
+ * renderer's shadows back exactly. Canonical always operates on the same GL objects with and without a capture: a
+ * texture is uploaded / replaced in its own object (never copied or replaced by a capture-side one). A GL error while
+ * a capture window is open (render_cap_entry .. render_cap_end) fails it (INTERP_FB_GL_ERROR) whoever drains it:
+ * every glGetError of the port goes through gl_err_take / gl_err_drain (platform/gl.h, grep-enforced by
+ * tools/run_host_tests.sh), which record any error into a sticky per-window flag, and the seal drains what is still
+ * pending. Errors pending at begin are not discarded (taken inside the window: the capture fails, conservatively);
+ * a non-error failure signal (glUnmapBuffer GL_FALSE) is recorded the same way (gl_fault_note).
  *
  * Seal computes the exact dependency closure of the selected top-screen output (the last transfer or
  * copy into the top display buffer): nodes outside it (bottom-screen passes, unused captures) are
@@ -32,19 +36,22 @@
  * S.replay_tex), into R.replay_disp[0] and a dedicated replay_screen[0] presentation target: the
  * canonical display images, screens and shared LUT textures stay untouched. Strictly no upload or
  * validation of canonical resources while R.replaying; a missing or invalidated resource aborts the
- * WHOLE frame (never a single dropped draw). render_replay_end() restores the exact logical state and the physical
- * GL state render_replay_begin() saved (what canonical commands inherit without re-applying it: a cube draw's 2D
- * binding, an enabled cube unit without a texture, masks), and invalidates every GL shadow cache; R.vbo_off / R.ibo_off, R.st, deferred fills and trace accumulators
- * are never touched by replay.
+ * WHOLE frame (never a single dropped draw). Replay never writes state of an object canonical also uses: sampler state
+ * goes into replay-owned sampler objects (glBindSampler on units 0-3, unbound again at the end), texture-only state
+ * (BASE / MAX_LEVEL) is only read. render_replay_end() restores the exact logical state and the physical GL state
+ * render_replay_begin() saved (what canonical commands inherit without re-applying it: a cube draw's 2D binding, an
+ * enabled cube unit without a texture, sampler bindings, masks), and invalidates every GL shadow cache; R.vbo_off /
+ * R.ibo_off, R.st, deferred fills and trace accumulators are never touched by replay.
  *
  * Invalidation is lock-free: loaders and background hooks only bump atomic generations
  * (interp_notify_inval / interp_notify_cfg_change). They never take the render lock, never enter replay
- * and never delete GL objects: textures a retained frame references are replaced by a NEW GL object
- * (tex_upload / tp_drain) and the old one is retired through a deferred queue (GL thread, unreferenced
- * and past the fence of the last replay that could have sampled it). When no new object can be made, tp_drain drops
- * the replacement and tex_upload re-specifies in place only after bumping the invalidation generation. Only mutations a retained frame
+ * and never delete GL objects. A texture a retained (or building) frame samples that canonical re-uploads / replaces
+ * (tex_upload / tp_drain, always in its own object) makes that frame ineligible first (interp_texture_mutated,
+ * INTERP_FB_TEX_MUTATED). The retirement queue only ever holds replay-owned objects (twins, replay FBOs / buffers),
+ * deleted on the GL thread when unreferenced and past the fence of the last replay that could have used them; canonical
+ * deletions (display images) go through render.c's own queue at render_frame_end. Only mutations a retained frame
  * cannot be insulated from bump the invalidation generation: ordinary in-submission DMAs / texture
- * writes do not (textures fork, vertex / index / LUT bytes are captured immutably), an H3D forget /
+ * writes do not (texture writes mark the frames sampling them, vertex / index / LUT bytes are captured immutably), an H3D forget /
  * blob change only when it really overlapped / changed an entry, a fog key only when its bytes changed.
  * A producer bumps INSIDE its own mutex, before publishing the mutation (release before unlock), and
  * replay re-checks both generations after the scan-out: a reader can never observe new data under an
@@ -76,7 +83,8 @@ typedef enum {
     INTERP_FB_MISSING_RESOURCE, /* a retained program / texture / twin is gone, or replay tried to upload / validate */
     INTERP_FB_REENTRANT,        /* replay requested while capturing or replaying */
     INTERP_FB_NO_GL,            /* renderer not ready */
-    INTERP_FB_GL_ERROR,         /* GL rejected a canonical command of the captured submission (its output differs) */
+    INTERP_FB_GL_ERROR,         /* a GL error (or other GL failure signal) inside the captured submission */
+    INTERP_FB_TEX_MUTATED,      /* the canonical renderer changed (in place) a texture object the frame samples */
     INTERP_FB_COUNT
 } InterpFallback;
 
@@ -129,9 +137,12 @@ uint32_t interp_cfg_gen(void);     /* "render_cfg_gen" of the spec */
 
 /* ------------------------------------------------------------------ retained GL resources (GL thread) */
 
-/* 1 when a building or retained frame references GL texture `tex`: replace it with a new GL object
- * instead of re-specifying it in place (tex_upload, tp_drain) and retire the old one */
+/* 1 when a building or retained frame references GL texture `tex` */
 int interp_active_texture_referenced(unsigned tex);
+/* the renderer is about to change canonical texture `tex`'s storage in place (tex_upload, tp_drain): every frame that
+ * samples it becomes ineligible (INTERP_FB_TEX_MUTATED). Canonical texture objects are never replaced or retired on
+ * behalf of a frame: the canonical renderer runs on exactly the same GL objects with and without capture. */
+void interp_texture_mutated(unsigned tex);
 /* Deferred deletion (any thread: a short mutex-protected append, no GL call, never blocks on the GPU).
  * Each entry waits for a point on a fence timeline: the first fence created after its retirement
  * (covering every command issued before it), raised to the fence after each replay while a retained
@@ -203,6 +214,7 @@ typedef struct {
 int interp_debug_frame_info(int which, InterpFrameInfo *out);
 /* seed version-0 attachments at their first touch (default on) */
 void interp_debug_set_seeding(int on);
+#ifdef ALBW_TEST_HOOKS   /* host tests only (native/render/test/build.sh, tools/run_host_tests.sh): never in the game */
 /* called before each kept node during replay (index in capture order) */
 void interp_debug_set_node_hook(void (*fn)(int node));
 /* called after the scan-out and the replay's fence, right before the final generation check */
@@ -211,6 +223,9 @@ void interp_debug_set_post_hook(void (*fn)(void));
 void interp_debug_set_cfg_hook(void (*fn)(void));
 /* 0: behave as if glFenceSync were unavailable (the INTERP_NULL_FENCE_GRACE path) */
 void interp_debug_set_fences(int on);
+/* 1: the render lock was free (taken and released), 0: another thread holds it (render.c) */
+int render_debug_trylock(void);
+#endif
 
 /* ================================================================== renderer <-> interp contract
  * Everything below runs on the GL thread under the render lock. */
@@ -344,14 +359,12 @@ int render_replay_upload(int index_buffer, const void *data, size_t n, unsigned 
 
 /* render.c debug / test accessors (interp_sandbox_test): canonical state the replay must leave alone */
 void render_debug_stream_offsets(size_t *vbo_off, size_t *ibo_off);
-int render_debug_trylock(void);   /* 1: the render lock was free (taken and released), 0: another thread holds it */
 uint64_t render_debug_pending_fills_hash(void);
 void render_debug_spec_gens(uint64_t *state_gen, uint64_t *cache_gen);
 RStats render_debug_stats(void);
 unsigned render_debug_surface_fbo(uintptr_t addr, int depth, unsigned *tex);
 unsigned render_debug_display_tex(uintptr_t mem, unsigned *fbo);
 unsigned render_debug_fog_tex(int replay);
-unsigned long render_debug_tex_forks(void);
 unsigned render_debug_tex_gl(size_t i);
 unsigned render_debug_twin_tex(uintptr_t addr, int depth);   /* the replay twin of a (non-display) surface */
 unsigned render_debug_twin_display_tex(uintptr_t addr);      /* the replay twin of a display image */

@@ -31,7 +31,7 @@ for m in 64 32; do
         $(PKG_CONFIG_PATH=$PC pkg-config --libs sdl3) -lm -lpthread -no-pie -o "$OUT/eft_test$m"
     clang -m$m -std=c11 -O2 -g -Wall -Wextra -Werror render/spec_key.c render/test/spec_key_test.c -lm -o "$OUT/spec_key_test$m"
     clang -m$m -std=c11 -O2 -g -Wall -Wextra -Werror render/prog_cache.c render/test/prog_cache_test.c -o "$OUT/prog_cache_test$m"
-    clang -m$m -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -fno-strict-aliasing -fms-extensions -Iinclude \
+    clang -m$m -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -fno-strict-aliasing -fms-extensions -Iinclude -DALBW_TEST_HOOKS \
         $(PKG_CONFIG_PATH=$PC pkg-config --cflags sdl3) render/render.c render/interp.c render/spec_key.c render/prog_cache.c \
         render/fraglight.c render/prim.c render/effects.c render/font.c render/texdecode.c render/h3d.c render/test/interp_sandbox_test.c \
         -lm -lpthread -o "$OUT/interp_sandbox_test$m"

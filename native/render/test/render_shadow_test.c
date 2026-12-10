@@ -131,6 +131,8 @@ static void counts_reset(void) { memset(&g_cnt, 0, sizeof g_cnt); }
 /* ================================================================== mock GL core function pointers */
 
 int g_gl_es = 0;
+int g_gl_err_window;      /* gl.h error helper state (platform.c in the game) */
+unsigned g_gl_err_seen;
 
 static void m_Clear(GLbitfield m) { (void)m; }
 static void m_Flush(void) {}

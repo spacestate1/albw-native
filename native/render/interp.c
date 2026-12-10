@@ -99,7 +99,7 @@ static void *xrealloc(void *p, size_t n) {
 
 static const char *const FB_NAME[INTERP_FB_COUNT] = {
     "none", "disabled", "no-frame", "alpha", "cfg-gen", "inval-gen", "no-output", "uncaptured-dep",
-    "uncaptured-draw", "overflow", "missing-resource", "reentrant", "no-gl", "gl-error",
+    "uncaptured-draw", "overflow", "missing-resource", "reentrant", "no-gl", "gl-error", "tex-mutated",
 };
 const char *interp_fallback_name(InterpFallback why) {
     return (unsigned)why < INTERP_FB_COUNT ? FB_NAME[why] : "?";
@@ -114,13 +114,17 @@ static uint32_t g_interp_cfg_gen = 1;
 /* sequentially consistent: the bump is ordered before the producer's following mutation as well as after its
    preceding ones (a release-only add would let the mutation become visible first to a lock-free reader) */
 __attribute__((noinline)) void interp_notify_inval(void) { __atomic_fetch_add(&g_interp_inval_gen, 1, __ATOMIC_SEQ_CST); }
+#ifdef ALBW_TEST_HOOKS
 static void (*volatile g_cfg_hook)(void);   /* tests: runs right after a configuration bump, on the bumping thread */
+void interp_debug_set_cfg_hook(void (*fn)(void)) { g_cfg_hook = fn; }
+#endif
 __attribute__((noinline)) void interp_notify_cfg_change(void) {
     __atomic_fetch_add(&g_interp_cfg_gen, 1, __ATOMIC_SEQ_CST);
+#ifdef ALBW_TEST_HOOKS
     void (*hook)(void) = g_cfg_hook;
     if (hook) hook();
+#endif
 }
-void interp_debug_set_cfg_hook(void (*fn)(void)) { g_cfg_hook = fn; }
 uint32_t interp_inval_gen(void) { return __atomic_load_n(&g_interp_inval_gen, __ATOMIC_ACQUIRE); }
 uint32_t interp_cfg_gen(void) { return __atomic_load_n(&g_interp_cfg_gen, __ATOMIC_ACQUIRE); }
 
@@ -175,10 +179,15 @@ static int g_curr = -1, g_prev = -1, g_build = -1;
 static int g_cap_on;        /* a submission is open (g_build) */
 static int g_replaying;
 static unsigned g_out_tex;  /* replay_screen[0] after the last successful replay */
+#ifdef ALBW_TEST_HOOKS
 static void (*g_node_hook)(int node);
 static void (*g_post_hook)(void);
 void interp_debug_set_node_hook(void (*fn)(int node)) { g_node_hook = fn; }
 void interp_debug_set_post_hook(void (*fn)(void)) { g_post_hook = fn; }
+#define IP_TEST_HOOK(h, ...) do { if (h) h(__VA_ARGS__); } while (0)
+#else
+#define IP_TEST_HOOK(h, ...) do { } while (0)   /* production: no hooks, no dispatch */
+#endif
 
 static InterpPerf g_perf;
 static uint64_t ip_now_ns(void) { return SDL_GetTicksNS(); }
@@ -238,8 +247,12 @@ static FencePt *g_fq; static size_t g_nfq, g_capfq;
 static uint64_t g_fence_issued, g_fence_done;
 static uint64_t g_last_replay_fence;   /* the point after the newest replay */
 static uint32_t g_maint_tick;          /* interp_frame_maintenance calls (no-sync grace) */
+#ifdef ALBW_TEST_HOOKS
 static int g_fences_on = 1;
 void interp_debug_set_fences(int on) { g_fences_on = on != 0; }
+#else
+enum { g_fences_on = 1 };
+#endif
 
 /* GL thread: a fence point after every command issued so far */
 static __attribute__((noinline)) uint64_t ip_fence_mark(void) {
@@ -308,6 +321,24 @@ __attribute__((noinline)) int interp_active_texture_referenced(unsigned tex) {
     for (int i = 0; i < 3; i++)
         if (g_fr[i].state != FR_EMPTY && ip_tref_has(&g_fr[i], tex)) return 1;
     return 0;
+}
+
+/* GL thread (render lock): the renderer is about to change the storage of canonical texture `tex` IN PLACE (an upload,
+   a texture-pack replacement, generated mip levels). Its object is never replaced: every frame naming it - retained or
+   still being captured - is made ineligible instead, so a replay never samples content other than the canonical
+   frame's. No replay can be running (replays hold the render lock and never upload: rrp_guard). */
+__attribute__((noinline)) void interp_texture_mutated(unsigned tex) {
+    if (!tex) return;
+    for (int i = 0; i < 3; i++) {
+        Frame *f = &g_fr[i];
+        if (f->state == FR_EMPTY || !ip_tref_has(f, tex)) continue;
+        if (f->state == FR_BUILDING) {
+            if (g_cap_on && i == g_build) interp_cap_fail(INTERP_FB_TEX_MUTATED);
+        } else if (f->eligible) {
+            f->eligible = 0;
+            f->why = INTERP_FB_TEX_MUTATED;
+        }
+    }
 }
 
 /* raise the wait point of every queued texture frame `only` (NULL: any retained frame) still names */
@@ -640,6 +671,7 @@ static void ip_perf_fallback(InterpFallback why) {
 
 __attribute__((noinline)) void interp_submission_abort(void) {
     if (!g_cap_on) return;
+    render_cap_end();   /* closes the GL error window (the frame is dropped anyway) */
     g_cap_on = 0;
     if (g_build >= 0) ip_frame_clear(&g_fr[g_build]);
     g_build = -1;
@@ -856,7 +888,7 @@ __attribute__((noinline)) InterpStatus interp_replay_frame(float alpha, int out_
         const Node *n = &f->node[i];
         if (!n->keep) continue;
         /* validated before every node: an invalidation mid-frame drops the WHOLE replay */
-        if (g_node_hook) g_node_hook((int)i);
+        IP_TEST_HOOK(g_node_hook, (int)i);
         if ((r = ip_gens_check(f)) != INTERP_FB_NONE) break;
         int ok = 0;
         switch (n->type) {
@@ -899,6 +931,14 @@ __attribute__((noinline)) InterpStatus interp_replay_frame(float alpha, int out_
         g_tq_pending[tq] = 1;
         g_tq_next ^= 1;
     }
+    /* still under the render lock (render_replay_begin .. _end): a producer that changes renderer state and bumps a
+       generation inside that lock (render_display_register / _unregister, render_set_scale...) either finished
+       before the replay took the lock - the per-node checks saw it - or starts after the replay released it, by
+       which time everything this replay read is final. So the bump-vs-write order INSIDE such a producer's critical
+       section is unobservable here; the order matters only for lock-free readers, which is why producers still
+       bump before they write (sequentially consistent). The check after the fence below covers the lock-free
+       producers (h3d / fragment-lighting / fog registries) that may bump at any time. */
+    if (!r) r = ip_gens_check(f);
     if (!render_replay_end() && !r) r = INTERP_FB_MISSING_RESOURCE;
     g_replaying = 0;
     /* last use: a fence point after every command of this replay. Queued objects a retained frame still
@@ -910,7 +950,7 @@ __attribute__((noinline)) InterpStatus interp_replay_frame(float alpha, int out_
     ip_retire_stamp(NULL, fence);
     /* a loader / configuration change while the replay ran (after the per-node checks, during the scan-out
        or the fence): the output may mix old and new data - discard it */
-    if (g_post_hook) g_post_hook();
+    IP_TEST_HOOK(g_post_hook);
     if (!r) r = ip_gens_check(f);
     uint64_t dt = ip_now_ns() - t0;
     g_perf.replay_ns += dt;

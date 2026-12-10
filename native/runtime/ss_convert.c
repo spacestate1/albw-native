@@ -989,7 +989,6 @@ static uint32_t map_word(Conv *c, const uint8_t *at, uint32_t v, int pol) {
                                                     "ip_arena_put", "ip_stage_put", "ip_closure",
                                                     "ip_retire", "ip_retire_process", "ip_fence_mark", "ip_fence_poll",
                                                     "ip_gpu_timer_poll",
-                                                    "rrp_tex_fork", "rrp_tex_publish",
                                                     "rrp_surface_new", "rrp_surface_free", "rrp_blit_whole",
                                                     "rrp_fbo_for", "rrp_bind_unit",
                                                     "render_cap_entry", "render_cap_ext_draw",
@@ -1003,13 +1002,17 @@ static uint32_t map_word(Conv *c, const uint8_t *at, uint32_t v, int pol) {
                                                     /* review fixes: GL error checks of replay / seed copies /
                                                        texture-pack uploads, explicit cube pairing, H3D forget
                                                        overlap, LUT generation hint (noinline, one definition) */
-                                                    "render_gl_err_drain", "render_gl_err_take", "rcap_cube_pair",
+                                                    "rcap_cube_pair",
                                                     "h3d_span_hits", "h3d_vtx_hits", "fl_lut_gen_hint",
                                                     /* review fixes (2): GL errors of captured canonical commands,
                                                        failure-safe retained-texture forks, physical GL state
                                                        save / restore around seeds and replays (noinline) */
-                                                    "render_gl_err_clear", "render_cap_gl_check", "render_cap_end",
-                                                    "rrp_tex_new", "rgl_phys_save", "rgl_phys_restore",
+                                                    "render_cap_end", "rgl_phys_save", "rgl_phys_restore",
+                                                    /* review fixes (4): in-place canonical textures (frames naming a
+                                                       mutated one become ineligible), replay sampler objects. None of
+                                                       these waits on the render lock: the render.c entry points only
+                                                       TRY it (lock_try) and fall back */
+                                                    "interp_texture_mutated", "rrp_samp",
                                                     NULL };
         for (int i = 0; never_blocks[i]; i++)
             if (!strcmp(s->name, never_blocks[i])) return v;

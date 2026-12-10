@@ -163,8 +163,10 @@ static void *xrealloc(void *p, size_t n) {
    under g_mx, with the rows */
 static uint32_t g_lut_gen;
 static __attribute__((noinline)) uint32_t fl_lut_gen_hint(void) { return __atomic_load_n(&g_lut_gen, __ATOMIC_ACQUIRE); }
+#ifdef ALBW_TEST_HOOKS   /* host tests only: never in the game */
 static void (*g_upload_hook)(void);   /* tests: runs in upload_rows right before it takes g_mx */
 void fraglight_debug_set_upload_hook(void (*fn)(void)) { g_upload_hook = fn; }
+#endif
 /* frame interpolation: a version per handle's CONTENT (new on every change), parallel to g_lut (whose layout
    save states export). A captured draw copies each bound row once per version into its frame's arena
    (fraglight_snapshot -> interp_cap_keyed): the replay reads only those immutable copies, never g_lut. */
@@ -550,7 +552,9 @@ static void upload_rows(void) {
     } else {
         glBindTexture(GL_TEXTURE_2D, S.tex);
     }
+#ifdef ALBW_TEST_HOOKS
     if (g_upload_hook) g_upload_hook();
+#endif
     pthread_mutex_lock(&g_mx);
     uint32_t gen = g_lut_gen;
     bool all = S.lut_gen_up != gen;
