@@ -351,6 +351,29 @@ static void bind_texcube3(GLuint tex) {
     g_gl_texcube3 = tex;
     g_gl_texcube3_valid = true;
 }
+/* The FIRST bind of a freshly generated name is checked before anything is written through it: GL keeps the previous
+   binding when it rejects a bind, and the storage / parameter / attachment writes that follow would then land in
+   whatever object (a live canonical texture or framebuffer) is still bound. A query, not glGetError: no pending error
+   is consumed (who owns it never changes). On a mismatch the binding shadows are invalidated (they named `name`) */
+static bool tex2d_first_bind_ok(int unit, GLuint name) {
+    if (!name) return false;
+    bind_tex2d(unit, name);
+    GLint cur = 0;
+    glGetIntegerv(0x8069 /* GL_TEXTURE_BINDING_2D (active unit: bind_tex2d made it `unit`) */, &cur);
+    if ((GLuint)cur == name) return true;
+    invalidate_tex_bindings();
+    return false;
+}
+static bool fbo_first_bind_ok(GLuint name) {
+    if (!name) return false;
+    bind_fbo(name);
+    GLint dr = 0, rd = 0;
+    glGetIntegerv(0x8CA6 /* GL_DRAW_FRAMEBUFFER_BINDING */, &dr);
+    glGetIntegerv(0x8CAA /* GL_READ_FRAMEBUFFER_BINDING */, &rd);
+    if ((GLuint)dr == name && (GLuint)rd == name) return true;
+    invalidate_fbo();
+    return false;
+}
 
 static void rt_samp_forget(GLuint tex) {
     if (!tex) return;
@@ -2207,7 +2230,13 @@ static int surface_alloc(Surface *s) {
         R.st.surfaces++;
         return 0;
     }
-    bind_tex2d(0, s->tex);
+    if (!tex2d_first_bind_ok(0, s->tex)) {   /* never specified through unit 0's previous binding */
+        rlog("surface %#lx: its texture object was not bound", (unsigned long)s->addr);
+        glDeleteTextures(1, &s->tex);
+        s->tex = 0;
+        R.st.surfaces++;
+        return 0;
+    }
     if (s->depth) {
         glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, W, H, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, NULL);
     } else {
@@ -2226,7 +2255,13 @@ static int surface_alloc(Surface *s) {
         R.st.surfaces++;
         return 0;
     }
-    bind_fbo(s->fbo);
+    if (!fbo_first_bind_ok(s->fbo)) {   /* never attached to (or draw / read buffers set on) the previous binding */
+        rlog("surface %#lx: its framebuffer object was not bound", (unsigned long)s->addr);
+        rglDeleteFramebuffers(1, &s->fbo);
+        s->fbo = 0;
+        R.st.surfaces++;
+        return 0;
+    }
     if (s->depth) {
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, s->tex, 0);
         /* no colour attachment: draw AND read buffer NONE (desktop GL 3.3 core reports a read buffer naming a
@@ -3518,8 +3553,16 @@ static void bind_unit(int i) {
         cu->eff = eff;
         cu->minl = minl;
         cu->u = *u;
-        if (cube) rcap_cube_pair(i, cu);   /* unit i's 2D binding stays whatever it was: record it */
-        else rcap_last2d(i, INTERP_PAIR_TEX, t->tex, t->tex, -1);
+        if (cube) {
+            rcap_cube_pair(i, cu);   /* unit i's 2D binding stays whatever it was: record it */
+            /* Unit 0's 2D binding is never read under a cube (the shader samples texcube0 instead of tex0, render.c
+               FS: texcfg.z == 1). Units 1 / 2 still sample tex1 / tex2 - the kept 2D object with ITS parameters as
+               they are when the replay runs, which later canonical binds may have changed (a replay sampler would need
+               the capture-time object state, not tracked): never captured (the PICA has cube maps on unit 0 only) */
+            if (i && (cu->pair == INTERP_PAIR_TEX || cu->pair == INTERP_PAIR_RTT)) interp_cap_fail(INTERP_FB_UNCAPTURED_DRAW);
+        } else {
+            rcap_last2d(i, INTERP_PAIR_TEX, t->tex, t->tex, -1);
+        }
     }
 }
 
@@ -4158,16 +4201,20 @@ static pthread_mutex_t g_fog_mx = PTHREAD_MUTEX_INITIALIZER;
 static int g_fog_reseed;
 static uint32_t g_fog_ver;   /* bumped when a registered key's bytes change (re-upload the bound LUT) */
 
-/* Registration of a new key, or the same bytes again (live translation re-registers its key every time it
- * sends the LUT), changes nothing a retained frame reads: no invalidation. Only an existing key whose bytes
- * differ is replaced in place - then the generation is bumped inside g_fog_mx, before the new bytes can be
- * read (a replay's fog_bind takes the same mutex). */
+/* The same bytes again (live translation re-registers its key every time it sends the LUT) change nothing a
+ * retained frame reads: no invalidation. A new key (a capture before it saw the key unknown: fog off) or an
+ * existing key whose bytes differ (replaced in place) bumps the generation inside g_fog_mx, before the key / the
+ * new bytes can be read (a replay's fog_bind takes the same mutex). */
 void render_fog_lut_set(uint32_t key, const float lut[128][2]) {
     if (!key) return;
     pthread_mutex_lock(&g_fog_mx);
     size_t i = 0;
     while (i < g_nfog && g_fog_luts[i].key != key) i++;
     if (i == g_nfog) {
+        /* a NEW key changes what a retained frame reads too: its capture resolved the key as unknown (fog off) and
+           a replay must never find it and turn fog on - bumped inside g_fog_mx, before the key is observable */
+        __atomic_fetch_add(&g_fog_ver, 1, __ATOMIC_RELEASE);
+        interp_notify_inval();
         VEC_PUSH(g_fog_luts, g_nfog, g_capfog);
         g_fog_luts[g_nfog].key = key;
         memcpy(g_fog_luts[g_nfog].lut, lut, sizeof g_fog_luts[0].lut);
@@ -4195,7 +4242,13 @@ static int fog_bind(void) {
     if (R.replaying) {   /* the dedicated replay LUT texture: the canonical R.fog.tex is never written by a replay */
         if (!R.replay_fog_tex) {
             glGenTextures(1, &R.replay_fog_tex);
-            bind_tex2d(FOG_LUT_UNIT, R.replay_fog_tex);
+            /* never written through FOG_LUT_UNIT's previous binding (the canonical fog LUT) or texture 0 */
+            if (!tex2d_first_bind_ok(FOG_LUT_UNIT, R.replay_fog_tex)) {
+                if (R.replay_fog_tex) interp_retire_texture(R.replay_fog_tex);
+                R.replay_fog_tex = 0;
+                g_replay_violation = true;
+                return 0;
+            }
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -4208,6 +4261,7 @@ static int fog_bind(void) {
         uint32_t fver = __atomic_load_n(&g_fog_ver, __ATOMIC_ACQUIRE);
         if (R.replay_fog_key != R.fog.key || R.replay_fog_ver != fver) {
             int found = 0;
+            R.replay_fog_key = 0;   /* uncommitted until the upload is known to have landed */
             pthread_mutex_lock(&g_fog_mx);
             for (size_t i = 0; i < g_nfog; i++)
                 if (g_fog_luts[i].key == R.fog.key) {
@@ -4218,6 +4272,13 @@ static int fog_bind(void) {
                 }
             pthread_mutex_unlock(&g_fog_mx);
             if (!found) return 0;
+            /* a rejected upload leaves the texture undefined: this replay fails and the key stays uncommitted, so a
+               later replay uploads again instead of taking stale texels as current (inside a replay every error is
+               the replay's own: draining here only moves where it is judged) */
+            if (gl_err_drain() != GL_NO_ERROR) {
+                g_replay_violation = true;
+                return 0;
+            }
             R.replay_fog_key = R.fog.key;
             R.replay_fog_ver = fver;
         }
@@ -5865,6 +5926,23 @@ static void rcap_draw_state(Program *p, uint32_t kind) {
     g_cap_d.prog = (uintptr_t)p;
     g_cap_d.prog_name = p->prog;
     memcpy(g_cap_d.unit, g_cap_unit, sizeof g_cap_d.unit);
+    /* One object on several units (the same texture entry, or the same render target): bind_unit writes each unit's
+       sampler state into the OBJECT, so at the draw every such unit samples with the parameters the LAST of them set
+       (wrap / filter / LOD bias / border, MAX_LEVEL, MIN_LOD). The replay gives each unit its own sampler object: the
+       earlier units take the last one's sampling state, exactly what canonical sampled */
+    for (int i = 0; i < 2; i++) {
+        InterpUnit *a = &g_cap_d.unit[i];
+        for (int j = 2; j > i; j--) {
+            const InterpUnit *b = &g_cap_d.unit[j];
+            bool same = (a->mode == INTERP_UNIT_TEX2D && b->mode == INTERP_UNIT_TEX2D && a->tex && a->tex == b->tex) ||
+                        (a->mode == INTERP_UNIT_RTT && b->mode == INTERP_UNIT_RTT && a->surf >= 0 && a->surf == b->surf);
+            if (!same) continue;
+            a->u = b->u;
+            a->eff = b->eff;
+            a->minl = b->minl;
+            break;
+        }
+    }
     for (int i = 0; i < RENDER_MAX_ATTRIBS; i++) memcpy(g_cap_d.attr[i].k, R.attr[i].k, sizeof g_cap_d.attr[i].k);
     g_cap_pending = true;
 }
@@ -6115,7 +6193,10 @@ static __attribute__((noinline)) GLuint rrp_fbo_for(Surface *c, Surface *d) {
     FboEnt e = {0, c, d};
     glGenFramebuffers(1, &e.fbo);
     if (!e.fbo) return 0;
-    bind_fbo(e.fbo);
+    if (!fbo_first_bind_ok(e.fbo)) {   /* never attached through another binding, never cached */
+        interp_retire_fbo(e.fbo);
+        return 0;
+    }
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, c->tex, 0);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, d->tex, 0);
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
@@ -6158,6 +6239,9 @@ __attribute__((noinline)) int render_replay_begin(void) {
         !rgl_get_tex_param_iv || !lock_try())
         return 0;
     if (R.replaying) { unlock(); return 0; }
+    /* canonical errors before the replay are not its own (no capture window is open): taken BEFORE any GL work of
+       the replay, so the final drain (render_replay_end) judges every error the replay raised - its allocations too */
+    (void)gl_err_drain();
     rrp_seed_defer_flush();
     for (int u = 0; u < 4; u++)
         if (!R.replay_samp[u]) rgl_gen_samplers(1, &R.replay_samp[u]);   /* replay-owned, kept for later replays */
@@ -6186,7 +6270,6 @@ __attribute__((noinline)) int render_replay_begin(void) {
     g_replay_violation = false;
     g_cap_pending = false;
     memset(g_rrp_blk, 0, sizeof g_rrp_blk);
-    (void)gl_err_drain();   /* canonical errors before the replay are not its own (no capture window is open) */
     rgl_phys_save(&g_rrp_phys);   /* put back exactly at render_replay_end */
     fraglight_replay_begin();
     gl_shadow_invalidate_all();
@@ -6216,7 +6299,7 @@ __attribute__((noinline)) int render_replay_end(void) {
     memcpy(R.pend, g_rrp_saved.pend, sizeof R.pend);
     R.pend_next = g_rrp_saved.pend_next;
     R.frag_dirty = R.tev_dirty = R.vsf_dirty = true;
-    fraglight_replay_end();
+    if (!fraglight_replay_end()) g_replay_violation = true;   /* no replay LUT texture: not exact */
     /* the physical GL state as the canonical renderer left it (bindings of every unit, framebuffers, VAO, program,
        fixed-function state): what canonical commands inherit without re-applying is what they had before */
     rgl_phys_restore(&g_rrp_phys);
@@ -6543,7 +6626,7 @@ __attribute__((noinline)) int render_replay_upload(int index_buffer, const void 
     if (!R.ready || !buf || !cap || !lock_try()) return 0;   /* never waits (never_blocks[]): the frame falls back */
     (void)gl_err_drain();   /* bracket: errors of earlier calls are not ours (the capture window closed at render_cap_end) */
     if (!*buf) { glGenBuffers(1, buf); *cap = 0; }
-    if (!*buf) { unlock(); return 0; }
+    if (!*buf) { (void)gl_err_drain(); unlock(); return 0; }   /* its error taken here: never left for the next capture */
     GLint prev_cw = 0;   /* put back below: the binding is context state */
     glGetIntegerv(GL_COPY_WRITE_BUFFER_, &prev_cw);
     glBindBuffer(GL_COPY_WRITE_BUFFER_, *buf);

@@ -304,6 +304,7 @@ static struct {
     GLuint tex;
     /* replay sandbox (interp.h): never S.tex / S.tex_bound / g_lut while replaying */
     bool replaying;
+    bool replay_failed;      /* the replay LUT texture could not be made: this replay's output is not exact */
     GLuint replay_tex;
     const void *replay_rows[24];     /* the applied snapshot's rows (frame arena; NULL: a zero row) */
     const void *replay_tex_src[24];  /* what each replay texture row holds (NULL: unknown) */
@@ -503,6 +504,7 @@ __attribute__((noinline)) void fraglight_replay_begin(void) {
     fl_snap_logical(&g_fl_saved);
     g_fl_saved_rows_dirty = S.rows_dirty;
     S.replaying = true;
+    S.replay_failed = false;
     /* arena addresses are only meaningful within one replay: every row is uploaded again */
     memset(S.replay_rows, 0, sizeof S.replay_rows);
     memset(S.replay_tex_src, 0, sizeof S.replay_tex_src);
@@ -522,24 +524,39 @@ __attribute__((noinline)) int fraglight_replay_apply(const void *snap, const uin
     fl_state_set(&s);
     return 1;
 }
-__attribute__((noinline)) void fraglight_replay_end(void) {
-    if (!S.replaying) return;
+__attribute__((noinline)) int fraglight_replay_end(void) {
+    if (!S.replaying) return 1;
+    int ok = !S.replay_failed;
+    S.replay_failed = false;
     fl_state_set(&g_fl_saved);
     S.rows_dirty = g_fl_saved_rows_dirty;   /* the canonical rows were never written by the replay */
     S.replaying = false;
     memset(S.replay_rows, 0, sizeof S.replay_rows);
+    return ok;
 }
 unsigned fraglight_debug_tex(int replay) { return replay ? S.replay_tex : S.tex; }
 
 static float g_zero_row[256][2];
-static void rows_tex_make(GLuint *tex) {
+/* 0: no texture (no name, or its first bind was rejected): nothing is written - GL keeps the unit's previous binding
+   (the canonical LUT, for the replay's) when it rejects a bind, and texture 0 is shared default state. The check is
+   a binding query (no pending GL error is consumed); the bind's own error stays pending for its owner's check */
+static int rows_tex_make(GLuint *tex) {
     glGenTextures(1, tex);
+    if (!*tex) return 0;
     glBindTexture(GL_TEXTURE_2D, *tex);
+    GLint cur = 0;
+    glGetIntegerv(0x8069 /* GL_TEXTURE_BINDING_2D */, &cur);
+    if ((GLuint)cur != *tex) {
+        glDeleteTextures(1, tex);
+        *tex = 0;
+        return 0;
+    }
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RG32F_, 256, 24, 0, GL_RG_, GL_FLOAT, NULL);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    return 1;
 }
 
 /* the LUT rows of the bound ids into the canonical texture (from the registry, under g_mx). The generation is read
@@ -547,7 +564,7 @@ static void rows_tex_make(GLuint *tex) {
    (changed) rows and still record the new generation - stale rows marked current */
 static void upload_rows(void) {
     if (!S.tex) {
-        rows_tex_make(&S.tex);
+        if (!rows_tex_make(&S.tex)) return;   /* rows_dirty stays: made and uploaded at the next use */
         for (int i = 0; i < 24; i++) S.tex_bound[i] = 0xFFFFFFFFu;
     } else {
         glBindTexture(GL_TEXTURE_2D, S.tex);
@@ -573,8 +590,11 @@ static void upload_rows(void) {
 /* replaying: the applied snapshot's immutable rows into the replay-owned texture (no registry, no g_mx) */
 static void upload_replay_rows(void) {
     if (!S.replay_tex) {
-        rows_tex_make(&S.replay_tex);
         memset(S.replay_tex_src, 0, sizeof S.replay_tex_src);
+        if (!rows_tex_make(&S.replay_tex)) {   /* the replay fails (its own GL error, or this note) */
+            S.replay_failed = true;
+            return;
+        }
     } else {
         glBindTexture(GL_TEXTURE_2D, S.replay_tex);
     }

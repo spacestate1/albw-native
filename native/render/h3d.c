@@ -632,9 +632,11 @@ static void ibuf_upload(Ibuf *b) {
     glBindVertexArray(0);
     /* specified through GL_COPY_WRITE_BUFFER: GL_ELEMENT_ARRAY_BUFFER is VAO state, and binding / specifying it
        with VAO 0 is an error on desktop GL 3.3 core (draw() binds it inside the layout's VAO) */
+    GLint prev_cw = 0;   /* context state: the binding found is put back (the upload leaves no trace in it) */
+    glGetIntegerv(0x8F37 /* GL_COPY_WRITE_BUFFER (binding) */, &prev_cw);
     glBindBuffer(0x8F37 /* GL_COPY_WRITE_BUFFER */, b->ibo);
     glBufferData(0x8F37, (GLsizeiptr)n, src, GL_STATIC_DRAW);
-    glBindBuffer(0x8F37, 0);
+    glBindBuffer(0x8F37, (GLuint)prev_cw);
     b->dirty = 0;
     g_st.ibo_uploads++;
 }

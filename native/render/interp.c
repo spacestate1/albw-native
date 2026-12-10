@@ -257,7 +257,11 @@ enum { g_fences_on = 1 };
 /* GL thread: a fence point after every command issued so far */
 static __attribute__((noinline)) uint64_t ip_fence_mark(void) {
     ip_gl_load();
-    InterpSync s = g_fences_on && igl_fence_sync && SDL_GL_GetCurrentContext() ? igl_fence_sync(IGL_SYNC_GPU_COMMANDS_COMPLETE, 0) : NULL;
+    bool want = g_fences_on && igl_fence_sync && SDL_GL_GetCurrentContext();
+    InterpSync s = want ? igl_fence_sync(IGL_SYNC_GPU_COMMANDS_COMPLETE, 0) : NULL;
+    /* no sync object: its error is taken here (interpolation-only work), never left pending for the next capture
+       window to blame its submission for. A null point is handled by ip_fence_poll (grace) */
+    if (want && !s) (void)gl_err_drain();
     pthread_mutex_lock(&g_ret_mx);
     if (g_nfq == g_capfq) { g_capfq = g_capfq ? g_capfq * 2 : 16; g_fq = xrealloc(g_fq, g_capfq * sizeof *g_fq); }
     uint64_t serial = ++g_fence_issued;

@@ -119,7 +119,7 @@ void fraglight_snapshot(void *out);            /* fraglight_snapshot_size() byte
 void fraglight_replay_begin(void);
 /* NULL: the reset state; `arena`: the frame the snapshot was captured in. 0: a row is missing */
 int fraglight_replay_apply(const void *snap, const uint8_t *arena);
-void fraglight_replay_end(void);
+int fraglight_replay_end(void);   /* 0: the replay's LUT texture could not be made (not exact) */
 unsigned fraglight_debug_tex(int replay);      /* tests: the LUT row texture (canonical / replay) */
 #ifdef ALBW_TEST_HOOKS   /* host tests only */
 void fraglight_debug_set_upload_hook(void (*fn)(void));   /* tests: called before the row upload takes its lock */

@@ -124,8 +124,9 @@ typedef struct {
     MPar p;                  /* sampler parameters */
     GLint base, maxlev, swz; /* texture-only state: BASE_LEVEL, MAX_LEVEL, SWIZZLE_A */
     int deleted;
+    int bound_once;          /* bound at least once (a fresh name's first bind is the rejectable one) */
 } MTex;
-typedef struct { int alive, replay; GLuint color, depth; int draw_none, read_none; } MFbo;
+typedef struct { int alive, replay; GLuint color, depth; int draw_none, read_none; int bound_once; } MFbo;
 typedef struct { int alive, replay; uint8_t *b; size_t n; } MBuf;
 typedef struct {
     int en[16]; GLuint buf[16]; size_t off[16]; GLsizei stride[16]; GLint cnt[16]; GLenum type[16];
@@ -159,6 +160,13 @@ static unsigned g_genfbo_zero_hits;
 static unsigned g_default_fb_touch;   /* read / draw buffer / clear state of the default framebuffer touched */
 static unsigned g_canon_bound_deletes;   /* a non-replay texture deleted while still bound on some unit */
 static GLenum g_gl_error;
+/* review #4 injections */
+static int g_inject_bind_reject_next;   /* the next generated texture name: its first bind is rejected */
+static int g_inject_fresh_bind_unit;    /* u + 1: the next first bind of a fresh texture name on unit u is rejected */
+static int g_inject_fresh_fbo_bind = -1;   /* k >= 0: skip k first binds of fresh FBO names, reject the next one */
+static int g_inject_genbuf_zero;        /* next glGenBuffers: no name (0) and GL_OUT_OF_MEMORY */
+static int g_inject_fence_err;          /* next glFenceSync: no sync object and GL_OUT_OF_MEMORY */
+static int g_inject_gensamp_err;        /* next glGenSamplers: names given, GL_OUT_OF_MEMORY raised */
 static unsigned g_copy_write_specs;   /* glBuffer(Sub)Data through GL_COPY_WRITE_BUFFER (not VAO state) */
 static GLint g_max_tex = 64;       /* GL_MAX_TEXTURE_SIZE */
 
@@ -360,6 +368,7 @@ static void mk_glGenTextures(GLsizei n, GLuint *ids) {
         g_tex[t].maxlev = 1000;
         g_tex[t].swz = 0x1906;
         ids[i] = t;
+        if (g_inject_bind_reject_next) { g_inject_bind_reject_next = 0; g_inject_bind_reject = t; }
     }
 }
 static void mk_glDeleteTextures(GLsizei n, const GLuint *ids) {
@@ -378,6 +387,12 @@ static void mk_glDeleteTextures(GLsizei n, const GLuint *ids) {
 }
 static void mk_glBindTexture(GLenum target, GLuint t) {
     if (g_inject_bind_reject && t == g_inject_bind_reject) { g_inject_bind_reject = 0; g_gl_error = 0x0502; return; }
+    if (g_inject_fresh_bind_unit && t && t < MAXN && !g_tex[t].bound_once && G.unit == g_inject_fresh_bind_unit - 1) {
+        g_inject_fresh_bind_unit = 0;
+        g_gl_error = 0x0502;
+        return;
+    }
+    if (t && t < MAXN) g_tex[t].bound_once = 1;
     if (target == 0x0DE1) G.t2d[G.unit & 7] = t;
     else if (target == 0x8513) G.tcube[G.unit & 7] = t;
 }
@@ -468,6 +483,7 @@ static void mk_GetTexParameteriv(GLenum t, GLenum pn, GLint *v) {
 }
 /* sampler objects (GL 3.3 / ES 3.0) */
 static void mk_GenSamplers(GLsizei n, GLuint *ids) {
+    if (g_inject_gensamp_err) { g_inject_gensamp_err = 0; g_gl_error = 0x0505; }
     for (GLsizei i = 0; i < n; i++) {
         GLuint sm = g_nsamp < 256 ? g_nsamp++ : 0;
         if (sm) { g_samp[sm].alive = 1; g_samp[sm].replay = in_replay(); mpar_init(&g_samp[sm].p); }
@@ -479,6 +495,12 @@ static void mk_SamplerParameteri(GLuint sm, GLenum pn, GLint v) { if (sm && sm <
 static void mk_SamplerParameterf(GLuint sm, GLenum pn, GLfloat v) { if (sm && sm < 256) par_set(&g_samp[sm].p, NULL, NULL, NULL, pn, &v, 0); }
 static void mk_SamplerParameterfv(GLuint sm, GLenum pn, const GLfloat *v) { if (sm && sm < 256) par_set(&g_samp[sm].p, NULL, NULL, NULL, pn, v, 0); }
 static void mk_glGenBuffers(GLsizei n, GLuint *ids) {
+    if (g_inject_genbuf_zero) {
+        g_inject_genbuf_zero = 0;
+        for (GLsizei i = 0; i < n; i++) ids[i] = 0;
+        g_gl_error = 0x0505;
+        return;
+    }
     for (GLsizei i = 0; i < n; i++) {
         GLuint b = new_name();
         memset(&g_buf[b], 0, sizeof g_buf[b]);
@@ -643,6 +665,10 @@ static void mk_ReadBuffer(GLenum b) {
 }
 static void mk_DepthRangef(GLfloat n, GLfloat f) { G.dr[0] = n; G.dr[1] = f; }
 static void mk_glBindFramebuffer(GLenum t, GLuint f) {
+    if (g_inject_fresh_fbo_bind >= 0 && f && f < MAXN && !g_fbo[f].bound_once) {
+        if (g_inject_fresh_fbo_bind-- == 0) { g_gl_error = 0x0502; return; }
+    }
+    if (f && f < MAXN) g_fbo[f].bound_once = 1;
     if (t == 0x8D40) G.draw_fbo = G.read_fbo = f;
     else if (t == 0x8CA8) G.read_fbo = f;
     else if (t == 0x8CA9) G.draw_fbo = f;
@@ -862,7 +888,12 @@ static void mk_DeleteFramebuffers(GLsizei n, const GLuint *ids) { mk_glDeleteFra
 static void mk_DeleteVertexArrays(GLsizei n, const GLuint *ids) { U(n); U(ids); }
 static void mk_GenerateMipmap(GLenum t) { U(t); }
 /* fences / timer queries (interp.c) */
-static void *mk_FenceSync(GLenum c, GLbitfield f) { U(c); U(f); g_fences++; return (void *)(uintptr_t)g_fences; }
+static void *mk_FenceSync(GLenum c, GLbitfield f) {
+    U(c); U(f);
+    if (g_inject_fence_err) { g_inject_fence_err = 0; g_gl_error = 0x0505; return NULL; }
+    g_fences++;
+    return (void *)(uintptr_t)g_fences;
+}
 static GLenum mk_ClientWaitSync(void *s, GLbitfield f, uint64_t t) {
     U(f); U(t);
     return g_fence_signaled || (uintptr_t)s <= g_fence_upto ? 0x911A : 0x911B;
@@ -1266,12 +1297,27 @@ static InterpStatus run_b(InterpFallback *why) {
     g_hook_calls = 0;
     g_in_b = 1;
     g_live_param_writes = 0;
+    GLuint samp0[8];
+    memcpy(samp0, G.samp, sizeof samp0);
     InterpStatus s = interp_replay_frame(1.0f, 400, 240, why);
     g_in_b = 0;
     CHECK(g_live_param_writes == 0);   /* the replay never writes a parameter of an object canonical uses */
-    for (int u = 0; u < 8; u++) CHECK(G.samp[u] == 0);   /* nor leaves a sampler bound (canonical binds none) */
+    /* nor changes a unit's sampler binding: each is put back exactly (canonical binds none; a foreign one stays) */
+    for (int u = 0; u < 8; u++) CHECK(G.samp[u] == samp0[u]);
     return s;
 }
+
+/* the replay falls back, or reproduces exactly what canonical scanned out (invariant 1) */
+static uint64_t top_now(void) { return tex_content(render_debug_display_tex((uintptr_t)g_disp_top, NULL)); }
+static InterpStatus replay_exact_at(uint64_t top, InterpFallback *why, int line) {
+    InterpStatus s = run_b(why);
+    if (s == INTERP_REPLAYED && tex_content(render_replay_disp_tex(0)) != top) {
+        fprintf(stderr, "FAIL %s:%d: replayed output differs from canonical\n", __FILE__, line);
+        g_failures++;
+    }
+    return s;
+}
+#define replay_exact(top, why) replay_exact_at((top), (why), __LINE__)
 
 /* ================================================================== tests */
 
@@ -1804,7 +1850,10 @@ static void test_invalidation(void) {
     op.type = ROP_FOG;
     g_inval0 = interp_inval_gen();
 
-    /* inside a submission: a texture DMA, a new fog key, an unchanged fog key, a new LUT handle, an
+    /* a NEW fog key bumps (review #4 C3: a frame captured before it resolved the key as unknown - fog off) */
+    render_fog_lut_set(0x0BADF00Du, g_fog_lut);
+    CHECK(inval_bumped());
+    /* inside a submission: a texture DMA, an unchanged fog key (re-registered), a new LUT handle, an
        identical LUT, a new H3D decode, a non-overlapping forget: the capture stays eligible */
     interp_submission_begin(70);
     game_frame(0);
@@ -2758,7 +2807,11 @@ static void scen_alias(int cap) {
     draw_units_into(g_aux2, &u0, &u1);
     draw_units_into(g_aux2, &u0, &u1);
     top_transfer_of(g_aux2);
-    if (cap) interp_submission_seal((uintptr_t)g_disp_top);
+    if (cap) {
+        interp_submission_seal((uintptr_t)g_disp_top);
+        InterpFallback why;
+        replay_exact(top_now(), &why);   /* aliased units replay exactly as canonical sampled them, or fall back */
+    }
     render_frame_end();
     draw_units_into(g_aux2, &u0, &u1);
     draw_units_into(g_aux2, &u0, NULL);
@@ -2782,8 +2835,16 @@ static void scen_cube_leak(int replay) {
     cube_first_frame(230);
     CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 1);
     if (replay) {
+        /* sampler bindings another GL user left (the canonical path binds none): put back exactly, not to zero */
+        GLuint fs[2];
+        mk_GenSamplers(2, fs);
+        mk_BindSampler(1, fs[0]);
+        mk_BindSampler(3, fs[1]);
         CHECK(run_b(&why) == INTERP_REPLAYED);
         CHECK(g_live_param_writes == 0);
+        CHECK(G.samp[1] == fs[0] && G.samp[3] == fs[1]);
+        mk_BindSampler(1, 0);
+        mk_BindSampler(3, 0);
     }
     RTexUnit uc;
     cube_unit(&uc);
@@ -2832,14 +2893,24 @@ static void test_probe_zero_fbo(void) {
    objects), and the later cube draws see the same binding with and without the captures */
 static void scen_inherited(int cap) {
     plain_draw_unit0(g_tex2, 32, 32);   /* unit 0: g_tex2's object, inherited by the cube draws below */
-    if (cap) { cube_first_frame(250); interp_submission_seal((uintptr_t)g_disp_top); }
-    else cube_first_body();
+    if (cap) {
+        cube_first_frame(250);
+        CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 1);
+        InterpFallback why;
+        CHECK(replay_exact(top_now(), &why) == INTERP_REPLAYED);   /* the inherited pair, replayed */
+    } else {
+        cube_first_body();
+    }
     g_tex2[9] ^= 0x7E;
     render_mem_written(g_tex2, sizeof g_tex2);
     RTexUnit uc, u2 = tex_unit(g_tex2, 32, 32);
     cube_unit(&uc);
     draw_units_into(g_main, &uc, &u2);   /* unit 0 cube (keeps the 2D binding), unit 1 re-uploads g_tex2 in place */
     render_frame_end();
+    if (cap) {   /* the retained frame samples the re-uploaded object: never replayed from its new storage */
+        InterpFallback why;
+        CHECK(run_b(&why) != INTERP_REPLAYED);
+    }
     for (uint32_t k = 0; k < 2; k++) {   /* frames binding no texture: the retained frame naming the object leaves */
         if (cap) interp_submission_begin(251 + k);
         render_fill(g_aux, sizeof g_aux, 0x000000FFu, 32);
@@ -2902,6 +2973,210 @@ static void test_block_copy_error(void) {
     InterpFallback why;
     CHECK(run_b(&why) == INTERP_REPLAYED);
     CHECK(tex_content(render_replay_disp_tex(0)) == top);
+    render_frame_end();
+}
+
+/* ================================================================== review regressions (4) */
+
+/* C1: one object on units 0 and 1 with different sampler requests. bind_unit writes the parameters into the object
+   per unit, so canonically BOTH units sample with the last unit's; the replay (a sampler object per unit) must
+   sample exactly that too - a 2D texture entry and a render target alike */
+static void alias_frame(uint32_t id, const RTexUnit *u0, const RTexUnit *u1) {
+    interp_submission_begin(id);
+    render_fill(g_aux2, sizeof g_aux2, 0x000000FFu, 32);
+    draw_units_into(g_aux2, u0, u1);
+    top_transfer_of(g_aux2);
+}
+static void test_r4_alias_replay(void) {
+    InterpFallback why;
+    RTexUnit a0 = tex_unit(g_tex2, 32, 32), a1 = a0;
+    a0.wrap_s = a0.wrap_t = 2; a0.min = 3; a0.mag = 1;   /* REPEAT, LINEAR */
+    a1.wrap_s = a1.wrap_t = 0; a1.min = 0; a1.mag = 0;   /* CLAMP_TO_EDGE, NEAREST */
+    alias_frame(300, &a0, &a1);
+    CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 1);
+    CHECK(replay_exact(top_now(), &why) == INTERP_REPLAYED);
+    render_set_texconfig(0, 0);
+    render_frame_end();
+    /* the render target g_rtt on both units */
+    render_fill(g_rtt, sizeof g_rtt, 0x336699FFu, 32);
+    RTexUnit r0 = tex_unit(g_rtt, 64, 64), r1 = r0;
+    r0.wrap_s = r0.wrap_t = 2; r0.min = 3; r0.mag = 1;
+    r1.wrap_s = r1.wrap_t = 3; r1.min = 0; r1.mag = 0;   /* MIRRORED_REPEAT, NEAREST */
+    interp_submission_begin(301);
+    render_fill(g_rtt, sizeof g_rtt, 0x336699FFu, 32);
+    render_fill(g_aux2, sizeof g_aux2, 0x000000FFu, 32);
+    draw_units_into(g_aux2, &r0, &r1);
+    top_transfer_of(g_aux2);
+    CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 1);
+    CHECK(replay_exact(top_now(), &why) == INTERP_REPLAYED);
+    render_set_texconfig(0, 0);
+    render_frame_end();
+}
+
+/* C4: a cube on unit 1 keeps unit 1's 2D binding, which the shader still samples (tex1); its object's parameters can
+   change after the seal. Unit 0's cube is sampled from texcube0 only (unit 0's 2D binding is never read): unaffected */
+static void test_r4_cube_pair_unit1(void) {
+    InterpFallback why;
+    InterpFrameInfo fi;
+    RTexUnit p0 = tex_unit(g_tex1, 16, 16), pa = tex_unit(g_tex2, 32, 32);
+    pa.wrap_s = pa.wrap_t = 2;
+    draw_units_into(g_aux2, &p0, &pa);   /* unit 1: g_tex2's object, REPEAT */
+    interp_submission_begin(310);
+    render_fill(g_aux2, sizeof g_aux2, 0x000000FFu, 32);
+    RTexUnit uc;
+    cube_unit(&uc);
+    draw_units_into(g_aux2, &p0, &uc);   /* unit 1 cube: unit 1's 2D binding (g_tex2) stays and is sampled */
+    top_transfer_of(g_aux2);
+    int sealed = interp_submission_seal((uintptr_t)g_disp_top);
+    uint64_t top = top_now();
+    RTexUnit pb = pa;
+    pb.wrap_s = pb.wrap_t = 0; pb.min = 0; pb.mag = 0;
+    draw_units_into(g_main, &p0, &pb);   /* canonical after the seal: g_tex2's object gets other parameters */
+    CHECK(replay_exact(top, &why) == INTERP_CANONICAL);
+    CHECK(!sealed && interp_debug_frame_info(0, &fi) && fi.why == INTERP_FB_UNCAPTURED_DRAW);
+    render_set_texconfig(0, 0);
+    render_frame_end();
+}
+
+/* C2: the first bind of a fresh texture / framebuffer name is rejected (GL keeps the unit's / target's previous
+   binding): nothing is written through the previous binding - canonical renders exactly as without the fault */
+static void scen_seed_bind(int v) {
+    game_frame(0);
+    render_frame_end();
+    interp_debug_set_seeding(1);
+    interp_submission_begin(320);
+    if (v == 1) g_inject_bind_reject_next = 1;   /* the first seed's texture */
+    if (v == 2) g_inject_fresh_fbo_bind = 0;     /* the first seed's framebuffer */
+    game_frame(1);   /* g_main / g_depth from before the capture: seeded at their first touch */
+    CHECK(g_inject_bind_reject_next == 0 && g_inject_bind_reject == 0 && g_inject_fresh_fbo_bind == -1);
+    g_inject_fresh_fbo_bind = -1;
+    CHECK(interp_submission_seal((uintptr_t)g_disp_top) == !v);
+    render_frame_end();
+    game_frame(0);
+    render_frame_end();
+}
+static void test_r4_seed_bind(void) {
+    DResult r[3];
+    diff_run(scen_seed_bind, 3, r);
+    diff_same(r, 3, "scen_seed_bind");
+}
+
+/* C2 (replay side), C5: a process's FIRST replay allocates the replay-owned LUT textures, samplers and combined
+   framebuffers. A rejected first bind writes nothing into the canonical object still bound there; an allocation
+   error is the replay's own (never drained away before it is judged); a framebuffer that was never bound is never
+   cached - the next replay renders exactly */
+static void scen_first_replay(int v) {
+    InterpFallback why;
+    game_frame(0);
+    render_frame_end();
+    CHECK(captured_frame(1, 0) == 1);
+    uint64_t top = top_now();
+    unsigned fl0 = fraglight_debug_tex(0), fog0 = render_debug_fog_tex(0);
+    uint64_t flc = tex_content(fl0), fogc = tex_content(fog0);
+    if (v == 1) g_inject_fresh_bind_unit = 4 + 1;   /* FL_LUT_UNIT: the replay LUT texture's first bind */
+    if (v == 2) g_inject_fresh_bind_unit = 6 + 1;   /* FOG_LUT_UNIT */
+    if (v == 3) g_inject_gensamp_err = 1;           /* the replay samplers: names, and GL_OUT_OF_MEMORY */
+    if (v >= 4) g_inject_fresh_fbo_bind = v - 4;    /* each fresh framebuffer the replay binds, in turn */
+    InterpStatus s = replay_exact(top, &why);
+    int hit = v && !g_inject_fresh_bind_unit && !g_inject_gensamp_err && g_inject_fresh_fbo_bind == -1;
+    g_inject_fresh_bind_unit = 0;
+    g_inject_gensamp_err = 0;
+    g_inject_fresh_fbo_bind = -1;
+    if (v && v < 4) CHECK(hit);
+    if (hit) CHECK(s == INTERP_CANONICAL);
+    if (!v) CHECK(s == INTERP_REPLAYED);
+    CHECK(tex_content(fl0) == flc && tex_content(fog0) == fogc);   /* the canonical LUTs untouched */
+    render_frame_end();
+    CHECK(captured_frame(2, 0) == 1);   /* recovers: the next replay renders exactly */
+    CHECK(replay_exact(top_now(), &why) == INTERP_REPLAYED);
+    render_frame_end();
+    game_frame(0);
+    render_frame_end();
+}
+static void test_r4_first_replay(void) {
+    enum { N = 12 };
+    DResult r[N];
+    diff_run(scen_first_replay, N, r);
+    diff_same(r, N, "scen_first_replay");
+}
+
+/* C3: the replay's fog LUT. (a) a rejected upload is never taken as current by a later replay; (b) a key first
+   registered after the seal cannot turn on fog the canonical frame did not have */
+static void fog_frame(uint32_t id, uint32_t key) {
+    interp_submission_begin(id);
+    render_fill(g_aux, sizeof g_aux, 0x000000FFu, 32);
+    ROp fog;
+    memset(&fog, 0, sizeof fog);
+    fog.type = ROP_FOG;
+    fog.u.fog.mode = 5;
+    fog.u.fog.rgb[0] = 10; fog.u.fog.rgb[2] = 220;
+    fog.u.fog.key = key;
+    render_exec_op(&fog);
+    draw_quad((uintptr_t)g_aux, 0, 0, 0);
+    fog.u.fog.mode = 0;
+    render_exec_op(&fog);
+    top_transfer_of(g_aux);
+}
+static void test_r4_fog(void) {
+    InterpFallback why;
+    static float lut2[128][2], lut3[128][2];
+    for (int i = 0; i < 128; i++) { lut2[i][0] = 1.0f - (float)i / 128.0f; lut2[i][1] = 0.5f; lut3[i][0] = 0.25f; lut3[i][1] = 0.0f; }
+    render_fog_lut_set(0x52525252u, lut2);
+    fog_frame(330, 0x52525252u);
+    CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 1);
+    uint64_t top = top_now();
+    g_inject_teximage_oom = 1;   /* the replay LUT upload of the new key */
+    CHECK(replay_exact(top, &why) == INTERP_CANONICAL);
+    CHECK(g_inject_teximage_oom == 0);
+    CHECK(replay_exact(top, &why) == INTERP_REPLAYED);   /* uploaded again, exact */
+    render_frame_end();
+    fog_frame(331, 0x53535353u);   /* not registered: canonical draws without fog */
+    CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 1);
+    top = top_now();
+    render_fog_lut_set(0x53535353u, lut3);
+    CHECK(replay_exact(top, &why) == INTERP_CANONICAL);
+    render_frame_end();
+}
+
+/* C5: GL errors of interpolation-only work (a failed staging buffer name, a failed replay fence) are taken where
+   they happen: none is left pending for the next capture window to (wrongly) blame its submission for */
+static void test_r4_error_leaks(void) {
+    InterpFallback why;
+    InterpFrameInfo fi;
+    interp_reset();   /* frame-owned buffers retired: the next seal names new ones */
+    aux_frame_begin(340);
+    top_transfer_of(g_aux);
+    g_inject_genbuf_zero = 1;
+    CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 0);
+    CHECK(g_inject_genbuf_zero == 0);
+    CHECK(interp_debug_frame_info(0, &fi) && fi.why == INTERP_FB_MISSING_RESOURCE);
+    render_frame_end();
+    aux_frame_begin(341);
+    top_transfer_of(g_aux);
+    CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 1);
+    g_inject_fence_err = 1;
+    CHECK(replay_exact(top_now(), &why) == INTERP_REPLAYED);   /* the fence follows the output: it is unaffected */
+    CHECK(g_inject_fence_err == 0);
+    render_frame_end();
+    aux_frame_begin(342);
+    top_transfer_of(g_aux);
+    CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 1);
+    render_frame_end();
+}
+
+/* I1: the H3D index upload goes through GL_COPY_WRITE_BUFFER and puts the binding it found back */
+static void test_r4_h3d_copy_write(void) {
+    if (!g_h3d_on) return;
+    GLuint b = 0;
+    mk_glGenBuffers(1, &b);
+    mk_glBindBuffer(0x8F37, b);
+    uint16_t *ix = (uint16_t *)(void *)(g_low + 0x400);
+    render_mem_written(ix, 12);   /* the index buffer is uploaded again at its next draw */
+    unsigned cw0 = g_copy_write_specs;
+    game_frame(0);
+    CHECK(g_copy_write_specs > cw0);
+    CHECK(G.copy_write_buf == b);
+    mk_glBindBuffer(0x8F37, 0);
     render_frame_end();
 }
 
@@ -2975,6 +3250,7 @@ static int run_suite(void) {
     for (size_t i = 0; i < sizeof g_tex1; i++) g_tex1[i] = (uint8_t)(i * 7);
     for (size_t i = 0; i < sizeof g_tex2; i++) g_tex2[i] = (uint8_t)(i * 13 + 1);
 
+    test_r4_first_replay();   /* forks: each child's replay is its process's first */
     test_sandbox_and_exactness();
     test_c_identical_without_b();
     test_uncaptured_dependencies();
@@ -3009,6 +3285,12 @@ static int run_suite(void) {
     test_probe_inherited_binding();
     test_cube_pair_active_unit();
     test_block_copy_error();
+    test_r4_alias_replay();
+    test_r4_cube_pair_unit1();
+    test_r4_seed_bind();
+    test_r4_fog();
+    test_r4_error_leaks();
+    test_r4_h3d_copy_write();
     test_perf();
 
     /* the strict profile held throughout */
