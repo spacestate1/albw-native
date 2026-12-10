@@ -34,7 +34,13 @@
  * (interp_notify_inval / interp_notify_cfg_change). They never take the render lock, never enter replay
  * and never delete GL objects: textures a retained frame references are replaced by a NEW GL object
  * (tex_upload / tp_drain) and the old one is retired through a deferred queue (GL thread, unreferenced
- * and past its fence).
+ * and past the fence of the last replay that could have sampled it). Only mutations a retained frame
+ * cannot be insulated from bump the invalidation generation: ordinary in-submission DMAs / texture
+ * writes do not (textures fork, vertex / index / LUT bytes are captured immutably), an H3D forget /
+ * blob change only when it really overlapped / changed an entry, a fog key only when its bytes changed.
+ * A producer bumps INSIDE its own mutex, before publishing the mutation (release before unlock), and
+ * replay re-checks both generations after the scan-out: a reader can never observe new data under an
+ * old generation and still publish.
  *
  * Phase 0 replays alpha == 1.0 only (exact identity, the sandbox-leak gate); Phase 1 adds the
  * submission-scoped interpolation, Phase 2 the display scheduling (gfx.c / plat_end_frame integration).
@@ -79,19 +85,23 @@ int interp_enabled(void);
  * utility kicks are not submissions). An unsealed previous one is aborted. */
 void interp_submission_begin(uint32_t submission_id);
 /* close it: `top_display` = the top screen's display buffer (nngx DisplaybufferStorage address) it was
- * transferred into. Computes the closure, uploads the staging, rotates prev / curr. Returns 1 if the
- * sealed frame is eligible for replay. */
+ * transferred into. Computes the closure, uploads the staging (a failed upload makes the frame
+ * ineligible: INTERP_FB_MISSING_RESOURCE), rotates prev / curr. Returns 1 if the sealed frame is
+ * eligible for replay. */
 int interp_submission_seal(uintptr_t top_display);
 void interp_submission_abort(void);
 
 /* Replay the current frame at `alpha` into the sandbox and scan its top screen out into
  * replay_screen[0] (out_w x out_h; 0: no scan-out). INTERP_CANONICAL: show the canonical frame
- * (`why`). Phase 0: alpha == 1.0f only. */
+ * (`why`). Phase 0: alpha == 1.0f only. Both generations are checked again after the scan-out (a
+ * bump while the replay ran discards its output); a fence after the replay's commands covers every
+ * object it sampled (deferred retirement). */
 InterpStatus interp_replay_frame(float alpha, int out_w, int out_h, InterpFallback *why);
 /* replay_screen[0]'s texture after INTERP_REPLAYED (0 after a fallback) */
 unsigned interp_replay_output_tex(void);
 
-/* GL thread, once per host frame (render_frame_end): deferred retirement + ALBW_INTERP_PERF report */
+/* GL thread, once per host frame (render_frame_end): fence polling, deferred retirement,
+ * ALBW_INTERP_PERF report */
 void interp_frame_maintenance(void);
 /* GL thread: drop every captured frame (their retained resources go to the retirement queue) */
 void interp_reset(void);
@@ -112,8 +122,14 @@ uint32_t interp_cfg_gen(void);     /* "render_cfg_gen" of the spec */
 /* 1 when a building or retained frame references GL texture `tex`: replace it with a new GL object
  * instead of re-specifying it in place (tex_upload, tp_drain) and retire the old one */
 int interp_active_texture_referenced(unsigned tex);
-/* deferred deletion: deleted by interp_frame_maintenance once no retained frame references it and the
- * fence inserted at retirement has signalled */
+/* Deferred deletion (any thread: a short mutex-protected append, no GL call, never blocks on the GPU).
+ * Each entry waits for a point on a fence timeline: the first fence created after its retirement
+ * (covering every command issued before it), raised to the fence after each replay while a retained
+ * frame still names it (the last replay that could have sampled it). The GL thread deletes it once
+ * it is unreferenced and that fence signalled. Without glFenceSync on a live context a fence point
+ * completes after INTERP_NULL_FENCE_GRACE maintenance calls (never instantly); with no current GL
+ * context (shutdown) at once. */
+#define INTERP_NULL_FENCE_GRACE 3
 void interp_retire_texture(unsigned tex);
 void interp_retire_buffer(unsigned buf);
 void interp_retire_vao(unsigned vao);
@@ -121,6 +137,18 @@ void interp_retire_fbo(unsigned fbo);
 size_t interp_retire_pending(void);
 
 /* ------------------------------------------------------------------ telemetry (ALBW_INTERP_PERF=1) */
+
+/* percentile series (a bounded ring of the last INTERP_PERF_RING samples each) */
+enum {
+    INTERP_PCT_SUBMIT = 0,     /* CPU begin .. seal */
+    INTERP_PCT_SEAL,           /* CPU closure + staging upload */
+    INTERP_PCT_REPLAY,         /* CPU interp_replay_frame */
+    INTERP_PCT_GPU,            /* GL_TIME_ELAPSED of a replay */
+    INTERP_PCT_PRESENT,        /* Phase 2: presentation delta (interp_perf_note_present) */
+    INTERP_PCT_GUEST_DELAY,    /* Phase 2: guest-tick delay of a presented frame */
+    INTERP_PCT_COUNT
+};
+#define INTERP_PERF_RING 512
 
 typedef struct {
     uint64_t submissions, sealed, eligible, aborted;
@@ -133,11 +161,22 @@ typedef struct {
     uint64_t draws_captured, draws_replayed, nodes_kept, nodes_pruned;
     uint64_t arena_bytes_max, vtx_bytes_max, idx_bytes_max;
     uint64_t seeds_taken, tex_retired, tex_deleted, retire_deferred;
+    uint64_t fences, null_fence_grace;    /* fence points made / completed by the no-sync grace counter */
+    /* percentiles (ns) of the INTERP_PCT_* series, filled by interp_perf_get */
+    uint64_t pct_samples[INTERP_PCT_COUNT];
+    uint64_t p50[INTERP_PCT_COUNT], p95[INTERP_PCT_COUNT], p99[INTERP_PCT_COUNT];
+    /* Phase 2 presentation slots (interp_perf_note_present; zero until Phase 2 reports) */
+    uint64_t presents, missed_slots;
+    uint64_t queue_depth, queue_depth_max;
 } InterpPerf;
 int interp_perf_enabled(void);
 void interp_perf_get(InterpPerf *out);
 void interp_perf_reset(void);
 void interp_perf_report(FILE *f);
+/* Phase 2 (display scheduling): one presented host frame - its delta to the previous presentation,
+ * the queue depth after it, display slots it missed and the delay of its guest tick */
+void interp_perf_note_present(uint64_t present_delta_ns, uint32_t queue_depth, uint32_t missed_slots,
+                              uint64_t guest_tick_delay_ns);
 
 /* ------------------------------------------------------------------ test hooks (interp_sandbox_test) */
 
@@ -154,6 +193,10 @@ int interp_debug_frame_info(int which, InterpFrameInfo *out);
 void interp_debug_set_seeding(int on);
 /* called before each kept node during replay (index in capture order) */
 void interp_debug_set_node_hook(void (*fn)(int node));
+/* called after the scan-out and the replay's fence, right before the final generation check */
+void interp_debug_set_post_hook(void (*fn)(void));
+/* 0: behave as if glFenceSync were unavailable (the INTERP_NULL_FENCE_GRACE path) */
+void interp_debug_set_fences(int on);
 
 /* ================================================================== renderer <-> interp contract
  * Everything below runs on the GL thread under the render lock. */
@@ -168,17 +211,27 @@ typedef struct {
 } InterpSurfDesc;
 
 enum { INTERP_TOUCH_READ = 1, INTERP_TOUCH_LOAD, INTERP_TOUCH_FULL };
+/* dependency-graph node kinds (a transfer's post-transfer clear of its source is its own CLEAR node,
+ * separate from the BLIT, so needing the cleared source never pulls in the blit and its target) */
+enum { INTERP_NODE_DRAW = 1, INTERP_NODE_FILL, INTERP_NODE_BLIT, INTERP_NODE_CLEAR };
 enum { INTERP_BLK_STATE = 0, INTERP_BLK_VSF, INTERP_BLK_FL, INTERP_BLK_COUNT };
 enum { INTERP_UNIT_NONE = 0, INTERP_UNIT_TEX2D, INTERP_UNIT_CUBE, INTERP_UNIT_RTT };
 enum { INTERP_DRAW_ARRAYS = 1, INTERP_DRAW_INDEXED, INTERP_DRAW_EXT };
 enum { INTERP_BLIT_TRANSFER = 1, INTERP_BLIT_COPY };
 
+/* CUBE: unit i's 2D binding, which bind_unit leaves as it was (the cube map goes to unit 3) */
+enum { INTERP_PAIR_KEEP = 0, INTERP_PAIR_ZERO, INTERP_PAIR_TEX, INTERP_PAIR_RTT };
+
 typedef struct {
     uint8_t mode;            /* INTERP_UNIT_*; CUBE binds unit 3 and keeps unit i's 2D binding */
-    uint8_t pad[3];
+    uint8_t pair;            /* CUBE: INTERP_PAIR_* - unit i's 2D binding as the canonical draw had it
+                                (KEEP: from before the submission, left as replay finds it) */
+    uint8_t pad[2];
     int32_t surf;            /* RTT: graph surface (exact-base bind_unit match) */
     uint32_t tex;            /* TEX2D / CUBE: the GL texture object (retained version) */
     int32_t eff, minl;       /* TEX2D / CUBE: levels sampled (MAX_LEVEL = eff - 1), MIN_LOD */
+    uint32_t pair_tex;       /* CUBE, PAIR_TEX: unit i's 2D texture object (retained) */
+    int32_t pair_surf;       /* CUBE, PAIR_RTT: graph surface bound on unit i (its twin, if replayed) */
     RTexUnit u;              /* the unit as the draw saw it (wrap / filter / border / LOD bias) */
 } InterpUnit;
 
@@ -189,13 +242,17 @@ typedef struct {
     float k[4];                          /* constant value when !enabled */
 } InterpAttr;
 
+/* the aspects a draw really writes / reads (colour mask, depth / stencil writes and tests as the GL state
+ * applies them): an attachment it only tests against is a READ of its version, never a new one */
+enum { INTERP_RW_C_WRITE = 1, INTERP_RW_D_WRITE = 2, INTERP_RW_D_READ = 4 };
+
 typedef struct {
     uint32_t kind;                       /* INTERP_DRAW_* */
     int32_t surf_c, surf_d;              /* graph surfaces of the bound attachments (-1 none) */
     uint32_t blk[INTERP_BLK_COUNT];      /* arena offsets of the deduplicated state blocks (0 none) */
     uintptr_t prog;                      /* render.c Program * (resolved / specialised) */
     uint32_t prog_name;                  /* its GL program at capture (validated, never rebuilt) */
-    uint8_t prim, index_type, behind, pad;   /* index_type 0 none, 1 u8, 2 u16 */
+    uint8_t prim, index_type, behind, rw;    /* index_type 0 none, 1 u8, 2 u16; rw: INTERP_RW_* */
     float behind_units;                  /* render_draw_behind */
     uint32_t count;
     int32_t basevertex;
@@ -217,6 +274,12 @@ typedef struct {
     int32_t bits;
 } InterpFill;
 
+/* render_transfer's post-transfer scissor clear of its source (colour 0, depth far, stencil 0) */
+typedef struct {
+    int32_t surf;
+    int32_t r[4];                        /* x y w h (physical) */
+} InterpClear;
+
 typedef struct { const void *src; uint32_t bytes; } InterpVSrc;
 
 /* -- capture hooks (interp.c; render.c / render/h3d.c call them) */
@@ -226,14 +289,18 @@ void interp_cap_chunk(uintptr_t addr, uint32_t size);           /* render_exec_c
 void interp_cap_op(const ROp *op, size_t len);                  /* leaf op, len = op_len(op) */
 void interp_cap_entry(const void *state, size_t n, int32_t surf_c, int32_t surf_d);
 uint32_t interp_cap_block(int kind, const void *p, size_t n);   /* deduplicated vs the previous block */
+/* immutable bytes deduplicated per frame by a content key (key != 0: e.g. a LUT row version); returns
+ * the arena offset (0: not capturing / overflow) */
+uint32_t interp_cap_keyed(uint64_t key, const void *p, size_t n);
+const uint8_t *interp_cap_arena(void);                          /* the building frame's arena (tests) */
 int interp_cap_surface(const InterpSurfDesc *d);                /* graph surface index (-1: failed) */
 int interp_cap_first_touch(int surf, int how);                  /* 1: take a seed snapshot now */
 void interp_cap_seed(int surf, uintptr_t seed);
 int64_t interp_cap_vtx(const void *src, size_t n);              /* staging offset (-1: overflow) */
 int64_t interp_cap_idx(const void *src, size_t n);
 void interp_cap_fill(const InterpFill *f);
-void interp_cap_blit(const InterpBlit *b);
-void interp_cap_draw(const InterpDraw *d);
+void interp_cap_blit(const InterpBlit *b);   /* post_clear: a separate INTERP_NODE_CLEAR of the source */
+void interp_cap_draw(const InterpDraw *d);   /* an RTT unit sampling a written attachment: UNCAPTURED_DRAW */
 
 /* -- renderer backend (render.c) */
 void render_cap_entry(void);                                     /* interp_submission_begin */
@@ -245,7 +312,8 @@ int render_replay_begin(void);                                   /* 0: no GL */
 int render_replay_end(void);                                     /* 0: a no-upload / no-validate violation */
 uintptr_t render_replay_twin(const InterpSurfDesc *d, uintptr_t seed);
 int render_replay_fill(uintptr_t twin, const InterpFill *f);
-int render_replay_blit(const InterpBlit *b, const uintptr_t *twins);
+int render_replay_blit(const InterpBlit *b, const uintptr_t *twins);   /* the blit only */
+int render_replay_clear(uintptr_t twin, const InterpClear *c);
 int render_replay_draw(const InterpDraw *d, const uint8_t *arena, const uintptr_t *twins, unsigned vbo, unsigned ibo);
 void render_replay_set_output(int screen, uintptr_t twin);       /* R.replay_disp[screen] */
 int render_replay_scanout(int screen, int w, int h);            /* R.replay_disp[screen] -> replay_screen[screen] */
@@ -253,8 +321,9 @@ unsigned render_replay_screen_tex(int screen);
 unsigned render_replay_disp_tex(int screen);
 int render_replaying(void);
 void render_replay_seed_free(uintptr_t seed);
-/* frame-owned VBO / IBO: (re)specified once per seal with VAO 0 bound */
-void render_replay_upload(int index_buffer, const void *data, size_t n, unsigned *buf, size_t *cap);
+/* frame-owned VBO / IBO: (re)specified once per seal through GL_COPY_WRITE_BUFFER (valid with VAO 0 on
+ * desktop GL 3.3 core and GLES 3: never GL_ELEMENT_ARRAY_BUFFER without a VAO). 0: allocation / GL error */
+int render_replay_upload(int index_buffer, const void *data, size_t n, unsigned *buf, size_t *cap);
 
 /* render.c debug / test accessors (interp_sandbox_test): canonical state the replay must leave alone */
 void render_debug_stream_offsets(size_t *vbo_off, size_t *ibo_off);
@@ -267,3 +336,4 @@ unsigned render_debug_fog_tex(int replay);
 unsigned long render_debug_tex_forks(void);
 unsigned render_debug_tex_gl(size_t i);
 unsigned render_debug_twin_tex(uintptr_t addr, int depth);   /* the replay twin of a (non-display) surface */
+unsigned render_debug_twin_display_tex(uintptr_t addr);      /* the replay twin of a display image */

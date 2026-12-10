@@ -111,11 +111,14 @@ int fraglight_config(int cfg[4], int in[8]);
 
 /* frame interpolation (render/interp.h): the logical lighting state of a draw as a plain block, and the replay
  * sandbox - while replaying, the state is a captured snapshot and the LUT rows go to a dedicated texture
- * (S.replay_tex); the canonical state, texture and rows are restored / untouched (generations stay monotonic) */
+ * (S.replay_tex); the canonical state, texture and rows are restored / untouched (generations stay monotonic).
+ * The snapshot names its LUT rows as immutable copies in the capturing frame's arena (interp_cap_keyed, by
+ * content version): a replay never reads the mutable registry. */
 size_t fraglight_snapshot_size(void);
 void fraglight_snapshot(void *out);            /* fraglight_snapshot_size() bytes, padding zeroed */
 void fraglight_replay_begin(void);
-void fraglight_replay_apply(const void *snap); /* NULL: the reset state */
+/* NULL: the reset state; `arena`: the frame the snapshot was captured in. 0: a row is missing */
+int fraglight_replay_apply(const void *snap, const uint8_t *arena);
 void fraglight_replay_end(void);
 unsigned fraglight_debug_tex(int replay);      /* tests: the LUT row texture (canonical / replay) */
 
