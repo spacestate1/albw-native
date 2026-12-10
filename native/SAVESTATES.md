@@ -83,11 +83,18 @@ A relink moves code and native statics. Loading a state of another build rewrite
   binary have them, "unchanged" is exact (`same_code_rel`): identical bytes outside the relocated
   fields, the same fields with the same types, each naming the same symbol + addend by key (an
   anonymous .rodata object - string literal, jump table, constant - by its bytes, jump-table labels
-  relative to the function; PLT / GOT entries by symbol name). A changed function maps a return
-  address only after the k-th relocated call to the same callee when everything up to its first real
-  call (the frame setup: pushes, `lea` / `add` / `sub` on %esp, the PIC thunk sequence) is the same
-  up to relocation and no branch there leaves either version (`callsite_rel`). States without RELC
-  (every release up to v0.4.1) or a binary without relocations convert with the earlier rules
+  relative to the function; a PLT entry / GOT slot by symbol name and the offset in that symbol's
+  own entry, provable from the dynamic relocations - `foo@PLT+16` is not `foo`). Branches the
+  assembler resolved without a relocation (decoded from the function's start) must reach the same
+  offset inside the function or the start of the same function outside it. Native objects are built
+  with `-ffunction-sections` (tools/link.sh), so calls between functions of one file (wait_vblank ->
+  present_maybe) carry relocations too. An anonymous .rodata object compares at least its recorded
+  extent; only complete strings stop there, anything else compares on through the next NUL. A
+  changed function maps a return address only when everything from its start through that call (a
+  decoded call instruction: never an E8 byte inside another one) is the same up to relocation, so the
+  return goes to the same offset (`callsite_rel`); a change after the call does not matter, one
+  before it refuses. A damaged or partial RELC section is ignored as a whole. States without a valid
+  RELC (every release up to v0.4.1) or a binary without relocations convert with the earlier rules
   (`legacy_same_code` / `legacy_callsite_map`), unchanged.
 - Static data moves symbol by symbol into this build's ranges; the fixed game data and the named
   ranges (sound voices) move whole.

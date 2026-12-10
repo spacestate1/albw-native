@@ -20,8 +20,9 @@
  *     code pointers (a random word hits one of ~65,000 addresses, not a 9 MB range); on stacks and in
  *     register contexts return addresses map by offset when the function is unchanged (same size,
  *     same bytes except relocated operands: with RELC exactly the recorded relocations, naming the
- *     same symbols - same_code_rel); a CHANGED function that was mid-call maps only after the same
- *     call with the same frame setup (callsite_rel), else refuses the load;
+ *     same symbols, and branches the assembler resolved to the same functions - same_code_rel); a
+ *     CHANGED function that was mid-call maps only when everything up to and including that call is
+ *     the same (callsite_rel), else refuses the load;
  *   - static data moves symbol by symbol into this build's ranges (ranges at the same fixed
  *     address, and the named ranges, whole);
  *   - pointers to string literals are matched by the string's bytes.
@@ -52,8 +53,12 @@ typedef struct { uint32_t addr, size, flags; char name[24]; } Sec;   /* the SYMS
 /* dup: key not unique; sized: st_size != 0, or the size of a co-located sized symbol (an alias);
  * typed: STT_FUNC / STT_OBJECT; shndx: the symbol's section; idx: its symbol-table index */
 typedef struct { uint32_t addr, size; const char *name, *file; uint8_t exec, sized, dup, local, typed; uint16_t shndx; uint32_t idx; } Sym;
-/* a relocation: off (r_offset, or relative to its function), ELF32 r_info, .rodata extent (RELC) */
+/* a relocation: off (r_offset, or relative to its function), ELF32 r_info, ext: the .rodata extent
+ * or the PLT / GOT entry offset (SS_EXT_SLOT) the RELC trailer records (relc_build, fn_view) */
 typedef struct { uint32_t off, info, ext; } RelE;
+/* a PLT entry or GOT slot of a build: its address, a GOT slot's static contents, the symbol its
+ * dynamic relocation names (slots_from_elf) */
+typedef struct { uint32_t addr, value; const char *name; } SlotE;
 typedef struct {
     Sec sec[SS_MAX_SECS];
     int nsec;
@@ -79,6 +84,10 @@ typedef struct {
     /* old image: the state's RELC section (relc_build) */
     const uint8_t *relc;
     size_t relc_n;
+    /* current image: its PLT entries and GOT slots by address (slots_from_elf); the saving build
+     * recorded which of them its relocations provably name in RELC instead */
+    const SlotE *slot;
+    uint32_t nslot;
 } Image;
 
 SS_UNUSED static uint32_t fnv(const char *a, const char *b) {
@@ -270,9 +279,15 @@ SS_UNUSED static int sym_at(const Image *im, uint32_t a, int *first) {
 #ifndef STT_SECTION
 #define STT_SECTION 3
 #endif
+#ifndef SHT_DYNSYM
+#define SHT_DYNSYM 11
+#endif
 #ifndef ELF32_R_SYM
 #define ELF32_R_SYM(i) ((i) >> 8)
 #define ELF32_R_TYPE(i) ((unsigned char)(i))
+#endif
+#ifndef ELF32_R_INFO
+#define ELF32_R_INFO(s, t) (((s) << 8) + (unsigned char)(t))
 #endif
 #ifndef R_386_32
 #define R_386_32 1
@@ -291,7 +306,12 @@ SS_UNUSED static int sym_at(const Image *im, uint32_t a, int *first) {
 #ifndef R_386_GOT32X
 #define R_386_GOT32X 43
 #endif
-#define SS_RELC_VERSION 1u
+#define SS_R_386_GLOB_DAT 6
+#define SS_R_386_JMP_SLOT 7
+/* 2: ext of a PLT / GOT reference = SS_EXT_SLOT | its offset in the symbol's own entry (version 1,
+ * never released, recorded 0 there: such states compare the legacy way) */
+#define SS_RELC_VERSION 2u
+#define SS_EXT_SLOT 0x80000000u
 #define SS_ANON_MAX 0x10000u   /* the most bytes of an anonymous .rodata object compared */
 
 SS_UNUSED static uint16_t rd16(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
@@ -362,12 +382,151 @@ SS_UNUSED static uint32_t slot_stride(const char *sec) {
     return 0;
 }
 
+/* names equal up to a symbol version: GNU ld's .symtab names an undefined versioned symbol
+ * "memcpy@GLIBC_2.0", .dynsym "memcpy" */
+SS_UNUSED static int name_eq_nover(const char *a, const char *b) {
+    size_t la = strcspn(a, "@"), lb = strcspn(b, "@");
+    return la && la == lb && !memcmp(a, b, la);
+}
+
+/* the PLT entry / GOT slot starting at a (im->slot: ascending) */
+SS_UNUSED static const SlotE *slot_find(const Image *im, uint32_t a) {
+    uint32_t lo = 0, hi = im->nslot;
+    while (lo < hi) {
+        uint32_t m = lo + (hi - lo) / 2;
+        if (im->slot[m].addr < a) lo = m + 1;
+        else if (im->slot[m].addr > a) hi = m;
+        else return &im->slot[m];
+    }
+    return NULL;
+}
+
+/* a relocation (info) whose field p at address pa designates a PLT entry or GOT slot: SS_EXT_SLOT |
+ * the target's offset in that entry, when the entry provably is the relocation symbol's own - its
+ * dynamic relocation names the symbol, or (a GOT slot the link filled in) it holds the symbol's
+ * address. 0: not such a reference, or not provable. The entry is never derived from the target
+ * alone (foo@PLT + 16 is the next symbol's entry, not foo's at offset 0). */
+SS_UNUSED static uint32_t rel_slot_ext(const Image *im, uint32_t info, const uint8_t *p, uint32_t pa) {
+    uint32_t type = ELF32_R_TYPE(info), idx = ELF32_R_SYM(info), x, t;
+    if (!rel_addressed(type) || type == R_386_GOTPC || !im->rsym || idx >= im->rsym_n) return 0;
+    if (!rel_xt(im, type, p, pa, 1, &x, &t)) return 0;
+    const Sec *ts = sec_of(im, t);
+    uint32_t stride = ts ? slot_stride(ts->name) : 0;
+    if (!stride) return 0;
+    int32_t at = im->by_idx ? im->by_idx[idx] : -1;
+    const Sym *s = at >= 0 && at < im->nsym ? &im->sym[at] : NULL;
+    if (s && sec_of(im, s->addr) == ts) return 0;   /* a symbol of the PLT / GOT section itself */
+    const char *nm = raw_name(im, sym_in(im->rsym, idx, 0).name);
+    uint32_t slot = ts->addr + (t - ts->addr) / stride * stride;
+    const SlotE *e = slot_find(im, slot);
+    if (!e || !((e->name && name_eq_nover(e->name, nm)) || (s && e->value && e->value == s->addr))) return 0;
+    return SS_EXT_SLOT | (t - slot);
+}
+
+/* the PLT entries and GOT slots of an ELF32 executable (its file bytes f, n): a GOT slot (.got,
+ * .got.plt, .igot*) with its static contents and the symbol its dynamic relocation (R_386_GLOB_DAT /
+ * JMP_SLOT / 32, against .dynsym) names; a PLT entry (.plt, .plt.sec, .plt.got, .iplt) with the name
+ * of the GOT slot its `jmp *slot` reads (ff 25 abs32, or ff a3 disp32(%ebx) in PIC; after an endbr32
+ * and / or a bnd prefix). *out ascending by address, names inside f. 0 = out of memory */
+SS_UNUSED static Elf32_Shdr shdr_at(const uint8_t *f, uint32_t shoff, uint32_t i) {
+    Elf32_Shdr h;
+    memcpy(&h, f + shoff + (size_t)i * sizeof h, sizeof h);
+    return h;
+}
+SS_UNUSED static int cmp_slot(const void *a, const void *b) {
+    const SlotE *x = a, *y = b;
+    return x->addr < y->addr ? -1 : x->addr > y->addr;
+}
+SS_UNUSED static int slots_from_elf(const uint8_t *f, size_t n, SlotE **out, uint32_t *nout) {
+    *out = NULL;
+    *nout = 0;
+    Elf32_Ehdr eh;
+    if (n < sizeof eh) return 1;
+    memcpy(&eh, f, sizeof eh);
+    if (memcmp(eh.e_ident, ELFMAG, SELFMAG) || eh.e_ident[EI_CLASS] != ELFCLASS32) return 1;
+    if (eh.e_shoff > n || eh.e_shnum > (n - eh.e_shoff) / sizeof(Elf32_Shdr) || eh.e_shstrndx >= eh.e_shnum) return 1;
+    uint32_t shn = eh.e_shnum, got = 0, ndyn = 0, cap = 0;
+    Elf32_Shdr ss = shdr_at(f, eh.e_shoff, eh.e_shstrndx);
+    if (ss.sh_offset > n || ss.sh_size > n - ss.sh_offset) return 1;
+#define SS_INFILE(h) ((h).sh_type != SHT_NOBITS && (h).sh_offset <= n && (h).sh_size <= n - (h).sh_offset)
+#define SS_SECNAME(h) ((h).sh_name < ss.sh_size && memchr(f + ss.sh_offset + (h).sh_name, 0, ss.sh_size - (h).sh_name) \
+                           ? (const char *)f + ss.sh_offset + (h).sh_name : "")
+    for (uint32_t i = 0; i < shn; i++) {
+        Elf32_Shdr h = shdr_at(f, eh.e_shoff, i);
+        const char *nm = SS_SECNAME(h);
+        if (!strcmp(nm, ".got.plt") || (!got && !strcmp(nm, ".got"))) got = h.sh_addr;
+        uint32_t st = slot_stride(nm);
+        if (st && (h.sh_flags & SHF_ALLOC) && SS_INFILE(h)) cap += h.sh_size / st;
+        if (h.sh_type == SHT_REL && (h.sh_flags & SHF_ALLOC) && SS_INFILE(h)) ndyn += h.sh_size / 8;
+    }
+    /* the dynamic relocations: slot address -> symbol name */
+    SlotE *dyn = malloc((ndyn ? ndyn : 1) * sizeof *dyn), *sl = malloc((cap ? cap : 1) * sizeof *sl);
+    if (!dyn || !sl) { free(dyn); free(sl); return 0; }
+    uint32_t nd = 0, ns = 0;
+    for (uint32_t i = 0; i < shn; i++) {
+        Elf32_Shdr h = shdr_at(f, eh.e_shoff, i);
+        if (h.sh_type != SHT_REL || !(h.sh_flags & SHF_ALLOC) || !SS_INFILE(h) || h.sh_link >= shn) continue;
+        Elf32_Shdr ds = shdr_at(f, eh.e_shoff, h.sh_link);
+        if (ds.sh_type != SHT_DYNSYM || !SS_INFILE(ds) || ds.sh_link >= shn) continue;
+        Elf32_Shdr dst = shdr_at(f, eh.e_shoff, ds.sh_link);
+        if (!SS_INFILE(dst)) continue;
+        for (uint32_t j = 0; j + 8 <= h.sh_size; j += 8) {
+            uint32_t off = rd32(f + h.sh_offset + j), info = rd32(f + h.sh_offset + j + 4), si = ELF32_R_SYM(info);
+            uint32_t ty = ELF32_R_TYPE(info);
+            if ((ty != SS_R_386_GLOB_DAT && ty != SS_R_386_JMP_SLOT && ty != R_386_32) || !si ||
+                si >= ds.sh_size / sizeof(Elf32_Sym))
+                continue;
+            Elf32_Sym ys;
+            memcpy(&ys, f + ds.sh_offset + (size_t)si * sizeof ys, sizeof ys);
+            if (ys.st_name >= dst.sh_size || !memchr(f + dst.sh_offset + ys.st_name, 0, dst.sh_size - ys.st_name)) continue;
+            dyn[nd++] = (SlotE){off, 0, (const char *)f + dst.sh_offset + ys.st_name};
+        }
+    }
+    qsort(dyn, nd, sizeof *dyn, cmp_slot);
+    Image di;
+    memset(&di, 0, sizeof di);
+    di.slot = dyn;
+    di.nslot = nd;
+    /* GOT slots first: the PLT entries look their names up in them */
+    for (int pass = 0; pass < 2; pass++)
+        for (uint32_t i = 0; i < shn; i++) {
+            Elf32_Shdr h = shdr_at(f, eh.e_shoff, i);
+            uint32_t st = slot_stride(SS_SECNAME(h));
+            if (!st || (st == 4) != (pass == 0) || !(h.sh_flags & SHF_ALLOC) || !SS_INFILE(h)) continue;
+            for (uint32_t j = 0; j + st <= h.sh_size && ns < cap; j += st) {
+                const uint8_t *q = f + h.sh_offset + j;
+                const SlotE *d;
+                if (st == 4) {
+                    d = slot_find(&di, h.sh_addr + j);
+                    sl[ns++] = (SlotE){h.sh_addr + j, rd32(q), d ? d->name : NULL};
+                    continue;
+                }
+                static const uint8_t at[] = {0, 1, 4, 5};   /* jmp, bnd jmp, endbr32 + (bnd) jmp */
+                uint32_t g = 0;
+                for (size_t k = 0; k < sizeof at && !g; k++) {
+                    if (at[k] + 6u > st) break;
+                    if (q[at[k]] == 0xFF && q[at[k] + 1] == 0x25) g = rd32(q + at[k] + 2);
+                    else if (q[at[k]] == 0xFF && q[at[k] + 1] == 0xA3 && got) g = got + rd32(q + at[k] + 2);
+                }
+                d = g ? slot_find(&di, g) : NULL;
+                sl[ns++] = (SlotE){h.sh_addr + j, 0, d ? d->name : NULL};
+            }
+        }
+#undef SS_SECNAME
+#undef SS_INFILE
+    free(dyn);
+    qsort(sl, ns, sizeof *sl, cmp_slot);
+    *out = sl;
+    *nout = ns;
+    return 1;
+}
+
 /* what a relocated field names */
 enum { REF_RAW = 1, /* a type without an address: name + type + the field's bytes */
        REF_GOT,     /* GOTPC: _GLOBAL_OFFSET_TABLE_ + a */
        REF_SYM,     /* a defined symbol + a (by key across builds) */
        REF_UND,     /* an undefined symbol (no PLT / GOT entry): name + a */
-       REF_SLOT,    /* the PLT entry / GOT slot of a symbol: name, section, offset in the entry */
+       REF_SLOT,    /* the PLT entry / GOT slot of a symbol: name, section, offset in its own entry */
        REF_SELF,    /* an address inside the function itself: offset aux */
        REF_OBJ,     /* (section symbol) inside a sized symbol: key + offset aux */
        REF_ANON };  /* (section symbol) an anonymous .rodata object at t: by content */
@@ -426,10 +585,13 @@ SS_UNUSED static int rel_ref(const Fn *f, const RelE *e, Ref *r) {
     const Sec *ts = sec_of(im, t);
     uint32_t stride = ts ? slot_stride(ts->name) : 0;
     if (stride && !(s && sec_of(im, s->addr) == ts)) {
+        /* only an entry provably the symbol's own (rel_slot_ext: recorded in RELC by the saving
+         * build, by fn_view for this one), with the target's offset in it */
+        if (!(e->ext & SS_EXT_SLOT)) return 0;
         r->kind = REF_SLOT;
         r->name = nm;
         r->sec = ts->name;
-        r->aux = (t - ts->addr) % stride;
+        r->aux = e->ext & ~SS_EXT_SLOT;
         return 1;
     }
     if (type == R_386_PC32 || type == R_386_PLT32) {
@@ -443,25 +605,21 @@ SS_UNUSED static int rel_ref(const Fn *f, const RelE *e, Ref *r) {
     return 1;
 }
 
-/* two references of one build the same (callsite_rel counts the calls to one callee) */
-SS_UNUSED static int ref_eq(const Ref *a, const Ref *b) {
-    if (a->kind != b->kind || a->a != b->a || a->aux != b->aux) return 0;
-    switch (a->kind) {
-    case REF_SYM: case REF_OBJ: return a->sym->addr == b->sym->addr;
-    case REF_UND: return !strcmp(a->name, b->name);
-    case REF_SLOT: return !strcmp(a->name, b->name) && !strcmp(a->sec, b->sec);
-    case REF_ANON: return a->t == b->t;
-    case REF_RAW: return 0;
-    }
-    return 1;
-}
+/* a byte of text: printable ASCII, tab / newline / CR, or UTF-8 */
+SS_UNUSED static int text_byte(uint8_t c) { return (c >= 0x20 && c != 0x7F) || c == '\t' || c == '\n' || c == '\r'; }
 
 /* an anonymous .rodata object the same: old at to (ext: the saving build's extent - up to the next
  * symbol or relocation target in .rodata, relc_build), new at tn. Every byte of the extent equal,
  * except a 4-byte word that is a label of the function itself at the same offset in both (a jump
- * table: absolute, or GOT-relative in PIC code). A string running past the extent (the head of a
- * literal whose tail other code points at) compares through its NUL. Strings, jump tables and
- * constants therefore compare by what they hold, not by where the linker put them. */
+ * table: absolute, or GOT-relative in PIC code). The extent is a lower bound of the object (another
+ * reference into its middle ends it early), so the comparison only ever goes further:
+ *  - a jump table (a label in it): the extent;
+ *  - one or more complete strings (text and NULs, ending in a NUL; a lone NUL: "") - the extent;
+ *  - anything else - a string running past the extent (the head of a literal whose tail other code
+ *    points at), a constant whose bytes are not text (zero words included) - also the bytes after
+ *    the extent through the next NUL.
+ * Strings, jump tables and constants therefore compare by what they hold, not by where the linker
+ * put them. */
 SS_UNUSED static int anon_same(const Fn *fo, uint32_t to, uint32_t ext, const Fn *fn, uint32_t tn) {
     const Image *oi = fo->im, *ni = fn->im;
     if (!ext || ext > SS_ANON_MAX || !oi->ro || !ni->ro) return 0;
@@ -471,7 +629,7 @@ SS_UNUSED static int anon_same(const Fn *fo, uint32_t to, uint32_t ext, const Fn
     if (nroom < lim) lim = nroom;
     if (lim > SS_ANON_MAX) lim = SS_ANON_MAX;
     if (ext > lim) return 0;
-    int label = 0, nul = 0;
+    int label = 0, text = 0, other = 0;
     uint32_t i = 0;
     while (i < ext) {
         if (i % 4 == 0 && ext - i >= 4 && memcmp(op + i, np + i, 4)) {
@@ -488,10 +646,11 @@ SS_UNUSED static int anon_same(const Fn *fo, uint32_t to, uint32_t ext, const Fn
             continue;
         }
         if (op[i] != np[i]) return 0;
-        if (!op[i]) nul = 1;
+        if (op[i]) { if (text_byte(op[i])) text = 1; else other = 1; }
         i++;
     }
-    if (nul || label) return 1;
+    if (label) return 1;
+    if (!other && (text || ext == 1) && !op[ext - 1]) return 1;   /* complete strings */
     for (; i < lim; i++) {
         if (op[i] != np[i]) return 0;
         if (!op[i]) return 1;
@@ -503,8 +662,8 @@ SS_UNUSED static int anon_same(const Fn *fo, uint32_t to, uint32_t ext, const Fn
  *  - a symbol: the old symbol's key resolved in the current build (find_key) is the new symbol
  *    (or an alias at its address) with the same addend; a call / function address only at the
  *    function's start; an interior data offset (a != 0) only into an object of unchanged size;
- *  - an undefined symbol, a PLT entry / GOT slot: the same name (the linker keeps one entry per
- *    symbol), section and offset in the entry;
+ *  - an undefined symbol: the same name and addend; a PLT entry / GOT slot: the same name, section
+ *    and offset in the symbol's own entry (rel_slot_ext: the full addend, not modulo the entry size);
  *  - the GOT (GOTPC): the same addend; the function itself: the same offset;
  *  - an anonymous .rodata object: the same content (anon_same);
  *  - a type without an address: the same name and field bytes. */
@@ -523,7 +682,7 @@ SS_UNUSED static int ref_same(const Fn *fo, const RelE *ea, const Ref *a, const 
         return ao == 0 || a->sym->size == e->size;
     }
     case REF_UND: return a->a == b->a && !strcmp(a->name, b->name);
-    case REF_SLOT: return a->aux == b->aux && !strcmp(a->name, b->name) && !strcmp(a->sec, b->sec);
+    case REF_SLOT: return a->aux == b->aux && !strcmp(a->name, b->name) && !strcmp(a->sec, b->sec);   /* own entry */
     case REF_SELF: return a->aux == b->aux;
     case REF_ANON: return anon_same(fo, a->t, ea->ext, fn, b->t);
     }
@@ -532,49 +691,12 @@ SS_UNUSED static int ref_same(const Fn *fo, const RelE *ea, const Ref *a, const 
 
 SS_UNUSED static uint32_t g_same_code_fail;   /* ALBW_SS_CONVERT_LOG: where the last failed same_code stopped */
 
-/* fo and fn the same over [0, end) with their first n relocations each: the bytes outside the
- * relocated fields equal; the fields at the same offsets with the same types, inside the range,
- * naming the same things (ref_same) */
-SS_UNUSED static int same_rel_range(const Fn *fo, const Fn *fn, uint32_t end, uint32_t n) {
-    uint32_t pos = 0;
-    if (end > fo->size || end > fn->size) { g_same_code_fail = 0; return 0; }
-    for (uint32_t i = 0; i < n; i++) {
-        const RelE *ea = &fo->r[i], *eb = &fn->r[i];
-        uint32_t ty = ELF32_R_TYPE(ea->info), w = rel_width(ty);
-        if (ea->off != eb->off || ty != ELF32_R_TYPE(eb->info) || ea->off < pos || ea->off > end || w > end - ea->off) {
-            g_same_code_fail = ea->off < end ? ea->off : pos;
-            return 0;
-        }
-        for (; pos < ea->off; pos++)
-            if (fo->code[pos] != fn->code[pos]) { g_same_code_fail = pos; return 0; }
-        Ref a, b;
-        if (!rel_ref(fo, ea, &a) || !rel_ref(fn, eb, &b) || !ref_same(fo, ea, &a, fn, eb, &b)) {
-            g_same_code_fail = ea->off;
-            return 0;
-        }
-        pos = ea->off + w;
-    }
-    for (; pos < end; pos++)
-        if (fo->code[pos] != fn->code[pos]) { g_same_code_fail = pos; return 0; }
-    return 1;
-}
-
-/* the whole function the same up to relocation: same size, the same relocation set */
-SS_UNUSED static int same_code_rel(const Fn *fo, const Fn *fn) {
-    if (fo->size != fn->size || fo->nr != fn->nr) {
-        uint32_t i = 0;
-        while (i < fo->nr && i < fn->nr && fo->r[i].off == fn->r[i].off) i++;
-        g_same_code_fail = i < fo->nr ? fo->r[i].off : i < fn->nr ? fn->r[i].off : 0;
-        return 0;
-    }
-    return same_rel_range(fo, fn, fo->size, fo->nr);
-}
-
-/* x86-32 instruction length decoder for the frame setup (rel_prologue): the end of the
- * instruction at pos, its 32-bit fields (disp32, imm32 / rel32 / moffs32: where relocations can
- * sit), whether it is a plain direct call (E8 rel32) or another relative branch, and its
- * displacement. 0 = truncated or not decodable. */
-typedef struct { uint32_t next, f[2]; int nf, call, br; int32_t rel; } Insn;
+/* x86-32 instruction length decoder (fn_decode): the end of the instruction at pos, its 32-bit
+ * fields (disp32, imm32 / rel32 / moffs32: where relocations can sit), whether it is a plain direct
+ * call (E8 rel32), another relative branch (rf / rw: its displacement field, 4 or 1 bytes, the
+ * instruction's last) or an indirect call (ff /2), and the displacement. 0 = truncated or not
+ * decodable. */
+typedef struct { uint32_t next, f[2], rf, rw; int nf, call, br, icall; int32_t rel; } Insn;
 SS_UNUSED static int x86_insn(const uint8_t *code, uint32_t len, uint32_t pos, Insn *d) {
     uint32_t p = pos;
     int p66 = 0, p67 = 0, npfx = 0;
@@ -679,10 +801,13 @@ SS_UNUSED static int x86_insn(const uint8_t *code, uint32_t len, uint32_t pos, I
         if (disp == 4) d->f[d->nf++] = p;
         p += disp;
         if (grp3 && ((modrm >> 3) & 7u) <= 1u) imm = op == 0xF6 ? 1 : p66 ? 2 : 4;
+        if (op == 0xFF && ((modrm >> 3) & 7u) == 2u) d->icall = 1;
     }
     if ((uint32_t)imm > len - p) return 0;
     if (imm == 4) d->f[d->nf++] = p;
     if (rel) {
+        d->rf = p;
+        d->rw = (uint32_t)imm;
         d->rel = imm == 4 ? (int32_t)rd32(code + p) : (int8_t)code[p];
         if (op == 0xE8 && npfx == 0) d->call = 1;
         else d->br = 1;
@@ -691,85 +816,167 @@ SS_UNUSED static int x86_insn(const uint8_t *code, uint32_t len, uint32_t pos, I
     return 1;
 }
 
-/* the relocation's symbol is a PIC thunk (__x86.get_pc_thunk.bx: loads the return address) */
-SS_UNUSED static int rel_is_thunk(const Fn *f, const RelE *e) {
-    uint32_t idx = ELF32_R_SYM(e->info);
-    if (!f->im->rsym || idx >= f->im->rsym_n) return 0;
-    return !strncmp(raw_name(f->im, sym_in(f->im->rsym, idx, 0).name), "__x86.get_pc_thunk.", 19);
-}
+/* a relative branch (E8 call, E9 / EB jmp, 7x / 0F 8x jcc, E0-E3 loop / jcxz) whose displacement
+ * field (off, w bytes; the instruction ends at next) has no relocation: the assembler resolved it -
+ * a target in the same section, inside the function or (an object built without
+ * -ffunction-sections) a static function next to it */
+typedef struct { uint32_t off, w, next; } Ubr;
 
-/* a direct call's relocation: R_386_PC32 / PLT32 right after an E8 opcode (a relocated rel32 is
- * preceded by its opcode: E8 call, E9 jmp, 0F 8x jcc - so never a stray E8 byte of another
- * instruction) */
-SS_UNUSED static int rel_is_call(const Fn *f, const RelE *e) {
-    uint32_t ty = ELF32_R_TYPE(e->info);
-    return (ty == R_386_PC32 || ty == R_386_PLT32) && e->off >= 1 && e->off <= f->size &&
-           f->size - e->off >= 4 && f->code[e->off - 1] == 0xE8;
-}
-
-/* a function's frame setup in a build with relocations: its instructions from the start up to the
- * first real call - one with a relocation that is not to a __x86.get_pc_thunk.*, or a direct call
- * without one that is not the PIC `call .+5` - so every push / sub / lea / add / and on %esp
- * before it (also `lea -16(%esp), %esp; add $-n, %esp` and frames set up after a PIC thunk call).
- * Decoded with x86_insn: every relocation in it must sit on a decoded 32-bit field, and every
- * branch in it without one must land inside the function (size) and its other version (other).
- * *pl = the offset of that call, at most limit. 0 = no such call, or not decodable. */
-SS_UNUSED static int rel_prologue(const Fn *f, uint32_t limit, uint32_t other, uint32_t *pl) {
+/* decode f's instructions over [0, end) from its start (x86_insn): every relocation on a decoded
+ * 32-bit field; the unrelocated relative branches (ub / nub, if ub). Returns where decoding got to:
+ * end = the whole range, the last instruction ending at end (*last_call: it is a call, E8 or ff /2);
+ * less = undecodable there, an instruction across end, or a relocation off a decoded field */
+SS_UNUSED static uint32_t fn_decode(const Fn *f, uint32_t end, Ubr *ub, uint32_t *nub, int *last_call) {
     uint32_t pos = 0, ri = 0;
-    while (pos <= limit && pos < f->size) {
+    if (nub) *nub = 0;
+    if (last_call) *last_call = 0;
+    while (pos < end) {
         Insn d;
-        if (!x86_insn(f->code, f->size, pos, &d)) return 0;
-        const RelE *cr = NULL;
-        int relin = 0;
+        if (!x86_insn(f->code, f->size, pos, &d) || d.next > end) return pos;
+        int on_rel = 0;
         for (; ri < f->nr && f->r[ri].off < d.next; ri++) {
             const RelE *e = &f->r[ri];
-            if (e->off < pos || !((d.nf > 0 && e->off == d.f[0]) || (d.nf > 1 && e->off == d.f[1])) ||
-                rel_width(ELF32_R_TYPE(e->info)) != 4)
-                return 0;
-            relin = 1;
-            if (d.call && e->off == pos + 1) cr = e;
+            if (e->off < pos || rel_width(ELF32_R_TYPE(e->info)) != 4 ||
+                !((d.nf > 0 && e->off == d.f[0]) || (d.nf > 1 && e->off == d.f[1])))
+                return pos;
+            if ((d.call || d.br) && e->off == d.rf) on_rel = 1;
         }
-        if (d.call) {
-            if (cr ? !rel_is_thunk(f, cr) : d.rel != 0) { *pl = pos; return 1; }
-        } else if (d.br && !relin) {
-            int64_t t = (int64_t)d.next + d.rel;
-            if (t < 0 || t >= (int64_t)f->size || t >= (int64_t)other) return 0;
-        }
+        if ((d.call || d.br) && !on_rel && ub) ub[(*nub)++] = (Ubr){d.rf, d.rw, d.next};
+        if (last_call) *last_call = d.call || d.icall;
         pos = d.next;
     }
+    return pos;
+}
+
+/* oa is the start of a function of oi whose key names the function starting at na in ni */
+SS_UNUSED static int exec_start_same(const Image *oi, uint32_t oa, const Image *ni, uint32_t na) {
+    int f, k = sym_at(oi, oa, &f);
+    for (int i = 0; i < k; i++) {
+        const Sym *x = &oi->sym[f + i], *e;
+        if (x->addr == oa && x->exec && (e = find_key(ni, x)) && e->exec && e->addr == na) return 1;
+    }
     return 0;
+}
+SS_UNUSED static int exec_start(const Image *im, uint32_t a) {
+    int f, k = sym_at(im, a, &f);
+    for (int i = 0; i < k; i++) if (im->sym[f + i].addr == a && im->sym[f + i].exec) return 1;
+    return 0;
+}
+
+/* an unrelocated branch at the same place in fo and fn: a target inside the function by the same
+ * displacement (the same bytes) in both; outside both, where a function starts in either build, the
+ * start of functions with the same key (a static function the link moved; not another function at
+ * the old distance); outside both and no function start in either (no branch a compiler makes: a
+ * misdecoded byte), the same bytes */
+SS_UNUSED static int ubr_same(const Fn *fo, const Fn *fn, const Ubr *u) {
+    int32_t ro = u->w == 4 ? (int32_t)rd32(fo->code + u->off) : (int8_t)fo->code[u->off];
+    int32_t rn = u->w == 4 ? (int32_t)rd32(fn->code + u->off) : (int8_t)fn->code[u->off];
+    int64_t to = (int64_t)u->next + ro, tn = (int64_t)u->next + rn;
+    int in_o = to >= 0 && to < (int64_t)fo->size, in_n = tn >= 0 && tn < (int64_t)fn->size;
+    if (in_o || in_n) return in_o && in_n && ro == rn;
+    uint32_t oa = fo->addr + (uint32_t)to, na = fn->addr + (uint32_t)tn;
+    if (exec_start(fo->im, oa) || exec_start(fn->im, na)) return exec_start_same(fo->im, oa, fn->im, na);
+    return ro == rn;
+}
+
+/* past the point fn_decode reached (from): every E8 / E9 + rel32 of fo outside a relocated field
+ * whose target outside the function starts a function (a stray E8 / E9 byte inside another
+ * instruction almost never does) names the same function in fn */
+SS_UNUSED static int scan_branches(const Fn *fo, const Fn *fn, uint32_t from, uint32_t end, uint32_t n) {
+    for (uint32_t i = from; i + 5 <= end; i++) {
+        if (fo->code[i] != 0xE8 && fo->code[i] != 0xE9) continue;
+        int in_rel = 0;
+        for (uint32_t k = 0; k < n && !in_rel; k++)
+            in_rel = fo->r[k].off < i + 5 && fo->r[k].off + rel_width(ELF32_R_TYPE(fo->r[k].info)) > i;
+        if (in_rel) continue;
+        int64_t to = (int64_t)i + 5 + (int32_t)rd32(fo->code + i + 1);
+        if (to >= 0 && to < (int64_t)fo->size) continue;
+        uint32_t oa = fo->addr + (uint32_t)to, na = fn->addr + i + 5 + rd32(fn->code + i + 1);
+        if (exec_start(fo->im, oa) && !exec_start_same(fo->im, oa, fn->im, na)) { g_same_code_fail = i; return 0; }
+    }
+    return 1;
+}
+
+/* the bytes [a, b) of fo and fn equal */
+SS_UNUSED static int same_bytes(const Fn *fo, const Fn *fn, uint32_t a, uint32_t b) {
+    for (; a < b; a++)
+        if (fo->code[a] != fn->code[a]) { g_same_code_fail = a; return 0; }
+    return 1;
+}
+
+/* fo and fn the same over [0, end) with their first n relocations each: the bytes outside the
+ * relocated fields equal; the fields at the same offsets with the same types, inside the range,
+ * naming the same things (ref_same); the decoded unrelocated branches (fn_decode) to the same
+ * place (ubr_same) - where decoding stops, E8 / E9 to a function start checked by scan_branches */
+SS_UNUSED static int same_rel_range(const Fn *fo, const Fn *fn, uint32_t end, uint32_t n) {
+    g_same_code_fail = 0;
+    if (end > fo->size || end > fn->size) return 0;
+    Ubr *ub = malloc((end / 2 + 1) * sizeof *ub);
+    if (!ub) return 0;
+    uint32_t nub, dec = fn_decode(fo, end, ub, &nub, NULL), pos = 0, i = 0, j = 0;
+    int ok = 1;
+    while (ok && (i < n || j < nub)) {
+        uint32_t at, w;
+        if (i < n && (j >= nub || fo->r[i].off < ub[j].off)) {
+            const RelE *ea = &fo->r[i], *eb = &fn->r[i];
+            uint32_t ty = ELF32_R_TYPE(ea->info);
+            at = ea->off;
+            w = rel_width(ty);
+            i++;
+            if (eb->off != at || ty != ELF32_R_TYPE(eb->info) || at < pos || at > end || w > end - at) {
+                g_same_code_fail = at < end ? at : pos;
+                ok = 0;
+                break;
+            }
+            Ref a, b;
+            if (!(ok = same_bytes(fo, fn, pos, at))) break;
+            if (!rel_ref(fo, ea, &a) || !rel_ref(fn, eb, &b) || !ref_same(fo, ea, &a, fn, eb, &b)) {
+                g_same_code_fail = at;
+                ok = 0;
+                break;
+            }
+        } else {
+            const Ubr *u = &ub[j++];
+            at = u->off;
+            w = u->w;
+            if (!(ok = same_bytes(fo, fn, pos, at))) break;
+            if (!ubr_same(fo, fn, u)) { g_same_code_fail = at; ok = 0; break; }
+        }
+        pos = at + w;
+    }
+    if (ok) ok = same_bytes(fo, fn, pos, end);
+    if (ok && dec < end) ok = scan_branches(fo, fn, dec, end, n);
+    free(ub);
+    return ok;
+}
+
+/* the whole function the same up to relocation: same size, the same relocation set */
+SS_UNUSED static int same_code_rel(const Fn *fo, const Fn *fn) {
+    if (fo->size != fn->size || fo->nr != fn->nr) {
+        uint32_t i = 0;
+        while (i < fo->nr && i < fn->nr && fo->r[i].off == fn->r[i].off) i++;
+        g_same_code_fail = i < fo->nr ? fo->r[i].off : i < fn->nr ? fn->r[i].off : 0;
+        return 0;
+    }
+    return same_rel_range(fo, fn, fo->size, fo->nr);
 }
 
 /* callsite_map for a state with relocations (RELC) and a binary with them: the return address at
- * offset off of old function fo follows a call with a relocation (rel_is_call: a stray E8 inside
- * another instruction never counts); the frame setups (rel_prologue) end at the same offset and
- * are the same up to relocation (same_rel_range); the return goes after the new function's k-th
- * relocated call naming the same callee as the old k-th (k counted from the start). A direct call
- * without a relocation names a static function of the same section, never a callee a relocated
- * call names. 0 = no safe mapping. */
+ * offset off of the changed old function fo follows a call instruction (decoded from the function's
+ * start: never a stray E8 byte or an E8 opcode-extension byte such as `81 e8 imm32`, sub $imm,%eax),
+ * and everything from the start through that call is the same in fn up to relocation (same_rel_range
+ * over [0, off), the same relocations there): the frame at the call - pushes, every %esp adjustment,
+ * spills, the call's own target - is what fn builds by the same point, so the return goes to the
+ * same offset of fn. A change before the call refuses (0); a change after it does not matter. */
 SS_UNUSED static uint32_t callsite_rel(const Fn *fo, const Fn *fn, uint32_t off) {
-    if (off < 5 || off > fo->size) return 0;
-    const RelE *ce = NULL;
-    for (uint32_t i = 0; i < fo->nr; i++)
-        if (fo->r[i].off == off - 4) { ce = &fo->r[i]; break; }
-    if (!ce || !rel_is_call(fo, ce)) return 0;
-    uint32_t plo, pln, no = 0, nn = 0;
-    if (!rel_prologue(fo, off - 5, fn->size, &plo) || !rel_prologue(fn, fn->size, fo->size, &pln) || plo != pln)
-        return 0;
-    while (no < fo->nr && fo->r[no].off < plo) no++;
-    while (nn < fn->nr && fn->r[nn].off < pln) nn++;
-    if (no != nn || !same_rel_range(fo, fn, plo, no)) return 0;
-    Ref cref, r;
-    if (!rel_ref(fo, ce, &cref) || cref.kind == REF_RAW || cref.kind == REF_SELF || cref.kind == REF_ANON) return 0;
-    uint32_t ord = 0, seen = 0;
-    for (const RelE *e = fo->r; e < ce; e++)
-        if (rel_is_call(fo, e) && rel_ref(fo, e, &r) && ref_eq(&r, &cref)) ord++;
-    for (uint32_t i = 0; i < fn->nr; i++) {
-        const RelE *e = &fn->r[i];
-        if (rel_is_call(fn, e) && rel_ref(fn, e, &r) && ref_same(fo, ce, &cref, fn, e, &r) && seen++ == ord)
-            return fn->addr + e->off + 4;
-    }
-    return 0;
+    int is_call = 0;
+    if (off < 2 || off > fo->size || off > fn->size) return 0;
+    if (fn_decode(fo, off, NULL, NULL, &is_call) != off || !is_call) return 0;
+    uint32_t no = 0, nn = 0;
+    while (no < fo->nr && fo->r[no].off < off) no++;
+    while (nn < fn->nr && fn->r[nn].off < off) nn++;
+    if (no != nn || !same_rel_range(fo, fn, off, no)) return 0;
+    return fn->addr + off;
 }
 
 /* the relocations of im (im->rel: absolute r_offset, ascending) inside [addr, addr + size):
@@ -786,13 +993,17 @@ SS_UNUSED static uint32_t rel_range(const Image *im, uint32_t addr, uint32_t siz
     return n;
 }
 
-/* the function at addr (size bytes, at code) of the current build, with its relocations */
+/* the function at addr (size bytes, at code) of the current build, with its relocations (ext: the
+ * PLT / GOT entry offsets, rel_slot_ext, as the saving build recorded its own) */
 SS_UNUSED static int fn_view(const Image *im, uint32_t addr, uint32_t size, const uint8_t *code, Fn *f) {
     uint32_t lo, n = rel_range(im, addr, size, &lo);
     memset(f, 0, sizeof *f);
     f->r = malloc((n ? n : 1) * sizeof *f->r);
     if (!f->r) return 0;
-    for (uint32_t k = 0; k < n; k++) f->r[k] = (RelE){im->rel[lo + k].off - addr, im->rel[lo + k].info, 0};
+    for (uint32_t k = 0; k < n; k++) {
+        uint32_t off = im->rel[lo + k].off - addr, info = im->rel[lo + k].info;
+        f->r[k] = (RelE){off, info, size - off >= 4 ? rel_slot_ext(im, info, code + off, addr + off) : 0};
+    }
     f->im = im;
     f->addr = addr;
     f->size = size;
@@ -836,9 +1047,10 @@ SS_UNUSED static int fn_relc(const Image *im, uint32_t addr, const uint8_t *code
 /* the RELC trailer section: u32 version, u32 nfunc, per function u32 addr, u32 size, u32 n,
  * n x {u32 offset in the function, u32 r_info (symbol: index into the SYMS symbol table; type),
  * u32 extent}. extent: for a field designating .rodata, the bytes from there up to the next
- * object start in .rodata (starts[], ascending: symbol starts and relocation targets) or its end,
- * else 0. The function list is the CODE section's (fa / fs / fc: address, size, bytes). Returns
- * the section's size; out NULL: only that. */
+ * object start in .rodata (starts[], ascending: symbol starts and relocation targets) or its end;
+ * for one designating a PLT entry / GOT slot, rel_slot_ext (SS_EXT_SLOT | the offset in the
+ * symbol's own entry; 0: not provably its own); else 0. The function list is the CODE section's
+ * (fa / fs / fc: address, size, bytes). Returns the section's size; out NULL: only that. */
 SS_UNUSED static size_t relc_build(const Image *im, size_t nfn, const uint32_t *fa, const uint32_t *fs,
                                    const uint8_t *const *fc, const uint32_t *starts, uint32_t nstarts, uint8_t *out) {
     size_t o = 8;
@@ -862,6 +1074,8 @@ SS_UNUSED static size_t relc_build(const Image *im, size_t nfn, const uint32_t *
                 }
                 if (a < nstarts && starts[a] < end) end = starts[a];
                 ext = end - t;
+            } else if (fs[k] - off >= 4) {
+                ext = rel_slot_ext(im, e->info, fc[k] + off, e->off);
             }
             wr32(out + o, off);
             wr32(out + o + 4, e->info);
@@ -869,6 +1083,41 @@ SS_UNUSED static size_t relc_build(const Image *im, size_t nfn, const uint32_t *
         }
     }
     return o;
+}
+
+/* the state's RELC section consistent as a whole before any of it is used (old_image): this
+ * version; every function record and its relocations inside the section, nothing after the last;
+ * offsets ascending inside the function, symbol indices inside the SYMS table (nsym entries); one
+ * record per CODE record (code / code_n: u32 addr, u32 size, bytes), at a CODE function of the same
+ * size. Anything else (a damaged or partial section): ignored, the state compares the legacy way,
+ * never part exactly and part not at all */
+SS_UNUSED static int relc_valid(const uint8_t *p, size_t n, const uint8_t *code, size_t code_n, uint32_t nsym) {
+    if (!p || n < 8 || rd32(p) != SS_RELC_VERSION) return 0;
+    const uint8_t *e = p + n, *ce = code ? code + code_n : NULL;
+    size_t ncode = 0;
+    for (const uint8_t *q = code; q && (size_t)(ce - q) >= 8; ncode++) {
+        uint32_t sz = rd32(q + 4);
+        if ((size_t)sz > (size_t)(ce - q) - 8) return 0;
+        q += 8 + (size_t)sz;
+    }
+    uint32_t nf = rd32(p + 4);
+    if (nf != ncode) return 0;
+    p += 8;
+    for (uint32_t i = 0; i < nf; i++) {
+        if ((size_t)(e - p) < 12) return 0;
+        uint32_t a = rd32(p), sz = rd32(p + 4), k = rd32(p + 8);
+        p += 12;
+        if ((size_t)k > (size_t)(e - p) / 12) return 0;
+        int found = 0;
+        for (const uint8_t *q = code; q && !found && (size_t)(ce - q) >= 8; q += 8 + (size_t)rd32(q + 4))
+            found = rd32(q) == a && rd32(q + 4) == sz;
+        if (!found) return 0;
+        for (uint32_t j = 0; j < k; j++, p += 12) {
+            uint32_t off = rd32(p), info = rd32(p + 4);
+            if (off >= sz || (j && off <= rd32(p - 12)) || ELF32_R_SYM(info) >= nsym) return 0;
+        }
+    }
+    return p == e;
 }
 
 #if UINTPTR_MAX == 0xFFFFFFFFu
@@ -1012,6 +1261,11 @@ static int self_image(void) {
         return 0;
     image_got_init(&g_self);
     self_rels(eh, sh);
+    if (g_self.nrel) {   /* the PLT / GOT entries the relocations name (rel_slot_ext) */
+        SlotE *sl;
+        if (!slots_from_elf(g_self_file, g_self_file_n, &sl, &g_self.nslot)) return 0;
+        g_self.slot = sl;
+    }
     g_self_ok = 1;
     return 1;
 }
@@ -1318,7 +1572,12 @@ static const uint8_t *old_code(const Conv *c, uint32_t start, uint32_t *size) {
 }
 
 /* ---- states without relocations (RELC): every release up to this one. Unchanged from before the
- * relocation records, so their states convert exactly as they always have. */
+ * relocation records, so their states convert exactly as they always have - including two known
+ * gaps the RELC path does not share (left as they are so no released state converts
+ * differently): legacy_callsite_map counts calls by scanning for E8 bytes (an E8 inside another
+ * instruction, `81 e8 imm32` or a disp8 of -0x18, can count as a call) and maps the k-th call after
+ * checking only the frame setup up to the first `sub $n, %esp`, not the code between it and the
+ * call (a changed %esp adjustment before a later call is not seen). */
 
 /* same code except relocated operands: every differing byte lies in a 4-byte operand whose value
  * moved by an address-sized amount (call / jump targets, absolute addresses, the GOT base offset
@@ -2068,10 +2327,13 @@ static int old_image(Conv *c, const Parse *ps) {
     }
     c->old.code = ps->code;
     c->old.code_n = ps->code_n;
-    /* relocation records of a version this build reads (fn_relc), else the legacy comparison */
-    if (ps->relc && ps->relc_n >= 8 && rd32(ps->relc) == SS_RELC_VERSION) {
+    /* relocation records of a version this build reads, consistent as a whole (relc_valid), else
+     * the legacy comparison */
+    if (relc_valid(ps->relc, ps->relc_n, ps->code, ps->code_n, nsym)) {
         c->old.relc = ps->relc;
         c->old.relc_n = ps->relc_n;
+    } else if (ps->relc && ps->relc_n >= 8 && rd32(ps->relc) == SS_RELC_VERSION) {
+        fprintf(stderr, "ss_convert: the state's relocation records (RELC) are damaged: compared without them\n");
     }
     image_got_init(&c->old);
     return 0;

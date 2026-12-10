@@ -235,28 +235,31 @@ static void test_tables(int elf64) {
  *   push %ebp; mov %esp,%ebp; push %ebx; call __x86.get_pc_thunk.bx; add $GOT+2,%ebx (GOTPC);
  *   lea -16(%esp),%esp; sub $0x10,%esp; test %eax,%eax; je retA;
  *   mov obj@GOTOFF(%ebx),%eax; add $obj2@GOTOFF,%ebp (81 C5: plat_end_frame's form);
- *   mov $"hello",%eax (.rodata section symbol); call callee (retA); call memcpy@PLT;
- *   call callee (retB); jmp *jt(,%eax,4); L1: call callee2; L2: mov $0x100,%eax; L3: ret
- * The new build moves everything (code, callees, objects, strings, the jump table, GOT, PLT
- * entries); each variant changes one thing. */
+ *   mov $"hello",%eax (.rodata section symbol); mov foreign@GOT(%ebx),%eax (GOT32X);
+ *   call helper (a static function of the same section: no relocation); call callee (retA);
+ *   call memcpy@PLT; call *0x7c(%eax) (icall); call callee (retB); jmp *jt(,%eax,4);
+ *   L1: call callee2; L2: mov $0x100,%eax; mov $k8,%eax (an anonymous 8-byte constant); L3: ret
+ * The new build moves everything (code, callees, the static helper, objects, strings, the jump
+ * table, the constant, GOT and its slots, PLT entries); each variant changes one thing. */
 enum { RS_NULL, RS_FILE, RS_SEC_RO, RS_GOT, RS_FN, RS_CALLEE, RS_CALLEE2, RS_THUNK, RS_X87, RS_OBJ, RS_OBJ2,
-       RS_TINY, RS_MEMCPY, RS_MEMMOVE, RS_N };
+       RS_TINY, RS_MEMCPY, RS_MEMMOVE, RS_HELPER, RS_HELPER2, RS_FOREIGN, RS_N };
 typedef struct {
     uint32_t text, fn, callee, callee2, thunk, x87, data, obj, obj2, tiny, tiny_sz, got, plt, plt_memcpy,
-             plt_memmove, ro, hello, world, jt, jt2;
+             plt_memmove, ro, hello, world, jt, jt2, helper, helper2, k8, gslot, gslot2;
 } RLay;
+/* helper2 (new) is as far from fn as helper is in the old build: a call to it has the old bytes */
 static const RLay LAY_OLD = {0x00100000u, 0x00100100u, 0x00100400u, 0x00100500u, 0x00100600u, 0x00100700u,
                             0x00300000u, 0x00300010u, 0x00300040u, 0x00300080u, 8, 0x00400000u, 0x00180000u,
                             0x00180010u, 0x00180020u, 0x00200000u, 0x00200020u, 0x00200030u, 0x00200040u,
-                            0x00200050u};
+                            0x00200050u, 0x00100800u, 0x00100840u, 0x00200060u, 0x00400010u, 0x00400014u};
 static const RLay LAY_NEW = {0x00110000u, 0x00110180u, 0x00110480u, 0x00110540u, 0x00110680u, 0x001107C0u,
                             0x00300100u, 0x00300130u, 0x00300160u, 0x003001A0u, 8, 0x00400100u, 0x00180100u,
                             0x00180120u, 0x00180110u, 0x00200400u, 0x00200460u, 0x00200420u, 0x00200480u,
-                            0x00200490u};
+                            0x00200490u, 0x00110900u, 0x00110880u, 0x002004A0u, 0x00400114u, 0x00400118u};
 enum { V_BASE, V_CONST, V_CALLSWAP, V_PLTSWAP, V_STRING, V_JT, V_TINY, V_TINY_SHRUNK, V_X87, V_X87_ONE, V_TYPE,
        V_EXTRA_REL, V_FRAME, V_LEA_ADD, V_TRUNC, V_FAKE_E8, V_BRANCH_OUT, V_OBJ_OFF, V_GOTPC, V_STRING_LAST,
-       V_STRING_TAIL, V_STRING_TAILOK };
-enum { LAB_RETA, LAB_L1, LAB_L2, LAB_L3, LAB_RETB, LAB_FAKE, LAB_N };
+       V_STRING_TAIL, V_STRING_TAILOK, V_PREFIX_STACK, V_SUB_PC32, V_UNREL_OTHER, V_PLT16, V_GOT4, V_ZERO_WORD };
+enum { LAB_RETA, LAB_L1, LAB_L2, LAB_L3, LAB_RETB, LAB_FAKE, LAB_ICALL, LAB_SUB, LAB_N };
 
 typedef struct { uint8_t b[0x100]; uint32_t n, addr, got; RelE r[32]; uint32_t nr; } Code;
 
@@ -283,7 +286,8 @@ static void gen(Code *c, const RLay *l, int var, int is_new, const uint32_t *jl,
     c->got = l->got;
     static const uint8_t pro[] = {0x55, 0x89, 0xE5, 0x53}, e8[] = {0xE8}, addbx[] = {0x81, 0xC3},
                          movgot[] = {0x8B, 0x83}, addbp[] = {0x81, 0xC5}, b8[] = {0xB8}, jmpt[] = {0xFF, 0x24, 0x85},
-                         test[] = {0x85, 0xC0}, ret[] = {0xC3}, movabs[] = {0xC7, 0x05};
+                         test[] = {0x85, 0xC0}, ret[] = {0xC3}, movabs[] = {0xC7, 0x05},
+                         icall[] = {0xFF, 0x50, 0x7C}, subeax[] = {0x81, 0xE8};
     put(c, pro, sizeof pro);
     put_rel(c, e8, 1, R_386_PC32, RS_THUNK, l->thunk, 1);
     put_rel(c, addbx, 2, R_386_GOTPC, RS_GOT, l->got + (var == V_GOTPC && is_new ? 3 : 2), 1);
@@ -299,10 +303,14 @@ static void gen(Code *c, const RLay *l, int var, int is_new, const uint32_t *jl,
     else put_rel(c, movgot, 2, R_386_GOTOFF, RS_OBJ, l->obj + (var == V_OBJ_OFF && is_new ? 4 : 0), 1);
     put_rel(c, addbp, 2, R_386_GOTOFF, RS_OBJ2, l->obj2, 1);
     put_rel(c, b8, 1, R_386_32, RS_SEC_RO, var == V_STRING && is_new ? l->world : l->hello, 1);
+    /* foreign@GOT (V_GOT4: foreign@GOT+4, the next symbol's slot) */
+    put_rel(c, movgot, 2, R_386_GOT32X, RS_FOREIGN, var == V_GOT4 && is_new ? l->gslot + 4 : l->gslot, 1);
+    /* the static helper, no relocation (V_UNREL_OTHER: helper2, at the old distance) */
+    put_rel(c, e8, 1, R_386_PC32, RS_HELPER, var == V_UNREL_OTHER && is_new ? l->helper2 : l->helper, 0);
     put_rel(c, e8, 1, R_386_PC32, RS_CALLEE, var == V_X87 || (var == V_X87_ONE && is_new) ? l->x87 : l->callee, 1);
     lab[LAB_RETA] = c->n;
     if (var == V_PLTSWAP && is_new) put_rel(c, e8, 1, R_386_PLT32, RS_MEMMOVE, l->plt_memmove, 1);
-    else put_rel(c, e8, 1, R_386_PLT32, RS_MEMCPY, l->plt_memcpy, 1);
+    else put_rel(c, e8, 1, R_386_PLT32, RS_MEMCPY, l->plt_memcpy + (var == V_PLT16 && is_new ? 16 : 0), 1);
     lab[LAB_FAKE] = 0;
     if (var == V_FAKE_E8 && is_new) {
         /* movl $imm32, disp32 whose disp32 ends in E8 and whose imm32 is a rel32 to callee: a
@@ -314,6 +322,17 @@ static void gen(Code *c, const RLay *l, int var, int is_new, const uint32_t *jl,
         uint32_t rel = l->callee - (c->addr + lab[LAB_FAKE] + 5);
         memcpy(fake + 6, &rel, 4);
         put(c, fake, sizeof fake);
+    }
+    put(c, icall, sizeof icall);
+    lab[LAB_ICALL] = c->n;
+    if (var == V_PREFIX_STACK) {   /* the second call's argument area: sub $0x10 -> $0x20,%esp */
+        uint8_t sub[3] = {0x83, 0xEC, is_new ? 0x20 : 0x10};
+        put(c, sub, sizeof sub);
+    }
+    lab[LAB_SUB] = 0;
+    if (var == V_SUB_PC32) {   /* sub $callee-.,%eax: an E8 byte (the ModRM) before a PC32 field */
+        put_rel(c, subeax, 2, R_386_PC32, RS_CALLEE, l->callee, 1);
+        lab[LAB_SUB] = c->n;
     }
     put_rel(c, e8, 1, R_386_PC32, RS_CALLEE, l->callee, 1);
     lab[LAB_RETB] = c->n;
@@ -333,14 +352,16 @@ static void gen(Code *c, const RLay *l, int var, int is_new, const uint32_t *jl,
     } else {
         put_rel(c, b8, 1, R_386_32, RS_NULL, var == V_CONST && is_new ? 0x108u : 0x100u, var == V_EXTRA_REL && is_new);
     }
+    put_rel(c, b8, 1, R_386_32, RS_SEC_RO, l->k8, 1);
     lab[LAB_L3] = c->n;
     put(c, ret, sizeof ret);
 }
 
-typedef struct { Image im; Elf32_Sym st[RS_N]; char *str; uint8_t ro[0x100]; } RImg;
+typedef struct { Image im; Elf32_Sym st[RS_N]; char *str; uint8_t ro[0x100]; SlotE slot[8]; } RImg;
 
-/* the image of one build: sections, symbol table (raw + sym[]), .rodata with the two strings and
- * the jump tables (jt: L1, L2; jt2: L2, L1 - absolute labels of fn) */
+/* the image of one build: sections, symbol table (raw + sym[]), .rodata with the two strings, the
+ * jump tables (jt: L1, L2; jt2: L2, L1 - absolute labels of fn) and the 8-byte constant k8 (a zero
+ * word, then 1; V_ZERO_WORD: 2 in the new build); the PLT entries and GOT slots by name */
 static int rimg(RImg *r, const RLay *l, uint32_t fnsz, const uint32_t *lab, int var, int is_new) {
     memset(r, 0, sizeof *r);
     Image *im = &r->im;
@@ -364,8 +385,11 @@ static int rimg(RImg *r, const RLay *l, uint32_t fnsz, const uint32_t *lab, int 
         [RS_OBJ] = {"obj", l->obj, 16, STT_OBJECT, STB_GLOBAL, 3},
         [RS_OBJ2] = {"obj2", l->obj2, 16, STT_OBJECT, STB_GLOBAL, 3},
         [RS_TINY] = {"tiny", l->tiny, tiny_sz, STT_OBJECT, STB_GLOBAL, 3},
-        [RS_MEMCPY] = {"memcpy", 0, 0, STT_FUNC, STB_GLOBAL, SHN_UNDEF},
+        [RS_MEMCPY] = {"memcpy@GLIBC_2.0", 0, 0, STT_FUNC, STB_GLOBAL, SHN_UNDEF},   /* GNU ld's .symtab name */
         [RS_MEMMOVE] = {"memmove", 0, 0, STT_FUNC, STB_GLOBAL, SHN_UNDEF},
+        [RS_HELPER] = {"helper", l->helper, 0x20, STT_FUNC, STB_LOCAL, 1},
+        [RS_HELPER2] = {"helper2", l->helper2, 0x20, STT_FUNC, STB_LOCAL, 1},
+        [RS_FOREIGN] = {"foreign", 0, 0, STT_OBJECT, STB_GLOBAL, SHN_UNDEF},
     };
     g_strn = 0;
     for (int i = 0; i < RS_N; i++) {
@@ -383,9 +407,21 @@ static int rimg(RImg *r, const RLay *l, uint32_t fnsz, const uint32_t *lab, int 
     uint32_t jt[2] = {l->fn + lab[LAB_L1], l->fn + lab[LAB_L2]}, jt2[2] = {jt[1], jt[0]};
     memcpy(r->ro + (l->jt - l->ro), jt, 8);
     memcpy(r->ro + (l->jt2 - l->ro), jt2, 8);
+    r->ro[l->k8 - l->ro + 4] = var == V_ZERO_WORD && is_new ? 2 : 1;
     im->ro = r->ro;
     im->ro_addr = l->ro;
     im->ro_size = sizeof r->ro;
+    /* the dynamic linking tables' view (slots_from_elf): memcpy / memmove entries, the entry after
+     * memcpy's (memset in the new build: memcpy@PLT+16), foreign's and the next GOT slot */
+    uint32_t ns = 0;
+    r->slot[ns++] = (SlotE){l->plt_memcpy, 0, "memcpy"};
+    r->slot[ns++] = (SlotE){l->plt_memmove, 0, "memmove"};
+    if (is_new) r->slot[ns++] = (SlotE){l->plt_memcpy + 16, 0, "memset"};
+    r->slot[ns++] = (SlotE){l->gslot, 0, "foreign"};
+    r->slot[ns++] = (SlotE){l->gslot2, 0, "other"};
+    qsort(r->slot, ns, sizeof *r->slot, cmp_slot);
+    im->slot = r->slot;
+    im->nslot = ns;
     return 0;
 }
 static void rimg_free(RImg *r) {
@@ -393,14 +429,30 @@ static void rimg_free(RImg *r) {
     free(r->str);
 }
 
+/* the object starts relc_build sees in the old build's .rodata: hello, world, jt, jt2 (+ its end),
+ * k8 and k8 + 4 (as if other code pointed at the constant's second word), its end */
+static const uint32_t g_starts[] = {0x00200020u, 0x00200030u, 0x00200040u, 0x00200050u, 0x00200058u,
+                                    0x00200060u, 0x00200064u, 0x00200068u};
+#define NSTARTS ((uint32_t)(sizeof g_starts / sizeof *g_starts))
 /* the extent relc_build records for a .rodata target of the old build: up to the next object
  * (g_hello_ext: as if other code pointed into "hello" - 6: right after its NUL, 1: at "ello") */
 static uint32_t g_hello_ext;
 static uint32_t old_ext(uint32_t t) {
     if (t == 0x00200020u && g_hello_ext) return g_hello_ext;
-    static const uint32_t starts[] = {0x00200020u, 0x00200030u, 0x00200040u, 0x00200050u, 0x00200058u};
-    for (size_t i = 0; i < sizeof starts / sizeof *starts; i++) if (starts[i] > t) return starts[i] - t;
+    for (uint32_t i = 0; i < NSTARTS; i++) if (g_starts[i] > t) return g_starts[i] - t;
     return 0x00200100u - t;
+}
+
+/* the ext fields of a build's relocations: the old one's as relc_build records them (.rodata
+ * extents, PLT / GOT entry offsets), the new one's as fn_view computes them (entry offsets) */
+static void fill_ext(Code *c, const Image *im, int old) {
+    for (uint32_t i = 0; i < c->nr; i++) {
+        uint32_t x, t, ext = rel_slot_ext(im, c->r[i].info, c->b + c->r[i].off, c->addr + c->r[i].off);
+        if (old && rel_xt(im, ELF32_R_TYPE(c->r[i].info), c->b + c->r[i].off, c->addr + c->r[i].off, 1, &x, &t) &&
+            t - LAY_OLD.ro < 0x100u)
+            ext = old_ext(t);
+        c->r[i].ext = ext;
+    }
 }
 
 /* variant var: same_code_rel's verdict (want_same), callsite_rel's mapping of the old retB (want_map:
@@ -414,12 +466,8 @@ static void rel_case(int var, int want_same, int want_map, const char *what) {
     gen(&cn, &LAY_NEW, var, 1, jl, ln);
     static RImg ro, rn;
     if (rimg(&ro, &LAY_OLD, co.n, lo, var, 0) || rimg(&rn, &LAY_NEW, cn.n, ln, var, 1)) { fails++; return; }
-    for (uint32_t i = 0; i < co.nr; i++) {   /* what the old build's RELC records */
-        uint32_t x, t;
-        if (rel_xt(&ro.im, ELF32_R_TYPE(co.r[i].info), co.b + co.r[i].off, co.addr + co.r[i].off, 1, &x, &t) &&
-            t - LAY_OLD.ro < 0x100u)
-            co.r[i].ext = old_ext(t);
-    }
+    fill_ext(&co, &ro.im, 1);
+    fill_ext(&cn, &rn.im, 0);
     Fn fo = {&ro.im, co.addr, co.n, co.b, co.r, co.nr}, fn = {&rn.im, cn.addr, cn.n, cn.b, cn.r, cn.nr};
     char w[128];
     snprintf(w, sizeof w, "%s: same_code_rel", what);
@@ -434,20 +482,34 @@ static void rel_case(int var, int want_same, int want_map, const char *what) {
             if (cn.b[i] == 0xE8 && cn.addr + i + 5 + rd32(cn.b + i + 1) == LAY_NEW.callee && i != ln[LAB_RETA]) first = i;
         CHECK_EQ(first, ln[LAB_FAKE], "fake E8 found first by a byte scan");
     }
+    if (var == V_BASE) {
+        /* after the indirect call (ff /2) and after the first call: the same prefix, mapped */
+        CHECK_EQ(callsite_rel(&fo, &fn, lo[LAB_ICALL]), LAY_NEW.fn + ln[LAB_ICALL], "callsite_rel(after call *0x7c(%eax))");
+        CHECK_EQ(callsite_rel(&fo, &fn, lo[LAB_RETA]), LAY_NEW.fn + ln[LAB_RETA], "callsite_rel(retA)");
+        /* inside the call instruction (no instruction ends there) */
+        CHECK_EQ(callsite_rel(&fo, &fn, lo[LAB_RETA] - 1), 0u, "callsite_rel inside a call instruction");
+    }
+    if (var == V_PREFIX_STACK) {   /* the change comes after the first call: retA still maps */
+        CHECK_EQ(callsite_rel(&fo, &fn, lo[LAB_RETA]), LAY_NEW.fn + ln[LAB_RETA], "stack change after retA: callsite_rel(retA)");
+    }
+    if (var == V_SUB_PC32) {   /* right after `81 e8 <PC32 callee>`: not a call, never a return address */
+        CHECK_EQ(callsite_rel(&fo, &fn, lo[LAB_SUB]), 0u, "81 e8 + PC32 operand: callsite_rel(after the sub)");
+    }
     rimg_free(&ro);
     rimg_free(&rn);
 }
 
 static void test_relc_compare(void) {
-    /* everything moved: callees, objects (GOTOFF, also as the 81 C5 add), GOT (GOTPC), PLT entry,
-     * string literal and jump table (content; labels relative to the function) */
-    rel_case(V_BASE, 1, 1, "moved build");
+    /* everything moved: callees, the static helper (no relocation: same key), objects (GOTOFF, also
+     * as the 81 C5 add), GOT (GOTPC) and its slots, PLT entry, string literal and jump table
+     * (content; labels relative to the function), the 8-byte constant */
+    rel_case(V_BASE, 1, 1, "moved build (incl. an unrelocated call to a moved static helper)");
     rel_case(V_TINY, 1, 1, "interior offset of an object of unchanged size");
     rel_case(V_X87, 1, 1, "x87 adapter call in both builds");
-    rel_case(V_CONST, 0, 1, "changed constant");                    /* after the frame setup: callsite still maps */
+    rel_case(V_CONST, 0, 1, "changed constant");                    /* after retB: callsite still maps */
     rel_case(V_CALLSWAP, 0, 1, "callee swap");
-    rel_case(V_PLTSWAP, 0, 1, "PLT entry swap (memcpy -> memmove)");
-    rel_case(V_STRING, 0, 0, "different unnamed string");          /* inside the frame setup region */
+    rel_case(V_PLTSWAP, 0, 0, "PLT entry swap (memcpy -> memmove) before retB");
+    rel_case(V_STRING, 0, 0, "different unnamed string");
     rel_case(V_JT, 0, 1, "jump table swap");
     rel_case(V_TINY_SHRUNK, 0, 0, "offset into a shrunken object");
     rel_case(V_X87_ONE, 0, 0, "x87 adapter in one build only");
@@ -456,14 +518,77 @@ static void test_relc_compare(void) {
     rel_case(V_FRAME, 0, 0, "frame size change (sub $0x10 -> $0x18 after the PIC thunk call)");
     rel_case(V_LEA_ADD, 0, 0, "frame size change (lea -16(%esp),%esp; add $-0x10 -> $-0x20,%esp)");
     rel_case(V_TRUNC, 0, 1, "function shortened after retB");
-    rel_case(V_FAKE_E8, 0, 1, "stray E8 + rel32 to the callee inside an instruction");
-    rel_case(V_BRANCH_OUT, 0, 0, "frame-setup branch past the new function's end");
+    rel_case(V_FAKE_E8, 0, 0, "stray E8 + rel32 to the callee inside an instruction before retB");
+    rel_case(V_BRANCH_OUT, 0, 0, "branch past the new function's end before retB");
     rel_case(V_OBJ_OFF, 0, 0, "same object, other offset (addend)");
     rel_case(V_GOTPC, 0, 0, "GOTPC addend");
     rel_case(V_STRING_LAST, 0, 0, "string differing in its extent's last bytes");
     rel_case(V_STRING_TAIL, 0, 0, "string differing past its extent (tail-merged literal)");
     rel_case(V_STRING_TAILOK, 1, 1, "tail-merged literal compared through its NUL");
+    rel_case(V_PREFIX_STACK, 0, 0, "sub $0x10 -> $0x20,%esp before the second call (ordinal mapping)");
+    rel_case(V_SUB_PC32, 1, 1, "81 e8 + PC32 operand before retB (both builds)");
+    rel_case(V_UNREL_OTHER, 0, 0, "unrelocated call: another static helper at the old distance");
+    rel_case(V_PLT16, 0, 0, "memcpy@PLT -> memcpy@PLT+16 (another symbol's entry)");
+    rel_case(V_GOT4, 0, 0, "foreign@GOT -> foreign@GOT+4 (another symbol's slot)");
+    rel_case(V_ZERO_WORD, 0, 1, "8-byte constant 0,1 -> 0,2 with a 4-byte extent (zero word)");
     g_hello_ext = 0;
+}
+
+/* where fn_decode stops (`66 e8 rel16`: not decoded), scan_branches: an E8 + rel32 after it to a
+ * function start names the same function in the new build; one that lands on no function start
+ * (a stray byte) is left to the byte comparison */
+static void test_scan_fallback(void) {
+    static RImg ro, rn;
+    uint32_t lab[LAB_N] = {0};
+    if (rimg(&ro, &LAY_OLD, 0x10, lab, V_BASE, 0) || rimg(&rn, &LAY_NEW, 0x10, lab, V_BASE, 1)) { fails++; return; }
+    struct { uint32_t old_t, new_t; int want; const char *what; } cs[] = {
+        {LAY_OLD.helper, LAY_NEW.helper2, 0, "after an undecodable instruction: another helper at the old distance"},
+        {LAY_OLD.helper, LAY_NEW.helper, 0, "after an undecodable instruction: a moved helper (bytes differ: refused)"},
+        {LAY_OLD.fn + 0x812, LAY_NEW.fn + 0x812, 1, "after an undecodable instruction: E8 to no function start"},
+    };
+    for (size_t k = 0; k < sizeof cs / sizeof *cs; k++) {
+        uint8_t ob[0x10], nb[0x10];
+        static const uint8_t head[] = {0x66, 0xE8, 0x00, 0x00};
+        memset(ob, 0xC3, sizeof ob);
+        memset(nb, 0xC3, sizeof nb);
+        memcpy(ob, head, 4);
+        memcpy(nb, head, 4);
+        ob[4] = nb[4] = 0xE8;
+        uint32_t ro_ = cs[k].old_t - (LAY_OLD.fn + 9), rn_ = cs[k].new_t - (LAY_NEW.fn + 9);
+        memcpy(ob + 5, &ro_, 4);
+        memcpy(nb + 5, &rn_, 4);
+        Fn fo = {&ro.im, LAY_OLD.fn, sizeof ob, ob, NULL, 0}, fn = {&rn.im, LAY_NEW.fn, sizeof nb, nb, NULL, 0};
+        CHECK_EQ(fn_decode(&fo, sizeof ob, NULL, NULL, NULL), 0u, "66 e8: not decoded");
+        CHECK_EQ(same_code_rel(&fo, &fn), cs[k].want, cs[k].what);
+    }
+    rimg_free(&ro);
+    rimg_free(&rn);
+}
+
+/* anonymous .rodata rules (anon_same) on raw bytes: old .rodata at 0x1000, new at 0x2000, the
+ * object at +0x10 in both; o / n: the bytes there; ext: the recorded extent */
+static int anon_case(const char *o, const char *n, uint32_t len, uint32_t ext) {
+    static uint8_t ob[0x40], nb[0x40];
+    memset(ob, 0, sizeof ob);
+    memset(nb, 0, sizeof nb);
+    memcpy(ob + 0x10, o, len);
+    memcpy(nb + 0x10, n, len);
+    Image oi, ni;
+    memset(&oi, 0, sizeof oi);
+    memset(&ni, 0, sizeof ni);
+    oi.ro = ob, oi.ro_addr = 0x1000, oi.ro_size = sizeof ob;
+    ni.ro = nb, ni.ro_addr = 0x2000, ni.ro_size = sizeof nb;
+    Fn fo = {&oi, 0x100, 0x10, ob, NULL, 0}, fn = {&ni, 0x200, 0x10, nb, NULL, 0};
+    return anon_same(&fo, 0x1010, ext, &fn, 0x2010);
+}
+static void test_anon_rules(void) {
+    CHECK_EQ(anon_case("\0x\0", "\0y\0", 3, 1), 1, "\"\" (one NUL): its byte only");
+    CHECK_EQ(anon_case("ab\0x\0", "ab\0y\0", 5, 3), 1, "a complete string: its extent");
+    CHECK_EQ(anon_case("abcx\0", "abcy\0", 5, 3), 0, "a string past its extent: through its NUL");
+    CHECK_EQ(anon_case("\0\0\0\0\1\0", "\0\0\0\0\2\0", 6, 4), 0, "a zero word: the bytes after it too");
+    CHECK_EQ(anon_case("\0\0\0\0\1\0", "\0\0\0\0\1\0", 6, 4), 1, "a zero word, the same after it");
+    CHECK_EQ(anon_case("\0\0\x80\x3f\0", "\0\0\x80\x3f\0", 5, 4), 1, "1.0f, a NUL after it");
+    CHECK_EQ(anon_case("\0\0\x80\x3f\7\0", "\0\0\x80\x3f\5\0", 6, 4), 0, "1.0f, other bytes after it");
 }
 
 /* the RELC section relc_build writes is what fn_relc reads back: offsets, r_info, extents */
@@ -478,15 +603,14 @@ static void test_relc_roundtrip(void) {
     for (uint32_t i = 0; i < co.nr; i++) rel[i] = (RelE){co.addr + co.r[i].off, co.r[i].info, 0};
     r.im.rel = rel;
     r.im.nrel = co.nr;
-    static const uint32_t starts[] = {0x00200020u, 0x00200030u, 0x00200040u, 0x00200050u, 0x00200058u};
     uint32_t fa = co.addr, fs = co.n;
     const uint8_t *fc = co.b;
-    size_t n = relc_build(&r.im, 1, &fa, &fs, &fc, starts, 5, NULL);
+    size_t n = relc_build(&r.im, 1, &fa, &fs, &fc, g_starts, NSTARTS, NULL);
     CHECK_EQ(n, 8 + 12 + 12 * (size_t)co.nr, "RELC size");
     uint8_t *buf = calloc(1, n + 1);
     if (!buf) { fails++; rimg_free(&r); return; }
     uint8_t *odd = buf + 1;   /* the trailer is unaligned in a state */
-    CHECK_EQ(relc_build(&r.im, 1, &fa, &fs, &fc, starts, 5, odd), n, "RELC bytes written");
+    CHECK_EQ(relc_build(&r.im, 1, &fa, &fs, &fc, g_starts, NSTARTS, odd), n, "RELC bytes written");
     Image old = r.im;
     old.relc = odd;
     old.relc_n = n;
@@ -496,11 +620,13 @@ static void test_relc_roundtrip(void) {
     for (uint32_t i = 0; i < f.nr && i < co.nr; i++) {
         CHECK_EQ(f.r[i].off, co.r[i].off, "offset read back");
         CHECK_EQ(f.r[i].info, co.r[i].info, "r_info read back");
-        uint32_t x, t, want = 0;
+        uint32_t x, t, want = rel_slot_ext(&r.im, co.r[i].info, co.b + co.r[i].off, co.addr + co.r[i].off);
         if (rel_xt(&r.im, ELF32_R_TYPE(co.r[i].info), co.b + co.r[i].off, co.addr + co.r[i].off, 1, &x, &t) &&
             t - LAY_OLD.ro < 0x100u)
             want = old_ext(t);
         CHECK_EQ(f.r[i].ext, want, "extent read back");
+        if (ELF32_R_TYPE(co.r[i].info) == R_386_PLT32 || ELF32_R_TYPE(co.r[i].info) == R_386_GOT32X)
+            CHECK_EQ(f.r[i].ext, SS_EXT_SLOT, "PLT / GOT reference: offset 0 in its own entry");
     }
     free(f.r);
     CHECK_EQ(fn_relc(&old, fa, co.b, fs - 1, &f), 0, "a CODE record of another size has no relocations");
@@ -508,13 +634,84 @@ static void test_relc_roundtrip(void) {
     old.relc_n = n - 1;
     CHECK_EQ(fn_relc(&old, fa, co.b, fs, &f), 0, "truncated RELC");
     old.relc_n = n;
-    odd[0] = 2;
+    odd[0] = (uint8_t)(SS_RELC_VERSION + 1);
     CHECK_EQ(fn_relc(&old, fa, co.b, fs, &f), 0, "RELC of another version");
     free(buf);
     rimg_free(&r);
 }
 
+/* a RELC section is used only consistent as a whole (relc_valid): two CODE functions, records of
+ * both; a partial / damaged / other-version section is ignored (the legacy comparison) */
+static size_t relc_two(uint8_t *b, uint32_t ver, uint32_t nf, uint32_t sym, uint32_t off0, uint32_t sz1) {
+    uint32_t w[] = {ver, nf, 0x1000, 4, 1, off0, ELF32_R_INFO(sym, R_386_32), 0, 0x2000, sz1, 0};
+    size_t n = nf == 1 ? 8 * 4 : sizeof w;
+    memcpy(b, w, n);
+    return n;
+}
+static void test_relc_valid(void) {
+    uint8_t code[8 + 4 + 8 + 8], b[64];
+    memset(code, 0x90, sizeof code);
+    memcpy(code, (uint32_t[2]){0x1000, 4}, 8);
+    memcpy(code + 12, (uint32_t[2]){0x2000, 8}, 8);
+    size_t n = relc_two(b, SS_RELC_VERSION, 2, 2, 0, 8);
+    CHECK_EQ(relc_valid(b, n, code, sizeof code, 3), 1, "RELC valid");
+    CHECK_EQ(relc_valid(b, n - 1, code, sizeof code, 3), 0, "RELC truncated in its last record");
+    CHECK_EQ(relc_valid(b, n + 4, code, sizeof code, 3), 0, "RELC with bytes after its last record");
+    CHECK_EQ(relc_valid(b, n, code, sizeof code - 1, 3), 0, "CODE truncated");
+    CHECK_EQ(relc_valid(b, n, code, 12, 3), 0, "RELC of a function CODE does not have");
+    n = relc_two(b, SS_RELC_VERSION, 1, 2, 0, 8);
+    CHECK_EQ(relc_valid(b, n, code, sizeof code, 3), 0, "RELC of only the first CODE function (partial)");
+    n = relc_two(b, SS_RELC_VERSION, 2, 3, 0, 8);
+    CHECK_EQ(relc_valid(b, n, code, sizeof code, 3), 0, "RELC symbol index past the SYMS table");
+    n = relc_two(b, SS_RELC_VERSION, 2, 2, 4, 8);
+    CHECK_EQ(relc_valid(b, n, code, sizeof code, 3), 0, "RELC offset past its function");
+    n = relc_two(b, SS_RELC_VERSION, 2, 2, 0, 12);
+    CHECK_EQ(relc_valid(b, n, code, sizeof code, 3), 0, "RELC function size other than CODE's");
+    n = relc_two(b, 1, 2, 2, 0, 8);
+    CHECK_EQ(relc_valid(b, n, code, sizeof code, 3), 0, "RELC version 1 (PLT / GOT extents not recorded)");
+    CHECK_EQ(relc_valid(b, 8, NULL, 0, 3), 0, "RELC header claiming 2 functions, no CODE");
+    memcpy(b, (uint32_t[2]){SS_RELC_VERSION, 0}, 8);
+    CHECK_EQ(relc_valid(b, 8, NULL, 0, 3), 1, "empty RELC, no CODE");
+}
+
 #if UINTPTR_MAX == 0xFFFFFFFFu
+/* slots_from_elf on a real linked i386 executable (this test, on Linux): the PLT entry and the GOT
+ * slot of a libc function it calls are named by their dynamic relocations */
+static void test_slots_self(void) {
+    FILE *f = fopen("/proc/self/exe", "rb");
+    if (!f) { printf("ss_convert_test: no /proc/self/exe: slots_from_elf on a real binary skipped\n"); return; }
+    static uint8_t *buf;
+    size_t cap = 0, n = 0, k;
+    uint8_t tmp[65536];
+    while ((k = fread(tmp, 1, sizeof tmp, f)) > 0) {
+        if (n + k > cap) {
+            cap = (n + k) * 2;
+            uint8_t *nb = realloc(buf, cap);
+            if (!nb) { fclose(f); fails++; return; }
+            buf = nb;
+        }
+        memcpy(buf + n, tmp, k);
+        n += k;
+    }
+    fclose(f);
+    SlotE *sl = NULL;
+    uint32_t ns = 0;
+    CHECK_EQ(slots_from_elf(buf, n, &sl, &ns), 1, "slots_from_elf(/proc/self/exe)");
+    int named = 0, calloc_n = 0;
+    for (uint32_t i = 0; i < ns; i++) {
+        if (i) CHECK(sl[i - 1].addr <= sl[i].addr);
+        if (sl[i].name) named++;
+        if (sl[i].name && name_eq_nover(sl[i].name, "calloc")) calloc_n++;
+    }
+    CHECK(named > 0);
+    CHECK(calloc_n >= 2);   /* calloc: its GOT slot and its PLT entry */
+    if (calloc_n < 2)
+        for (uint32_t i = 0; i < ns; i++) fprintf(stderr, "  slot %08x %08x %s\n", sl[i].addr, sl[i].value, sl[i].name ? sl[i].name : "-");
+    free(sl);
+    free(buf);
+    buf = NULL;
+}
+
 /* the function's bytes: push ebp; mov ebp, esp; sub $0x10, esp; ...; call rel32 at +0x0c
  * (return address +0x11); nops up to 0x124, int3 padding after */
 static void fill_code(uint8_t *p, uint32_t len) {
@@ -838,7 +1035,7 @@ static void test_relc_version(void) {
     memcpy(q, g_t32, nsym * sizeof(Elf32_Sym)); q += nsym * sizeof(Elf32_Sym);
     memcpy(q, &strn, 4); q += 4;
     memcpy(q, g_strtab, strn); q += strn;
-    for (uint32_t ver = 1; ver <= 2; ver++) {
+    for (uint32_t ver = 1; ver <= 3; ver++) {
         uint32_t relc[2] = {ver, 0};
         static Parse ps;
         memset(&ps, 0, sizeof ps);
@@ -852,6 +1049,21 @@ static void test_relc_version(void) {
         CHECK_EQ(c.old.relc != NULL, ver == SS_RELC_VERSION, "RELC used only in its version");
         free_image(&c.old);
     }
+    /* a RELC header claiming a function the state has no CODE for: damaged, the legacy comparison */
+    {
+        uint32_t relc[2] = {SS_RELC_VERSION, 1};
+        static Parse ps;
+        memset(&ps, 0, sizeof ps);
+        ps.syms = buf;
+        ps.syms_n = (size_t)(q - buf);
+        ps.relc = (const uint8_t *)relc;
+        ps.relc_n = sizeof relc;
+        Conv c;
+        memset(&c, 0, sizeof c);
+        CHECK_EQ(old_image(&c, &ps), 0, "old_image with a damaged RELC");
+        CHECK(c.old.relc == NULL);
+        free_image(&c.old);
+    }
     free_image(&tmp);
 }
 #endif
@@ -860,8 +1072,12 @@ int main(void) {
     test_tables(0);
     test_tables(1);
     test_relc_compare();
+    test_anon_rules();
+    test_scan_fallback();
     test_relc_roundtrip();
+    test_relc_valid();
 #if UINTPTR_MAX == 0xFFFFFFFFu
+    test_slots_self();
     test_code_writer();
     test_return_address(0x128);
     test_return_address(0x124);

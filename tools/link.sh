@@ -32,7 +32,12 @@ if [[ $ARCH == android ]]; then
     ASFLAGS=(--target=armv7a-linux-gnueabihf -march=armv8-a -mfpu=neon-fp-armv8 -mfloat-abi=hard -fPIC)
 fi
 export ALBW_ARCH=$ARCH
-CFLAGS=("${MFLAGS[@]}" -std=gnu11 -O2 -g -Wall -Wextra -Wno-unused-parameter -fno-strict-aliasing "${FPFLAGS[@]}")
+# -ffunction-sections: a call between two functions of one source file gets a relocation (R_386_PC32
+# across sections) instead of a displacement the assembler resolved, so a save state records it and a
+# later build compares it by callee (native/runtime/ss_convert.c same_code_rel: wait_vblank /
+# wait_vblank_paced -> present_maybe, plat_end_frame's helpers can be live on a saved stack). Code
+# only: -fdata-sections would split the static ranges tools/gen_ssmap.py merges per object.
+CFLAGS=("${MFLAGS[@]}" -std=gnu11 -O2 -g -Wall -Wextra -Wno-unused-parameter -fno-strict-aliasing -ffunction-sections "${FPFLAGS[@]}")
 # ALBW_SANITIZE=1: AddressSanitizer + UndefinedBehaviorSanitizer on the native layer (platform,
 # runtime, SDK replacements, native game functions) -> build/albw-san, objects in build/nobj-san;
 # the decompiled objects stay uninstrumented (ASan still checks their malloc / memcpy / memset
@@ -92,10 +97,16 @@ if [[ $ARCH == android ]]; then
 else
     SDL_CFLAGS=($(PKG_CONFIG_LIBDIR=$PCP pkg-config --cflags sdl3))
 fi
-# True (0) when $o must be (re)compiled: missing object/depfile, source or any -MMD header newer,
-# or tools/link.sh changed for files with custom EXTRA flags.
+# objects compiled with other CFLAGS (a flag added here, ALBW_EXTRA_CFLAGS) are all rebuilt once
+mkdir -p "$NOBJ"
+CFLAGS_STAMP=$NOBJ/cflags.txt
+REBUILD_ALL=1
+[[ -f $CFLAGS_STAMP && "$(cat "$CFLAGS_STAMP")" == "${CFLAGS[*]}" ]] && REBUILD_ALL=0
+# True (0) when $o must be (re)compiled: all objects after a CFLAGS change, missing object/depfile,
+# source or any -MMD header newer, or tools/link.sh changed for files with custom EXTRA flags.
 need() {
     local f=$1 o=$2 has_extra=$3 d=${2%.o}.d first=1 line dep noglob=0
+    (( REBUILD_ALL )) && return 0
     [[ -f "$o" && -f "$d" && "$o" -nt "$f" ]] || return 0
     [[ $has_extra == 0 || "$o" -nt tools/link.sh ]] || return 0
     [[ $- == *f* ]] && noglob=1
@@ -171,6 +182,7 @@ if (( COMPILE_FAIL != 0 )); then
     echo "link: native C compilation failed" >&2
     exit 1
 fi
+printf '%s' "${CFLAGS[*]}" > "$CFLAGS_STAMP"
 # data symbols the native code uses get defined by the data generator too
 llvm-nm -u --format=just-symbols "${NATIVE[@]}" | sort -u > $B/native_syms.txt
 # game globals that a decomp object defines itself (C++ inline/static-init variables, weak 'V'):
@@ -322,7 +334,7 @@ if [[ $ARCH == x86 ]]; then
     llvm-objcopy --wildcard --remove-section='.rel.debug*' --remove-section=.rel.eh_frame \
         --remove-section='.rel.albw_*' $OUT || exit 1
     RE=$(command -v llvm-readelf || command -v readelf || true)
-    if [[ -n $RE ]] && ! "$RE" -SW $OUT | grep -q ' \.rel\.text '; then
+    if [[ -n $RE ]] && ! bash tools/check_rel_text.sh "$RE" $OUT; then
         echo "link: ERROR: $OUT has no .rel.text (linked without --emit-relocs?)" >&2
         exit 1
     fi
