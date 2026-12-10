@@ -459,6 +459,9 @@ enum {
     WRAP_REFUSE_PIC_CALL_SWAP,
     WRAP_REFUSE_PIC_GOT_SKEW,
     WRAP_REFUSE_LEA_SUB,
+    WRAP_REFUSE_BODY_CONST,
+    WRAP_REFUSE_BODY_CALL_SWAP,
+    WRAP_OK_BODY_DATA_SYM,
 };
 
 /* Pre-wrap & post-wrap saved return addresses when func_004A12E0 is wrapped in native/wraps.txt
@@ -477,7 +480,8 @@ static void test_wrapped_decomp_return(int mode) {
                         mode == WRAP_REFUSE_REG_FRAME || mode == WRAP_REFUSE_MOV_ESP_IMM ||
                         mode == WRAP_REFUSE_EBP_SIB_DISP || mode == WRAP_REFUSE_PIC_CALL_ZERO ||
                         mode == WRAP_REFUSE_PIC_CALL_OTHER || mode == WRAP_REFUSE_PIC_CALL_SWAP ||
-                        mode == WRAP_REFUSE_PIC_GOT_SKEW);
+                        mode == WRAP_REFUSE_PIC_GOT_SKEW || mode == WRAP_REFUSE_BODY_CONST ||
+                        mode == WRAP_REFUSE_BODY_CALL_SWAP);
     uint32_t old_sz = is_post_wrap ? 0x40u : 0x124u;
     /* 0x128: __decomp differs in size, so only the callsite fallback (callsite_map) can map */
     uint32_t cur_decomp_sz = (mode == WRAP_CALLSITE_PRIO || mode == WRAP_CALLSITE_PIC_PRE_SUB ||
@@ -516,10 +520,13 @@ static void test_wrapped_decomp_return(int mode) {
         return;
     }
     /* GOTs placed so the PIC fixtures' `add $0x9090 -> $0x290a0, %ebx` is exactly the GOT's move
-     * relative to the function (old at TEXT_AT, new __decomp at cur_text + decomp_off) */
-    c.old.sec[c.old.nsec++] = (Sec){RODATA_AT + 0x800u, 0x100, SHF_ALLOC, ".got.plt"};
-    cur.sec[cur.nsec++] = (Sec){RODATA_AT + 0x800u + 0x20010u + (cur_text + decomp_off - TEXT_AT), 0x100,
-                                SHF_ALLOC, ".got.plt"};
+     * relative to the function (old at TEXT_AT, new __decomp at cur_text + decomp_off), and a .data
+     * holding the GOT-relative operand `0x9090 -> 0x29090(%ebx)` in both builds */
+    uint32_t got_o = 0x00300000u, got_n = got_o + 0x20010u + (cur_text + decomp_off - TEXT_AT);
+    c.old.sec[c.old.nsec++] = (Sec){got_o, 0x100, SHF_ALLOC, ".got.plt"};
+    c.old.sec[c.old.nsec++] = (Sec){got_o + 0x9090u, 0x100, SHF_ALLOC, ".data"};
+    cur.sec[cur.nsec++] = (Sec){got_n, 0x100, SHF_ALLOC, ".got.plt"};
+    cur.sec[cur.nsec++] = (Sec){got_n + 0x29090u, 0x100, SHF_ALLOC, ".data"};
     c.cur = &cur;
     c.old_lo = TEXT_AT;
     c.old_hi = TEXT2_AT + 0x1000;
@@ -591,6 +598,24 @@ static void test_wrapped_decomp_return(int mode) {
         memcpy(rec + 8 + 0x24, b0, 7);
         memcpy(cur_mem + decomp_off + 0x24, b1, 7);
     }
+    if (mode == WRAP_REFUSE_BODY_CONST) {
+        /* after the frame setup: mov $0x100 -> $0x108, %eax (a constant, not an address) */
+        static const uint8_t k0[5] = {0xB8, 0x00, 0x01, 0x00, 0x00};
+        static const uint8_t k1[5] = {0xB8, 0x08, 0x01, 0x00, 0x00};
+        memcpy(rec + 8 + 0x24, k0, 5);
+        memcpy(cur_mem + decomp_off + 0x24, k1, 5);
+    }
+    if (mode == WRAP_REFUSE_BODY_CALL_SWAP || mode == WRAP_OK_BODY_DATA_SYM) {
+        /* SWAP: a second call at +0x24 to helper_fn in the old build, to the thunk in the new one.
+         * DATA_SYM: mov $helper_fn, %eax at +0x24 in both builds (relocated by its symbol). */
+        int call = (mode == WRAP_REFUSE_BODY_CALL_SWAP);
+        uint32_t ov = call ? (helper_off_old - 0x29u) : (TEXT_AT + helper_off_old);
+        uint32_t nv = call ? (0xA00u - (decomp_off + 0x29u)) : (cur_text + helper_off_cur);
+        rec[8 + 0x24] = call ? 0xE8 : 0xB8;
+        cur_mem[decomp_off + 0x24] = call ? 0xE8 : 0xB8;
+        memcpy(rec + 8 + 0x25, &ov, 4);
+        memcpy(cur_mem + decomp_off + 0x25, &nv, 4);
+    }
     if (mode == WRAP_REFUSE_LEA_SUB) {
         /* lea -16(%esp), %esp (unchanged) before sub $0x10 -> $0x18, %esp: the callsite fallback
          * must compare through the sub, not stop at the lea */
@@ -626,7 +651,7 @@ static void test_wrapped_decomp_return(int mode) {
 
     uint8_t slot[4];
     uint32_t v = TEXT_AT + old_call_off + 5u, w = map_word(&c, slot, v, P_STACK);
-    if (mode == WRAP_OK_SIZED || mode == WRAP_OK_UNSIZED ||
+    if (mode == WRAP_OK_SIZED || mode == WRAP_OK_UNSIZED || mode == WRAP_OK_BODY_DATA_SYM ||
         mode == WRAP_OK_PIC_GOT_9090 || mode == WRAP_OK_PIC_CALL_PRE_SUB) {
         CHECK_EQ(w, cur_text + decomp_off + old_call_off + 5u, "pre-wrap return mapped to __decomp");
         CHECK_EQ(c.err, 0, "no refusal for __decomp match");
@@ -676,6 +701,9 @@ int main(void) {
     test_wrapped_decomp_return(WRAP_REFUSE_PIC_CALL_SWAP);
     test_wrapped_decomp_return(WRAP_REFUSE_PIC_GOT_SKEW);
     test_wrapped_decomp_return(WRAP_REFUSE_LEA_SUB);
+    test_wrapped_decomp_return(WRAP_REFUSE_BODY_CONST);
+    test_wrapped_decomp_return(WRAP_REFUSE_BODY_CALL_SWAP);
+    test_wrapped_decomp_return(WRAP_OK_BODY_DATA_SYM);
 #endif
     if (fails) {
         fprintf(stderr, "ss_convert_test (%d-bit): %d of %d checks FAILED\n", (int)(sizeof(void *) * 8), fails, checks);

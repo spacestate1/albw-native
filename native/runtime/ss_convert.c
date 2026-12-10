@@ -551,11 +551,10 @@ static const uint8_t *old_code(const Conv *c, uint32_t start, uint32_t *size) {
     return NULL;
 }
 
-/* same code except relocated operands: every differing byte lies in a 4-byte operand whose value
- * moved by an address-sized amount (call / jump targets, absolute addresses, the GOT base offset
- * `add $imm, %ebx` and GOT-relative data offsets: they all shift with the layout). A same-size
- * change of an instruction or a small constant can pass; it keeps the frame layout, which is
- * what resuming needs. */
+/* same code except relocated operands (same_range below): every differing byte lies in a 32-bit
+ * relocatable field of a decoded instruction whose old and new values name the same callee or
+ * object in their builds (call / jump targets, absolute and GOT-relative addresses, the GOT base
+ * offset `add $imm, %ebx`). A changed constant, struct offset or callee does not pass. */
 static uint32_t g_same_code_fail;   /* ALBW_SS_CONVERT_LOG: where the last failed same_code stopped */
 
 /* Lockstep x86-32 instruction length + relocatable 32-bit field locator (at most 2 fields per
@@ -725,19 +724,11 @@ static uint32_t prologue_len(const uint8_t *code, uint32_t sz) {
     return alloc > sub ? alloc : sub;
 }
 
-/* a call in the frame setup reaches the same callee: the old target is a symbol's start whose key
- * names, in the current build, a symbol starting at the new target (an i386 get-pc thunk is a
- * symbol like any other; an unsymbolized or different callee - a thunk standing in for a function
- * that pops its arguments, `ret $n` - is refused) */
-static int same_callee(const Conv *c, uint32_t otgt, uint32_t ntgt) {
-    int f, k = sym_at(&c->old, otgt, &f);
-    for (int i = 0; i < k; i++) {
-        const Sym *os = &c->old.sym[f + i];
-        if (os->addr != otgt) continue;
-        const Sym *nt = find_key(c->cur, os);
-        if (nt && nt->addr == ntgt) return 1;
-    }
-    return 0;
+/* the section of an image containing a; -1 = none */
+static int sec_at(const Image *im, uint32_t a) {
+    for (int i = 0; i < im->nsec; i++)
+        if (a - im->sec[i].addr < im->sec[i].size) return i;
+    return -1;
 }
 
 /* the GOT base of an image (.got.plt, else .got); 0 = none */
@@ -750,78 +741,81 @@ static uint32_t got_base(const Image *im) {
     return got;
 }
 
-/* the frame setups (prologue_len bytes) of an old function at oaddr and a new one at naddr the
- * same. Byte for byte but for:
- *  - `call rel32` to the same callee (same_callee; never to / from `call .+0`);
- *  - the -fPIC GOT offset `add $imm32, %reg` (81 C0+r, r != esp), only when it moved by exactly
- *    what the GOT moved relative to the function, so a changed constant cannot pass;
- *  - absolute memory addresses (disp32 / moffs32) and `push $imm32`, which never size the frame.
- * Register immediates (mov/add/sub/... $imm32, %reg) stay exact: `sub %reg, %esp` can use them. */
-static int same_prologue(const Conv *c, uint32_t oaddr, const uint8_t *o, uint32_t naddr, const uint8_t *n, uint32_t len) {
-    uint32_t pos = 0, got_o = got_base(&c->old), got_n = got_base(c->cur);
-    while (pos < len) {
+/* is address na in the current build the relocated counterpart of address oa in the old build?
+ * A symbol start, or an offset inside a sized symbol, whose key names a symbol in the current build
+ * at the same offset decides. Otherwise: for a call / jump target (code), both in a PLT section
+ * (stubs are stack neutral); for data, both in sections of the same name (unnamed objects such as
+ * string literals). A different callee, a callee without a symbol, or a changed constant fails. */
+static int same_addr(const Conv *c, uint32_t oa, uint32_t na, int code) {
+    int f, k = sym_at(&c->old, oa, &f), mapped = 0;
+    for (int i = 0; i < k; i++) {
+        const Sym *os = &c->old.sym[f + i];
+        uint32_t off = oa - os->addr;
+        if (off && (!os->sized || off >= os->size)) continue;
+        const Sym *nt = find_key(c->cur, os);
+        if (!nt) continue;
+        if (nt->addr + off == na) return 1;
+        mapped = 1;
+    }
+    if (mapped) return 0;
+    int so = sec_at(&c->old, oa), sn = sec_at(c->cur, na);
+    if (so < 0 || sn < 0) return 0;
+    const char *a = c->old.sec[so].name, *b = c->cur->sec[sn].name;
+    if (code) return !strncmp(a, ".plt", 4) && !strncmp(b, ".plt", 4);
+    return !strcmp(a, b);
+}
+
+/* old code o (function at oaddr) and new code n (at naddr) the same over [from, to) - instruction
+ * boundaries of o - up to relocation. Instructions are decoded in lockstep (x86_step); bytes
+ * outside 32-bit relocatable fields must match. A relocatable field may differ only as a
+ * relocation can:
+ *  - call / jmp / jcc rel32: a target inside the function at the same offset in the new one, else
+ *    the same callee (same_addr; never to / from an unsymbolized target);
+ *  - the -fPIC GOT offset `add $imm32, %reg` (81 C0+r, r != esp): moved by exactly the GOT's move
+ *    relative to the function;
+ *  - any other address (disp32, moffs32, imm32): the same object (same_addr), absolute or
+ *    GOT-relative.
+ * strict (frame setup): register immediates (mov/alu $imm32, %reg) must match byte for byte as
+ * well - `sub %reg, %esp` can size the frame with them. */
+static int same_range(const Conv *c, uint32_t oaddr, const uint8_t *o, uint32_t naddr, const uint8_t *n,
+                      uint32_t from, uint32_t to, uint32_t flen, int strict) {
+    uint32_t pos = from, got_o = got_base(&c->old), got_n = got_base(c->cur);
+    while (pos < to) {
         uint32_t reloc[2];
         int nreloc = 0;
-        uint32_t next = x86_step(o, len, pos, reloc, &nreloc);
+        uint32_t next = x86_step(o, to, pos, reloc, &nreloc);
         if (!next) {
-            if (o[pos] != n[pos]) return 0;
+            if (o[pos] != n[pos]) { g_same_code_fail = pos; return 0; }
             pos++;
             continue;
         }
         uint32_t opi = pos;
         while (opi + 1 < next && is_prefix(o[opi])) opi++;
         uint8_t op = o[opi], m = opi + 1 < next ? o[opi + 1] : 0;
-        int is_call = (op == 0xE8 && next - opi == 5);
+        int is_branch = ((op == 0xE8 || op == 0xE9) && next - opi == 5) ||
+                        (op == 0x0F && (m & 0xF0u) == 0x80u && next - opi == 6);
         int is_got = (op == 0x81 && next - opi == 6 && (m & 0xF8u) == 0xC0u && (m & 7u) != 4u);
-        int reg_imm = !is_got && ((op >= 0xB8 && op <= 0xBF) || (op < 0x40 && (op & 7u) == 5u) ||
-                                  (op == 0x81 && (m >> 6) == 3) || (op == 0xC7 && (m >> 6) == 3) ||
-                                  op == 0x69);
+        int reg_imm = strict && !is_got &&
+                      ((op >= 0xB8 && op <= 0xBF) || (op < 0x40 && (op & 7u) == 5u) ||
+                       (op == 0x81 && (m >> 6) == 3) || (op == 0xC7 && (m >> 6) == 3) || op == 0x69);
         for (uint32_t k = pos; k < next;) {
             int is_rel = !reg_imm && ((nreloc > 0 && k == reloc[0]) || (nreloc > 1 && k == reloc[1]));
             if (is_rel && k + 4 <= next) {
                 uint32_t ro = rd32(o + k), rn = rd32(n + k);
                 if (ro != rn) {
-                    if (is_call) {
-                        if (!ro || !rn || !same_callee(c, oaddr + next + ro, naddr + next + rn)) return 0;
+                    int ok;
+                    if (is_branch) {
+                        uint32_t ot = oaddr + next + ro, nt = naddr + next + rn;
+                        if (ot - oaddr < flen) ok = (nt - naddr == ot - oaddr);
+                        else ok = same_addr(c, ot, nt, 1);
                     } else if (is_got) {
-                        if (!got_o || !got_n || rn - ro != (got_n - got_o) - (naddr - oaddr)) return 0;
+                        ok = got_o && got_n && rn - ro == (got_n - got_o) - (naddr - oaddr);
                     } else {
-                        int32_t d = (int32_t)(rn - ro);
-                        if (d <= -0x1000000 || d >= 0x1000000) return 0;
+                        ok = same_addr(c, ro, rn, 0) ||
+                             (got_o && got_n && same_addr(c, got_o + ro, got_n + rn, 0));
                     }
+                    if (!ok) { g_same_code_fail = k; return 0; }
                 }
-                k += 4;
-            } else {
-                if (o[k] != n[k]) return 0;
-                k++;
-            }
-        }
-        pos = next;
-    }
-    return 1;
-}
-
-/* old code o (at oaddr) and new code n (at naddr) the same up to relocations: the frame setup
- * by same_prologue, then every instruction in lockstep (x86_step relocatable fields within
- * +-16 MiB, everything else byte for byte) */
-static int same_code(const Conv *c, uint32_t oaddr, const uint8_t *o, uint32_t naddr, const uint8_t *n, uint32_t len) {
-    uint32_t pl = prologue_len(o, len);
-    if (pl && !same_prologue(c, oaddr, o, naddr, n, pl)) { g_same_code_fail = 0; return 0; }
-    uint32_t pos = 0;
-    while (pos < len) {
-        uint32_t reloc[2];
-        int nreloc = 0;
-        uint32_t next = x86_step(o, len, pos, reloc, &nreloc);
-        if (!next) {
-            if (o[pos] != n[pos]) { g_same_code_fail = pos; return 0; }
-            pos++;
-            continue;
-        }
-        for (uint32_t k = pos; k < next;) {
-            int is_rel = (nreloc > 0 && k == reloc[0]) || (nreloc > 1 && k == reloc[1]);
-            if (is_rel && k + 4 <= next) {
-                int32_t d = (int32_t)(rd32(n + k) - rd32(o + k));
-                if (d <= -0x1000000 || d >= 0x1000000) { g_same_code_fail = k; return 0; }
                 k += 4;
             } else {
                 if (o[k] != n[k]) { g_same_code_fail = k; return 0; }
@@ -831,6 +825,19 @@ static int same_code(const Conv *c, uint32_t oaddr, const uint8_t *o, uint32_t n
         pos = next;
     }
     return 1;
+}
+
+/* the frame setups (prologue_len bytes) of an old and a new function the same: same_range, strict */
+static int same_prologue(const Conv *c, uint32_t oaddr, const uint8_t *o, uint32_t naddr, const uint8_t *n,
+                         uint32_t len, uint32_t flen) {
+    return same_range(c, oaddr, o, naddr, n, 0, len, flen, 1);
+}
+
+/* the whole function the same up to relocation (same_range), its frame setup strictly */
+static int same_code(const Conv *c, uint32_t oaddr, const uint8_t *o, uint32_t naddr, const uint8_t *n, uint32_t len) {
+    uint32_t pl = prologue_len(o, len);
+    return same_range(c, oaddr, o, naddr, n, 0, pl, len, 1) &&
+           same_range(c, oaddr, o, naddr, n, pl, len, len, 0);
 }
 
 /* does the old code have a call instruction ending right before a? */
@@ -854,7 +861,7 @@ static uint32_t callsite_map(Conv *c, const Sym *s, const Sym *n, const uint8_t 
     if (off < 5 || off > osz || oc[off - 5] != 0xE8) return 0;
     const uint8_t *nc = (const uint8_t *)(uintptr_t)n->addr;
     uint32_t pl = prologue_len(oc, osz);
-    if (!pl || pl > n->size || !same_prologue(c, s->addr, oc, n->addr, nc, pl)) return 0;
+    if (!pl || pl > n->size || !same_prologue(c, s->addr, oc, n->addr, nc, pl, osz)) return 0;
     uint32_t otgt = v + (uint32_t)rd32(oc + off - 4);
     int f, k = sym_at(&c->old, otgt, &f);
     const Sym *ot = NULL;
