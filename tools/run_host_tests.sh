@@ -774,8 +774,15 @@ suite_gameplay() {
     run_gp64 selector383 -Idecomp/include "$G/test/selector383_test.c" native/compilefix/func_00383DF8.c || return 1
     run_gp64 argorder -Idecomp/include "$G/test/argorder_test.c" native/compilefix/func_002A52D8.c \
         native/compilefix/func_00109D78.c || return 1
-    run_gp64 indirect_args -Idecomp/include "$G/test/indirect_args_test.c" native/compilefix/func_003103B4.c \
-        native/robust/func_00625804.c native/robust/func_0060BC9C.c native/robust/func_0063A680.c || return 1
+    # the decomp sources through tools/ptr32.py --native, as tools/link64.sh (run_tests.sh P32=1)
+    local P=$TMP/p32 f SRC=()
+    mkdir -p "$P"
+    for f in native/compilefix/func_003103B4.c native/robust/func_00625804.c native/robust/func_0060BC9C.c \
+             native/robust/func_0063A680.c; do
+        python3 tools/ptr32.py --native "$f" "$P/$(basename "$f")" || return 1
+        SRC+=(-I"$(dirname "$f")" "$P/$(basename "$f")")
+    done
+    run_gp64 indirect_args -Idecomp/include -include native/include/gptr.h "$G/test/indirect_args_test.c" "${SRC[@]}" || return 1
 }
 
 # --- 9. native/hot tests ---
