@@ -431,7 +431,8 @@ static void test_loader_append_stopped(void) {
     g_sim.run_enabled = 0;
     g_sim.list.req_used = 2;
     g_sim.list.req_run = 2;
-    g_sim.early_cb_fired = (g_sim.running && !g_sim.run_enabled && g_sim.list.req_run > 0);
+    g_sim.early_cb_fired = (g_sim.running && !g_sim.run_enabled &&
+                            g_sim.list.req_run > 0 && g_sim.list.irq_on_done);
     CHECK(g_sim.early_cb_fired == 1);
     g_sim.cur_thread = 2;
     idx = g_sim.list.req_used++;
@@ -450,7 +451,8 @@ static void test_loader_append_stopped(void) {
     g_sim.list.req_is_dma[0] = 0;
     g_sim.running = 1;
     g_sim.run_enabled = 0;
-    g_sim.early_cb_fired = (g_sim.running && !g_sim.run_enabled && g_sim.list.req_run > 0);
+    g_sim.early_cb_fired = (g_sim.running && !g_sim.run_enabled &&
+                            g_sim.list.req_run > 0 && g_sim.list.irq_on_done);
     CHECK(g_sim.early_cb_fired == 0);
     func_00601390();
     CHECK(g_sim.main_cbs == 3);

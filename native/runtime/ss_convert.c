@@ -556,34 +556,13 @@ static const uint8_t *old_code(const Conv *c, uint32_t start, uint32_t *size) {
  * `add $imm, %ebx` and GOT-relative data offsets: they all shift with the layout). A same-size
  * change of an instruction or a small constant can pass; it keeps the frame layout, which is
  * what resuming needs. */
-/* prologue: up to the first sub $imm8/$imm32, %esp (83 EC ib / 81 EC id) within 32 bytes */
-static uint32_t prologue_len(const uint8_t *code, uint32_t sz) {
-    for (uint32_t i = 0; i + 2 < 32 && i + 2 < sz; i++) {
-        if (code[i] == 0x83 && code[i + 1] == 0xEC) return i + 3 <= sz ? i + 3 : 0;
-        if (code[i] == 0x81 && code[i + 1] == 0xEC) return i + 6 <= sz ? i + 6 : 0;
-    }
-    return 0;
-}
-
-/* the prologues of an old and a new function the same, but for the immediate of `add $imm32, %reg`
- * (81 C0+r id, r != esp): the -fPIC GOT offset after `call 0; pop %ebx`, which changes whenever code
- * placed after the function grows (a later compilefix) without the frame changing. Everything that
- * shapes the frame (pushes, `sub $n, %esp`) must still match byte for byte. */
-static int same_prologue(const uint8_t *o, const uint8_t *n, uint32_t len) {
-    for (uint32_t i = 0; i < len; i++) {
-        if (i + 6 <= len && o[i] == 0x81 && n[i] == 0x81 && o[i + 1] == n[i + 1] &&
-            (o[i + 1] & 0xF8) == 0xC0 && (o[i + 1] & 7) != 4) { i += 5; continue; }
-        if (o[i] != n[i]) return 0;
-    }
-    return 1;
-}
-
 static uint32_t g_same_code_fail;   /* ALBW_SS_CONVERT_LOG: where the last failed same_code stopped */
 
 /* Lockstep x86-32 instruction length + relocatable 32-bit field locator (at most 2 fields per
  * instruction: disp32 and imm32/rel32/moffs32). Returns end offset > pos, or 0 if truncated.
- * Prefixes, opcodes, ModRM, SIB, disp8/16, imm8/16/rel8, and stack-pointer imm32 (81 mod=3 rm=4)
- * are never marked relocatable so stack-frame or opcode edits cannot pass as relocations. */
+ * Prefixes, opcodes, ModRM, SIB, disp8/16, imm8/16/rel8, stack-frame displacements (mod == 2
+ * with %esp/%ebp), mov $imm32, %esp (0xBC), and stack-pointer imm32 (81 mod=3 rm=4) are never
+ * marked relocatable so stack-frame or opcode edits cannot pass as relocations. */
 static uint32_t x86_step(const uint8_t *code, uint32_t len, uint32_t pos, uint32_t reloc[2], int *nreloc) {
     uint32_t p = pos;
     int p66 = 0, p67 = 0, npfx = 0;
@@ -649,7 +628,7 @@ static uint32_t x86_step(const uint8_t *code, uint32_t len, uint32_t pos, uint32
         else if (op == 0xA9) { imm = p66 ? 2 : 4; imm_reloc = !p66; }
     } else if (op < 0xC0) {
         if (op < 0xB8) imm = 1;
-        else { imm = p66 ? 2 : 4; imm_reloc = !p66; }
+        else { imm = p66 ? 2 : 4; imm_reloc = !p66 && op != 0xBC; }
     } else if (op < 0xD0) {
         if (op == 0xC0 || op == 0xC1 || op == 0xC6) { has_modrm = 1; imm = 1; }
         else if (op == 0xC2 || op == 0xCA) imm = 2;
@@ -672,21 +651,24 @@ static uint32_t x86_step(const uint8_t *code, uint32_t len, uint32_t pos, uint32
         if (p >= len) return 0;
         modrm = code[p++];
         uint8_t mod = modrm >> 6, rm = modrm & 7u;
-        int disp = 0;
+        int disp = 0, disp_reloc = 0;
         if (!p67) {
-            int sib_base5 = 0;
+            int base = (int)rm;
             if (mod != 3 && rm == 4u) {
                 if (p >= len) return 0;
                 uint8_t sib = code[p++];
-                sib_base5 = (sib & 7u) == 5u;
+                base = (int)(sib & 7u);
             }
-            if ((mod == 0 && (rm == 5u || sib_base5)) || mod == 2) disp = 4;
-            else if (mod == 1) disp = 1;
+            if ((mod == 0 && base == 5) || mod == 2) {
+                disp = 4;
+                /* mod==0 disp32 is an absolute address; mod==2 disp32(%esp/%ebp) is a stack-frame slot offset */
+                disp_reloc = (mod == 0) || (base != 4 && base != 5);
+            } else if (mod == 1) disp = 1;
         } else {
             if ((mod == 0 && rm == 6u) || mod == 2) disp = 2;
             else if (mod == 1) disp = 1;
         }
-        if (disp == 4 && *nreloc < 2) reloc[(*nreloc)++] = p;
+        if (disp == 4 && disp_reloc && *nreloc < 2) reloc[(*nreloc)++] = p;
         if ((uint32_t)disp > len - p) return 0;
         p += (uint32_t)disp;
         if (is_grpf && ((modrm >> 3) & 7u) <= 1u) imm = (op == 0xF6) ? 1 : (p66 ? 2 : 4);
@@ -697,10 +679,54 @@ static uint32_t x86_step(const uint8_t *code, uint32_t len, uint32_t pos, uint32
     return p + (uint32_t)imm;
 }
 
+/* prologue: up to the first sub $imm8/$imm32, %esp (83 EC ib / 81 EC id) within 32 bytes */
+static uint32_t prologue_len(const uint8_t *code, uint32_t sz) {
+    uint32_t pos = 0, reloc[2];
+    int nreloc;
+    while (pos + 2 < 32 && pos + 2 < sz) {
+        uint32_t next = x86_step(code, sz, pos, reloc, &nreloc);
+        if (!next) return 0;
+        if (next - pos == 3 && code[pos] == 0x83 && code[pos + 1] == 0xEC) return next;
+        if (next - pos == 6 && code[pos] == 0x81 && code[pos + 1] == 0xEC) return next;
+        pos = next;
+    }
+    return 0;
+}
+
+/* the prologues of an old and a new function the same, allowing relocated -fPIC GOT setup
+ * (`call __x86.get_pc_thunk.*` E8 rel32 and `add $imm32, %reg` 81 C0+r id, r != esp), which changes
+ * whenever surrounding code shifts without the frame changing. Everything that shapes the frame
+ * (pushes, `sub $n, %esp`) must still match byte for byte. */
+static int same_prologue(const uint8_t *o, const uint8_t *n, uint32_t len) {
+    uint32_t pos = 0;
+    while (pos < len) {
+        uint32_t reloc[2];
+        int nreloc = 0;
+        uint32_t next = x86_step(o, len, pos, reloc, &nreloc);
+        if (!next) {
+            if (o[pos] != n[pos]) return 0;
+            pos++;
+            continue;
+        }
+        int allow_rel = (next - pos == 5 && o[pos] == 0xE8) ||
+                        (next - pos == 6 && o[pos] == 0x81 && (o[pos + 1] & 0xF8u) == 0xC0u && (o[pos + 1] & 7u) != 4u);
+        for (uint32_t k = pos; k < next;) {
+            if (allow_rel && nreloc == 1 && k == reloc[0] && k + 4 <= next) {
+                int32_t d = (int32_t)(rd32(n + k) - rd32(o + k));
+                if (d <= -0x1000000 || d >= 0x1000000) return 0;
+                k += 4;
+            } else {
+                if (o[k] != n[k]) return 0;
+                k++;
+            }
+        }
+        pos = next;
+    }
+    return 1;
+}
+
 static int same_code(const Conv *c, const uint8_t *o, const uint8_t *n, uint32_t len) {
     (void)c;
-    uint32_t pl = prologue_len(o, len);
-    if (pl && !same_prologue(o, n, pl)) { g_same_code_fail = 0; return 0; }
     uint32_t pos = 0;
     while (pos < len) {
         uint32_t reloc[2];

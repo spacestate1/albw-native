@@ -447,6 +447,10 @@ enum {
     WRAP_REFUSE_PUSH_IN_NOP,
     WRAP_REFUSE_SUB_IMM32,
     WRAP_OK_PIC_GOT_9090,
+    WRAP_REFUSE_ESP_DISP,
+    WRAP_REFUSE_EBP_DISP,
+    WRAP_OK_PIC_CALL_PRE_SUB,
+    WRAP_CALLSITE_PIC_PRE_SUB,
 };
 
 /* Pre-wrap & post-wrap saved return addresses when func_004A12E0 is wrapped in native/wraps.txt
@@ -456,9 +460,12 @@ static void test_wrapped_decomp_return(int mode) {
     uint32_t cur_text = (uint32_t)(uintptr_t)cur_mem;
     static const uint32_t decomp_off = 0x500, helper_off_old = 0x800, helper_off_cur = 0x900;
     int is_post_wrap = (mode == WRAP_REFUSE_CHANGED_WRAPPER);
-    int unsym_callee = (mode == WRAP_REFUSE_OPCODE || mode == WRAP_REFUSE_PUSH_IN_NOP || mode == WRAP_REFUSE_SUB_IMM32);
+    int is_pic_pre_sub = (mode == WRAP_OK_PIC_CALL_PRE_SUB || mode == WRAP_CALLSITE_PIC_PRE_SUB);
+    int unsym_callee = (mode == WRAP_REFUSE_OPCODE || mode == WRAP_REFUSE_PUSH_IN_NOP ||
+                        mode == WRAP_REFUSE_SUB_IMM32 || mode == WRAP_REFUSE_ESP_DISP ||
+                        mode == WRAP_REFUSE_EBP_DISP || mode == WRAP_OK_PIC_CALL_PRE_SUB);
     uint32_t old_sz = is_post_wrap ? 0x40u : 0x124u;
-    uint32_t cur_decomp_sz = (mode == WRAP_CALLSITE_PRIO) ? 0x128u : 0x124u;
+    uint32_t cur_decomp_sz = (mode == WRAP_CALLSITE_PRIO || mode == WRAP_CALLSITE_PIC_PRE_SUB) ? 0x128u : 0x124u;
 
     Conv c;
     memset(&c, 0, sizeof c);
@@ -499,7 +506,9 @@ static void test_wrapped_decomp_return(int mode) {
                   is_post_wrap ? (cur_text + decomp_off) : (cur_text + helper_off_cur));
     cur_mem[0x20] = 0x89;   /* differs from old wrapper (and simulates swapped %ebp/%edi after call) */
 
-    uint32_t decomp_call_off = (mode == WRAP_CALLSITE_PRIO) ? 0x10u : 0x0Cu;
+    uint32_t old_call_off = is_pic_pre_sub ? 0x14u : 0x0Cu;
+    uint32_t decomp_call_off = (mode == WRAP_CALLSITE_PRIO) ? 0x10u
+                             : (mode == WRAP_CALLSITE_PIC_PRE_SUB) ? 0x18u : old_call_off;
     uint32_t decomp_target = unsym_callee ? (cur_text + decomp_off + 0x7011u)
                                           : (cur_text + helper_off_cur);
     fill_sym_code(cur_mem + decomp_off, 0x140, cur_decomp_sz,
@@ -509,7 +518,7 @@ static void test_wrapped_decomp_return(int mode) {
     static uint8_t rec[8 + 0x124] __attribute__((aligned(4)));
     memcpy(rec, &(uint32_t){TEXT_AT}, 4);
     memcpy(rec + 4, &old_sz, 4);
-    fill_sym_code(rec + 8, old_sz, old_sz, 0x10, TEXT_AT, 0x0C, old_target);
+    fill_sym_code(rec + 8, old_sz, old_sz, 0x10, TEXT_AT, old_call_off, old_target);
     if (mode == WRAP_REFUSE_OPCODE) cur_mem[decomp_off + 8] ^= 0xFF; /* NOP 0x90 -> 0x6F */
     if (mode == WRAP_REFUSE_PUSH_IN_NOP) cur_mem[decomp_off + 6] = 0x53; /* NOP -> push %ebx */
     if (mode == WRAP_REFUSE_SUB_IMM32) {
@@ -527,16 +536,38 @@ static void test_wrapped_decomp_return(int mode) {
         memcpy(rec + 8 + 0x14, p0, 12);
         memcpy(cur_mem + decomp_off + 0x14, p1, 12);
     }
+    if (mode == WRAP_REFUSE_ESP_DISP) {
+        static const uint8_t e0[7] = {0x8B, 0x84, 0x24, 0x00, 0x01, 0x00, 0x00}; /* mov 0x100(%esp), %eax */
+        static const uint8_t e1[7] = {0x8B, 0x84, 0x24, 0x08, 0x01, 0x00, 0x00}; /* mov 0x108(%esp), %eax */
+        memcpy(rec + 8 + 0x24, e0, 7);
+        memcpy(cur_mem + decomp_off + 0x24, e1, 7);
+    }
+    if (mode == WRAP_REFUSE_EBP_DISP) {
+        static const uint8_t b0[6] = {0x8B, 0x85, 0x00, 0xFF, 0xFF, 0xFF}; /* mov -0x100(%ebp), %eax */
+        static const uint8_t b1[6] = {0x8B, 0x85, 0xF8, 0xFE, 0xFF, 0xFF}; /* mov -0x108(%ebp), %eax */
+        memcpy(rec + 8 + 0x24, b0, 6);
+        memcpy(cur_mem + decomp_off + 0x24, b1, 6);
+    }
+    if (is_pic_pre_sub) {
+        /* push %ebp; mov %esp, %ebp; push %ebx; call rel32; add $imm32, %ebx; sub $0x10, %esp */
+        static const uint8_t pic0[18] = {0x55, 0x89, 0xE5, 0x53, 0xE8, 0x00, 0x10, 0x00, 0x00,
+                                         0x81, 0xC3, 0x90, 0x90, 0x00, 0x00, 0x83, 0xEC, 0x10};
+        static const uint8_t pic1[18] = {0x55, 0x89, 0xE5, 0x53, 0xE8, 0x00, 0x10, 0x02, 0x00,
+                                         0x81, 0xC3, 0xA0, 0x90, 0x02, 0x00, 0x83, 0xEC, 0x10};
+        memcpy(rec + 8, pic0, sizeof pic0);
+        memcpy(cur_mem + decomp_off, pic1, sizeof pic1);
+    }
     c.old.code = rec;
     c.old.code_n = 8 + old_sz;
 
     uint8_t slot[4];
-    uint32_t v = TEXT_AT + 0x11, w = map_word(&c, slot, v, P_STACK);
-    if (mode == WRAP_OK_SIZED || mode == WRAP_OK_UNSIZED || mode == WRAP_OK_PIC_GOT_9090) {
-        CHECK_EQ(w, cur_text + decomp_off + 0x11, "pre-wrap return mapped to __decomp");
+    uint32_t v = TEXT_AT + old_call_off + 5u, w = map_word(&c, slot, v, P_STACK);
+    if (mode == WRAP_OK_SIZED || mode == WRAP_OK_UNSIZED ||
+        mode == WRAP_OK_PIC_GOT_9090 || mode == WRAP_OK_PIC_CALL_PRE_SUB) {
+        CHECK_EQ(w, cur_text + decomp_off + old_call_off + 5u, "pre-wrap return mapped to __decomp");
         CHECK_EQ(c.err, 0, "no refusal for __decomp match");
-    } else if (mode == WRAP_CALLSITE_PRIO) {
-        CHECK_EQ(w, cur_text + decomp_off + decomp_call_off + 5, "ret-decomp-callsite beats wrapper");
+    } else if (mode == WRAP_CALLSITE_PRIO || mode == WRAP_CALLSITE_PIC_PRE_SUB) {
+        CHECK_EQ(w, cur_text + decomp_off + decomp_call_off + 5u, "ret-decomp-callsite beats wrapper");
         CHECK_EQ(c.err, 0, "no refusal for ret-decomp-callsite");
     } else {
         CHECK_EQ(w, v, "divergent wrapped return refused");
@@ -569,6 +600,10 @@ int main(void) {
     test_wrapped_decomp_return(WRAP_REFUSE_PUSH_IN_NOP);
     test_wrapped_decomp_return(WRAP_REFUSE_SUB_IMM32);
     test_wrapped_decomp_return(WRAP_OK_PIC_GOT_9090);
+    test_wrapped_decomp_return(WRAP_REFUSE_ESP_DISP);
+    test_wrapped_decomp_return(WRAP_REFUSE_EBP_DISP);
+    test_wrapped_decomp_return(WRAP_OK_PIC_CALL_PRE_SUB);
+    test_wrapped_decomp_return(WRAP_CALLSITE_PIC_PRE_SUB);
 #endif
     if (fails) {
         fprintf(stderr, "ss_convert_test (%d-bit): %d of %d checks FAILED\n", (int)(sizeof(void *) * 8), fails, checks);
