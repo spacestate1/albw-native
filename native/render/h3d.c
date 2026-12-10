@@ -628,13 +628,24 @@ static void ibuf_upload(Ibuf *b) {
         memcpy(b->shadow, src, n);
         src = b->shadow;
     }
-    if (!b->ibo) glGenBuffers(1, &b->ibo);
+    int fresh = !b->ibo;
+    if (fresh) glGenBuffers(1, &b->ibo);
+    if (!b->ibo) return;   /* no name: never specify through whatever is bound (dirty: asked for again) */
     glBindVertexArray(0);
     /* specified through GL_COPY_WRITE_BUFFER: GL_ELEMENT_ARRAY_BUFFER is VAO state, and binding / specifying it
        with VAO 0 is an error on desktop GL 3.3 core (draw() binds it inside the layout's VAO) */
     GLint prev_cw = 0;   /* context state: the binding found is put back (the upload leaves no trace in it) */
     glGetIntegerv(0x8F37 /* GL_COPY_WRITE_BUFFER (binding) */, &prev_cw);
     glBindBuffer(0x8F37 /* GL_COPY_WRITE_BUFFER */, b->ibo);
+    if (fresh) {   /* a rejected first bind keeps prev_cw bound (another GL user's buffer): nothing is specified */
+        GLint cur = 0;
+        glGetIntegerv(0x8F37, &cur);
+        if ((GLuint)cur != b->ibo) {
+            glDeleteBuffers(1, &b->ibo);
+            b->ibo = 0;
+            return;
+        }
+    }
     glBufferData(0x8F37, (GLsizeiptr)n, src, GL_STATIC_DRAW);
     glBindBuffer(0x8F37, (GLuint)prev_cw);
     b->dirty = 0;
@@ -1029,6 +1040,7 @@ static void draw(const ROp *op) {
     /* frame interpolation on: a buffer uploaded before it has no host copy yet - upload it once more */
     int need_sh = shadow_on();
     if (ib->dirty || dyn || (need_sh && !ib->shadow)) ibuf_upload(ib);
+    if (!ib->ibo) { pthread_mutex_unlock(&g_mx); g_st.dropped++; return; }   /* no index buffer object (ibuf_upload) */
     if (v->dirty || dyn || v->verts < ib->max_index + 1 || (need_sh && !vsh_find(v)))
         vtx_upload(v, v->verts > ib->max_index + 1 && !v->dirty && !dyn ? v->verts : ib->max_index + 1);
     /* the model's own program: the material's DefaultShader variant, unless a shader bind of an

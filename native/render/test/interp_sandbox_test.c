@@ -52,7 +52,8 @@
  *      exactly restored after a seed snapshot and after a replay: the next canonical frame is identical (fork).
  *  20. a cube draw's paired render-target binding is a graph read (its twin is made) and never its own attachment.
  *  21. each replay-side GL error check on its own (seed copy, replayed blit, the end-of-replay check).
- *  22. every replay (run_b): no parameter of a non-replay texture written, no sampler left bound.
+ *  22. every replay (run_b): no parameter of a non-replay texture written, no sampler left bound, every VAO the
+ *      replay did not create (VAO 0 included) exactly as found.
  *  23. reviewer probes, each as a differential run (fork) where canonical output matters - draw trace, display /
  *      surface content, every texture entry's content + raw parameters and the name-normalised GL context state
  *      must be identical with and without the capture / replay: a program-binary save draining a rejected draw's
@@ -62,6 +63,9 @@
  *      is re-uploaded (nothing bound is deleted); the cube-pair query's active-unit restore; a rejected block copy.
  *      The mock samples with the bound sampler object's state when there is one, else the texture's (effective
  *      level range, border colour only with CLAMP_TO_BORDER), cube maps included.
+ *  24. closure re-check: a rejected first bind of every fresh name the interpolation paths bind (scan-out texture /
+ *      framebuffer, staging buffer, replay VAO or no VAO name, H3D index buffer, combined framebuffer) writes
+ *      nothing through what stays bound. No FBO attachment is ever re-pointed (g_reattach).
  */
 #define _GNU_SOURCE
 #include "../render.h"
@@ -127,10 +131,11 @@ typedef struct {
     int bound_once;          /* bound at least once (a fresh name's first bind is the rejectable one) */
 } MTex;
 typedef struct { int alive, replay; GLuint color, depth; int draw_none, read_none; int bound_once; } MFbo;
-typedef struct { int alive, replay; uint8_t *b; size_t n; } MBuf;
+typedef struct { int alive, replay; uint8_t *b; size_t n; int bound_once; } MBuf;
 typedef struct {
     int en[16]; GLuint buf[16]; size_t off[16]; GLsizei stride[16]; GLint cnt[16]; GLenum type[16];
     GLuint ebo;
+    int alive, replay, bound_once;   /* (not part of what a draw fetches: vao_hash covers en..ebo) */
 } MVao;
 typedef struct { uint64_t u[32]; int set[32]; GLint fog0; GLint tc[4]; } MProg;   /* tc: texcfg as uploaded */
 
@@ -168,6 +173,11 @@ static int g_inject_genbuf_zero;        /* next glGenBuffers: no name (0) and GL
 static int g_inject_fence_err;          /* next glFenceSync: no sync object and GL_OUT_OF_MEMORY */
 static int g_inject_gensamp_err;        /* next glGenSamplers: names given, GL_OUT_OF_MEMORY raised */
 static unsigned g_copy_write_specs;   /* glBuffer(Sub)Data through GL_COPY_WRITE_BUFFER (not VAO state) */
+/* closure re-check injections */
+static int g_inject_fresh_cw_bind;      /* the next first bind of a fresh buffer name to GL_COPY_WRITE_BUFFER: rejected */
+static int g_inject_genvao_zero;        /* next glGenVertexArrays: no name (0) and GL_OUT_OF_MEMORY */
+static int g_inject_fresh_vao_bind;     /* the next first bind of a fresh VAO name: GL_INVALID_OPERATION, unchanged */
+static unsigned g_reattach;   /* an FBO attachment re-pointed at another texture (the renderer attaches once per FBO) */
 static GLint g_max_tex = 64;       /* GL_MAX_TEXTURE_SIZE */
 
 static struct {
@@ -524,7 +534,12 @@ static GLuint *buf_binding(GLenum t) {
     }
     return NULL;
 }
-static void mk_glBindBuffer(GLenum t, GLuint b) { GLuint *p = buf_binding(t); if (p) *p = b; }
+static void mk_glBindBuffer(GLenum t, GLuint b) {
+    if (g_inject_fresh_cw_bind && t == 0x8F37 && b && b < MAXN && !g_buf[b].bound_once) { g_inject_fresh_cw_bind = 0; g_gl_error = 0x0502; return; }
+    if (b && b < MAXN) g_buf[b].bound_once = 1;
+    GLuint *p = buf_binding(t);
+    if (p) *p = b;
+}
 static void note_write_buf(GLuint b) {
     if (in_replay()) { if (g_buf[b].replay) g_replay_writes++; else g_live_writes++; }
 }
@@ -577,9 +592,32 @@ static GLboolean mk_UnmapBuffer(GLenum t) {
     return ok;
 }
 static void mk_glGenVertexArrays(GLsizei n, GLuint *ids) {
-    for (GLsizei i = 0; i < n; i++) { GLuint v = new_name(); memset(&g_vao[v], 0, sizeof g_vao[v]); ids[i] = v; }
+    if (g_inject_genvao_zero) {
+        g_inject_genvao_zero = 0;
+        for (GLsizei i = 0; i < n; i++) ids[i] = 0;
+        g_gl_error = 0x0505;
+        return;
+    }
+    for (GLsizei i = 0; i < n; i++) {
+        GLuint v = new_name();
+        memset(&g_vao[v], 0, sizeof g_vao[v]);
+        g_vao[v].alive = 1;
+        g_vao[v].replay = in_replay();
+        ids[i] = v;
+    }
 }
-static void mk_glBindVertexArray(GLuint v) { G.vao = v < MAXN ? v : 0; }
+static void mk_glBindVertexArray(GLuint v) {
+    if (g_inject_fresh_vao_bind && v && v < MAXN && !g_vao[v].bound_once) { g_inject_fresh_vao_bind = 0; g_gl_error = 0x0502; return; }
+    if (v && v < MAXN) g_vao[v].bound_once = 1;
+    G.vao = v < MAXN ? v : 0;
+}
+/* every VAO the replay did not create (VAO 0 - a real object on GLES - included): what it holds */
+static uint64_t vao_hash(void) {
+    uint64_t h = 23;
+    for (GLuint v = 0; v < g_next_id && v < MAXN; v++)
+        if (!v || (g_vao[v].alive && !g_vao[v].replay)) h = h_mix(h_bytes(h, &g_vao[v], offsetof(MVao, alive)), v);
+    return h;
+}
 static void mk_glVertexAttribPointer(GLuint i, GLint s, GLenum t, GLboolean n, GLsizei st, const void *p) {
     U(n);
     if (i >= 16) return;
@@ -677,8 +715,9 @@ static void mk_glFramebufferTexture2D(GLenum t, GLenum a, GLenum tt, GLuint tex,
     U(tt); U(l);
     GLuint f = t == 0x8CA8 ? G.read_fbo : G.draw_fbo;
     if (!f || f >= MAXN) return;
-    if (a == 0x8CE0) g_fbo[f].color = tex;
-    else g_fbo[f].depth = tex;   /* DEPTH_STENCIL / DEPTH */
+    GLuint *att = a == 0x8CE0 ? &g_fbo[f].color : &g_fbo[f].depth;   /* else DEPTH_STENCIL / DEPTH */
+    if (*att && *att != tex) g_reattach++;
+    *att = tex;
 }
 /* desktop GL 3.3 core rules the renderer meets: no attachment at all -> INCOMPLETE_MISSING_ATTACHMENT; no colour
    attachment while the draw / read buffer still names COLOR_ATTACHMENT0 -> INCOMPLETE_DRAW / READ_BUFFER (GLES 3
@@ -1292,6 +1331,7 @@ static int no_replay_bound(void) {
     if ((G.draw_fbo && g_fbo[G.draw_fbo].replay) || (G.read_fbo && g_fbo[G.read_fbo].replay)) return 0;
     return 1;
 }
+static int g_b_out_w = 400, g_b_out_h = 240;   /* the replay's scan-out size */
 static InterpStatus run_b(InterpFallback *why) {
     g_live_writes = g_replay_writes = g_b_draws = 0;
     g_hook_calls = 0;
@@ -1299,8 +1339,11 @@ static InterpStatus run_b(InterpFallback *why) {
     g_live_param_writes = 0;
     GLuint samp0[8];
     memcpy(samp0, G.samp, sizeof samp0);
-    InterpStatus s = interp_replay_frame(1.0f, 400, 240, why);
+    uint64_t vao0 = vao_hash();
+    InterpStatus s = interp_replay_frame(1.0f, g_b_out_w, g_b_out_h, why);
     g_in_b = 0;
+    /* every VAO the replay did not create: exactly as found */
+    CHECK(vao_hash() == vao0);
     CHECK(g_live_param_writes == 0);   /* the replay never writes a parameter of an object canonical uses */
     /* nor changes a unit's sampler binding: each is put back exactly (canonical binds none; a foreign one stays) */
     for (int u = 0; u < 8; u++) CHECK(G.samp[u] == samp0[u]);
@@ -2667,7 +2710,7 @@ static uint64_t gstate_hash(void) {   /* the GL context state, names replaced by
     h = h_mix(h, x.read_fbo && x.read_fbo < MAXN ? tex_content(g_fbo[x.read_fbo].color) : 0);
     x.draw_fbo = x.read_fbo = x.prog = x.vao = x.array_buf = x.copy_write_buf = 0;
     memset(x.ga, 0, sizeof x.ga);
-    return h_bytes(h, &x, sizeof x);   /* the active unit and every other piece of state as is */
+    return h_bytes(h, &x, sizeof x);   /* the active unit and every other piece of state as is */   /* the active unit and every other piece of state as is */
 }
 static void diff_run(void (*scen)(int), int n, DResult *out) {
     DResult *m = mmap(NULL, (size_t)n * sizeof *m, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
@@ -3076,13 +3119,17 @@ static void scen_first_replay(int v) {
     if (v == 1) g_inject_fresh_bind_unit = 4 + 1;   /* FL_LUT_UNIT: the replay LUT texture's first bind */
     if (v == 2) g_inject_fresh_bind_unit = 6 + 1;   /* FOG_LUT_UNIT */
     if (v == 3) g_inject_gensamp_err = 1;           /* the replay samplers: names, and GL_OUT_OF_MEMORY */
-    if (v >= 4) g_inject_fresh_fbo_bind = v - 4;    /* each fresh framebuffer the replay binds, in turn */
-    InterpStatus s = replay_exact(top, &why);
-    int hit = v && !g_inject_fresh_bind_unit && !g_inject_gensamp_err && g_inject_fresh_fbo_bind == -1;
+    if (v >= 4 && v < 12) g_inject_fresh_fbo_bind = v - 4;   /* each fresh framebuffer the replay binds, in turn */
+    if (v == 12) g_inject_genvao_zero = 1;          /* the replay VAO: no name (GLES: VAO 0 is a real object) */
+    if (v == 13) g_inject_fresh_vao_bind = 1;       /* the replay VAO's first bind (the previous VAO stays bound) */
+    InterpStatus s = replay_exact(top, &why);   /* run_b: VAO 0 and every canonical VAO untouched */
+    int hit = v && !g_inject_fresh_bind_unit && !g_inject_gensamp_err && g_inject_fresh_fbo_bind == -1 &&
+              !g_inject_genvao_zero && !g_inject_fresh_vao_bind;
     g_inject_fresh_bind_unit = 0;
     g_inject_gensamp_err = 0;
     g_inject_fresh_fbo_bind = -1;
-    if (v && v < 4) CHECK(hit);
+    g_inject_genvao_zero = g_inject_fresh_vao_bind = 0;
+    if (v && (v < 4 || v >= 12)) CHECK(hit);
     if (hit) CHECK(s == INTERP_CANONICAL);
     if (!v) CHECK(s == INTERP_REPLAYED);
     CHECK(tex_content(fl0) == flc && tex_content(fog0) == fogc);   /* the canonical LUTs untouched */
@@ -3094,7 +3141,7 @@ static void scen_first_replay(int v) {
     render_frame_end();
 }
 static void test_r4_first_replay(void) {
-    enum { N = 12 };
+    enum { N = 14 };
     DResult r[N];
     diff_run(scen_first_replay, N, r);
     diff_same(r, N, "scen_first_replay");
@@ -3180,6 +3227,123 @@ static void test_r4_h3d_copy_write(void) {
     render_frame_end();
 }
 
+
+/* ================================================================== closure re-check regressions (review 4) */
+
+/* CRITICAL: the replay's scan-out texture / framebuffer re-made at a new output size. A rejected first bind of either
+   specifies / attaches nothing through what stays bound - unit 0: the canonical texture entry (g_tex1) the replay's
+   last draw sampled (run_b: no parameter write; the object's content and later canonical samples the same); the
+   previous framebuffer: a replay twin's (no re-attachment). The replay falls back */
+static void scen_scanout_bind(int v) {
+    InterpFallback why;
+    RTexUnit u0 = tex_unit(g_tex1, 16, 16);
+    aux_frame_begin(400);
+    draw_units_into(g_aux2, &u0, NULL);   /* the replay's last draw: g_tex1's object on unit 0 */
+    top_transfer_of(g_aux2);
+    CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 1);
+    uint64_t top = top_now();
+    CHECK(replay_exact(top, &why) == INTERP_REPLAYED);   /* twins, combined framebuffers and scan-out made */
+    unsigned ra = g_reattach;
+    g_b_out_w = 200; g_b_out_h = 120;   /* a new scan-out size: its texture and framebuffer are made again */
+    if (v == 1) g_inject_fresh_bind_unit = 0 + 1;
+    if (v == 2) g_inject_fresh_fbo_bind = 0;
+    InterpStatus s = replay_exact(top, &why);
+    CHECK(g_inject_fresh_bind_unit == 0 && g_inject_fresh_fbo_bind == -1);   /* the scan-out's binds were the ones hit */
+    g_inject_fresh_bind_unit = 0;
+    g_inject_fresh_fbo_bind = -1;
+    CHECK(v ? s == INTERP_CANONICAL : s == INTERP_REPLAYED);
+    CHECK(g_reattach == ra);
+    CHECK(replay_exact(top, &why) == INTERP_REPLAYED);   /* recovers at the new size */
+    g_b_out_w = 400; g_b_out_h = 240;
+    render_frame_end();
+    draw_units_into(g_main, &u0, NULL);   /* canonical samples g_tex1's object afterwards */
+    render_set_texconfig(0, 0);
+    render_frame_end();
+}
+static void test_rc_scanout_bind(void) {
+    DResult r[3];
+    diff_run(scen_scanout_bind, 3, r);
+    diff_same(r, 3, "scen_scanout_bind");
+}
+
+/* CRITICAL: a rejected first bind of a fresh staging buffer while another GL user's buffer is bound to
+   GL_COPY_WRITE_BUFFER: that buffer is never re-specified (it keeps its 7 bytes), its binding stays, the bind's error
+   is taken by the upload (the next capture is eligible) */
+static void test_rc_staging_bind(void) {
+    InterpFrameInfo fi;
+    InterpFallback why;
+    static const uint8_t foreign[7] = {1, 2, 3, 4, 5, 6, 7};
+    GLuint fb = 0;
+    mk_glGenBuffers(1, &fb);
+    mk_glBindBuffer(0x8F37, fb);
+    mk_glBufferData(0x8F37, 7, foreign, 0x88E4);
+    interp_reset();   /* frame-owned buffers retired: the next seal names new ones */
+    aux_frame_begin(410);
+    top_transfer_of(g_aux);
+    g_inject_fresh_cw_bind = 1;
+    CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 0);
+    CHECK(g_inject_fresh_cw_bind == 0);
+    CHECK(interp_debug_frame_info(0, &fi) && !fi.eligible);
+    CHECK(G.copy_write_buf == fb && g_buf[fb].n == 7 && !memcmp(g_buf[fb].b, foreign, 7));
+    CHECK(g_gl_error == 0);
+    render_frame_end();
+    aux_frame_begin(411);   /* recovers */
+    top_transfer_of(g_aux);
+    CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 1);
+    CHECK(replay_exact(top_now(), &why) == INTERP_REPLAYED);
+    CHECK(G.copy_write_buf == fb && g_buf[fb].n == 7 && !memcmp(g_buf[fb].b, foreign, 7));
+    mk_glBindBuffer(0x8F37, 0);
+    render_frame_end();
+}
+
+/* (same class, H3D) the process's first model index buffer, specified through GL_COPY_WRITE_BUFFER while another GL
+   user's buffer is bound there: a rejected first bind re-specifies nothing (the foreign buffer keeps its 7 bytes and
+   its binding), the draw is dropped, and the next frame uploads and draws it */
+static void scen_h3d_ibo_bind(int v) {
+    static const uint8_t foreign[7] = {7, 6, 5, 4, 3, 2, 1};
+    GLuint fb = 0;
+    mk_glGenBuffers(1, &fb);
+    mk_glBindBuffer(0x8F37, fb);
+    mk_glBufferData(0x8F37, 7, foreign, 0x88E4);
+    H3dStats st0 = h3d_stats();
+    g_inject_fresh_cw_bind = v;
+    game_frame(0);   /* not captured: the only GL_COPY_WRITE_BUFFER bind is the H3D index upload */
+    CHECK(g_inject_fresh_cw_bind == 0);
+    CHECK(G.copy_write_buf == fb && g_buf[fb].n == 7 && !memcmp(g_buf[fb].b, foreign, 7));
+    H3dStats st1 = h3d_stats();
+    CHECK(st1.dropped - st0.dropped == (unsigned)v);
+    (void)mk_glGetError();
+    render_frame_end();
+    game_frame(0);
+    CHECK(G.copy_write_buf == fb && g_buf[fb].n == 7 && !memcmp(g_buf[fb].b, foreign, 7));
+    CHECK(h3d_stats().dropped == st1.dropped);   /* uploaded and drawn */
+    render_frame_end();
+}
+static void test_rc_h3d_ibo_bind(void) {
+    if (!g_h3d_on) return;
+    DResult r[2];
+    diff_run(scen_h3d_ibo_bind, 2, r);   /* forked: each child's first index upload is a fresh name's */
+}
+
+/* (same class, canonical) a fresh combined colour + depth framebuffer whose first bind is rejected: nothing is attached
+   through the framebuffer still bound (the previous target's), and it is never cached */
+static uint8_t g_rc_c[TOP_W * TOP_H * 4], g_rc_d[TOP_W * TOP_H * 4];
+static void test_rc_combined_fbo_bind(void) {
+    draw_quad((uintptr_t)g_main, 0, 0, 0);   /* the bound framebuffer: g_main's */
+    unsigned ra = g_reattach;
+    GLuint mf = G.draw_fbo, mc = g_fbo[mf].color, md = g_fbo[mf].depth;
+    g_inject_fresh_fbo_bind = 2;   /* g_rc_c's, g_rc_d's (surface_alloc), then the combined one */
+    draw_quad((uintptr_t)g_rc_c, (uintptr_t)g_rc_d, 1, 1);
+    CHECK(g_inject_fresh_fbo_bind == -1);
+    g_inject_fresh_fbo_bind = -1;
+    CHECK(g_reattach == ra && g_fbo[mf].color == mc && g_fbo[mf].depth == md);
+    (void)mk_glGetError();   /* the rejected bind's error (no capture open) */
+    draw_quad((uintptr_t)g_rc_c, (uintptr_t)g_rc_d, 1, 1);   /* made again: complete */
+    CHECK(G.draw_fbo && G.draw_fbo != mf && g_fbo[G.draw_fbo].color && g_fbo[G.draw_fbo].depth);
+    render_frame_end();
+}
+
+
 /* 7. telemetry */
 static void test_perf(void) {
     InterpPerf p;
@@ -3251,6 +3415,7 @@ static int run_suite(void) {
     for (size_t i = 0; i < sizeof g_tex2; i++) g_tex2[i] = (uint8_t)(i * 13 + 1);
 
     test_r4_first_replay();   /* forks: each child's replay is its process's first */
+    test_rc_h3d_ibo_bind();   /* forks: each child's first H3D index upload */
     test_sandbox_and_exactness();
     test_c_identical_without_b();
     test_uncaptured_dependencies();
@@ -3291,12 +3456,16 @@ static int run_suite(void) {
     test_r4_fog();
     test_r4_error_leaks();
     test_r4_h3d_copy_write();
+    test_rc_scanout_bind();
+    test_rc_staging_bind();
+    test_rc_combined_fbo_bind();
     test_perf();
 
     /* the strict profile held throughout */
     CHECK(g_core_violations == 0);
     CHECK(g_es_violations == 0);
     CHECK(g_incomplete == 0);
+    CHECK(g_reattach == 0);
 
     remove(g_cache_paths[0]);
     remove(g_cache_paths[1]);

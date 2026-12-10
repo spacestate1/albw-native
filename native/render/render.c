@@ -410,6 +410,17 @@ static void bind_vao(GLuint vao) {
     g_gl_vao = vao;
     g_gl_vao_valid = true;
 }
+/* as tex2d_first_bind_ok: a fresh VAO name's first bind, checked by a binding query before any attribute pointer /
+   enable is written through it (a rejected bind keeps the previous VAO - canonical's, H3D's, or VAO 0 on GLES) */
+static bool vao_first_bind_ok(GLuint name) {
+    if (!name) return false;
+    bind_vao(name);
+    GLint cur = 0;
+    glGetIntegerv(0x85B5 /* GL_VERTEX_ARRAY_BINDING */, &cur);
+    if ((GLuint)cur == name) return true;
+    g_gl_vao_valid = false;
+    return false;
+}
 
 static void invalidate_frag_gl(void) {
     g_frag_gl.valid = false;
@@ -1991,6 +2002,7 @@ static void (GLPCS *rgl_read_buffer)(GLenum);   /* desktop GL 3.3 / GLES 3: dept
    parameters of objects the canonical renderer also uses - and the texture-level query it validates against */
 static void (GLPCS *rgl_gen_samplers)(GLsizei, GLuint *);
 static void (GLPCS *rgl_bind_sampler)(GLuint, GLuint);
+static void (GLPCS *rgl_delete_vaos)(GLsizei, const GLuint *);
 static void (GLPCS *rgl_sampler_i)(GLuint, GLenum, GLint);
 static void (GLPCS *rgl_sampler_f)(GLuint, GLenum, GLfloat);
 static void (GLPCS *rgl_sampler_fv)(GLuint, GLenum, const GLfloat *);
@@ -2139,6 +2151,7 @@ int render_ready(void) {
     rgl_read_buffer = (void (GLPCS *)(GLenum))SDL_GL_GetProcAddress("glReadBuffer");
     rgl_gen_samplers = (void (GLPCS *)(GLsizei, GLuint *))SDL_GL_GetProcAddress("glGenSamplers");
     rgl_bind_sampler = (void (GLPCS *)(GLuint, GLuint))SDL_GL_GetProcAddress("glBindSampler");
+    rgl_delete_vaos = (void (GLPCS *)(GLsizei, const GLuint *))SDL_GL_GetProcAddress("glDeleteVertexArrays");
     rgl_sampler_i = (void (GLPCS *)(GLuint, GLenum, GLint))SDL_GL_GetProcAddress("glSamplerParameteri");
     rgl_sampler_f = (void (GLPCS *)(GLuint, GLenum, GLfloat))SDL_GL_GetProcAddress("glSamplerParameterf");
     rgl_sampler_fv = (void (GLPCS *)(GLuint, GLenum, const GLfloat *))SDL_GL_GetProcAddress("glSamplerParameterfv");
@@ -2370,7 +2383,11 @@ static GLuint fbo_for(Surface *c, Surface *d) {
     }
     FboEnt e = {0, c, d};
     glGenFramebuffers(1, &e.fbo);
-    bind_fbo(e.fbo);
+    if (!e.fbo) return 0;   /* draws dropped; asked for again next time */
+    if (!fbo_first_bind_ok(e.fbo)) {   /* never attached through the previous binding (R.cur_fbo), never cached */
+        rglDeleteFramebuffers(1, &e.fbo);
+        return 0;
+    }
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, c->tex, 0);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, d->tex, 0);
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) rlog("combined FBO incomplete");
@@ -6274,7 +6291,16 @@ __attribute__((noinline)) int render_replay_begin(void) {
     fraglight_replay_begin();
     gl_shadow_invalidate_all();
     g_gl_rvao_enabled_valid = false;
-    if (!R.replay_vao) glGenVertexArrays(1, &R.replay_vao);
+    if (!R.replay_vao) {
+        /* no name (GLES: VAO 0 is a real object) or a rejected first bind (the previous VAO stays bound): nothing is
+           written through it - every replay draw and the scan-out refuse without a replay VAO, and the error stays
+           pending for render_replay_end's drain */
+        glGenVertexArrays(1, &R.replay_vao);
+        if (R.replay_vao && !vao_first_bind_ok(R.replay_vao)) {
+            if (rgl_delete_vaos) rgl_delete_vaos(1, &R.replay_vao);
+            R.replay_vao = 0;
+        }
+    }
     return 1;   /* the render lock stays held until render_replay_end */
 }
 
@@ -6515,6 +6541,7 @@ __attribute__((noinline)) int render_replay_draw(const InterpDraw *d, const uint
     bool arrays = false;
     for (int i = 0; i < RENDER_MAX_ATTRIBS; i++) arrays |= d->attr[i].enabled != 0;
     if ((arrays && !vbo) || (d->kind != INTERP_DRAW_ARRAYS && !ibo)) return 0;
+    if (!R.replay_vao) return 0;   /* never VAO 0 (GLES: a real, shared object) nor another one */
     bind_vao(R.replay_vao);
     glBindBuffer(GL_ARRAY_BUFFER, vbo);
     for (int i = 0; i < RENDER_MAX_ATTRIBS; i++) {
@@ -6554,7 +6581,7 @@ void render_replay_set_output(int screen, uintptr_t twin) { R.replay_disp[screen
 __attribute__((noinline)) int render_replay_scanout(int screen, int w, int h) {
     screen &= 1;
     Surface *src = R.replay_disp[screen];
-    if (!R.replaying || !src || w <= 0 || h <= 0) return 0;
+    if (!R.replaying || !src || w <= 0 || h <= 0 || !R.replay_vao) return 0;
     __typeof__(R.replay_screen[0]) *rs = &R.replay_screen[screen];
     if (!rs->tex || rs->w != w || rs->h != h) {
         if (rs->fbo) interp_retire_fbo(rs->fbo);
@@ -6563,17 +6590,24 @@ __attribute__((noinline)) int render_replay_scanout(int screen, int w, int h) {
         rs->w = rs->h = 0;
         glGenTextures(1, &rs->tex);
         if (!rs->tex) return 0;   /* never re-specify the default texture */
-        bind_tex2d(0, rs->tex);
+        if (!tex2d_first_bind_ok(0, rs->tex)) {   /* never specified through unit 0's previous (canonical) binding */
+            glDeleteTextures(1, &rs->tex);
+            rs->tex = 0;
+            return 0;
+        }
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         glGenFramebuffers(1, &rs->fbo);
-        if (rs->fbo) {   /* never bind 0: the default framebuffer is the window's */
-            bind_fbo(rs->fbo);
-            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, rs->tex, 0);
+        /* never bind 0 (the default framebuffer is the window's); a rejected first bind keeps the previous framebuffer
+           bound: nothing is attached through it */
+        if (rs->fbo && !fbo_first_bind_ok(rs->fbo)) {
+            rglDeleteFramebuffers(1, &rs->fbo);
+            rs->fbo = 0;
         }
+        if (rs->fbo) glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, rs->tex, 0);
         rs->w = w;
         rs->h = h;
         if (!rs->tex || !rs->fbo || glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
@@ -6630,6 +6664,15 @@ __attribute__((noinline)) int render_replay_upload(int index_buffer, const void 
     GLint prev_cw = 0;   /* put back below: the binding is context state */
     glGetIntegerv(GL_COPY_WRITE_BUFFER_, &prev_cw);
     glBindBuffer(GL_COPY_WRITE_BUFFER_, *buf);
+    GLint cur = 0;   /* a rejected bind (a fresh name's first) keeps prev_cw bound: nothing is specified through it */
+    glGetIntegerv(GL_COPY_WRITE_BUFFER_, &cur);
+    if ((GLuint)cur != *buf) {
+        GLenum e = gl_err_drain();   /* its error taken here: never left for the next capture */
+        *cap = 0;
+        unlock();
+        WARN_ONCE("interp: staging buffer not bound (GL error %#x): frames fall back to canonical", (unsigned)e);
+        return 0;
+    }
     GLenum err = GL_NO_ERROR;
     if (n > *cap) {
         size_t c = *cap ? *cap : 1u << 16;
