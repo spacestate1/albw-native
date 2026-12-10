@@ -281,6 +281,9 @@ int gl_program_binary_supported(void) {
     return g_gl_program_binary;
 }
 
+/* ALBW_PROGBIN_BLOCK_BEGIN: gl_get_program_binary up to ALBW_PROGBIN_BLOCK_END builds on its own against gl.h
+   (needs g_gl_program_binary, gl_ext_init, p_glGetProgramBinary and ALBW_GL_PROGRAM_BINARY_LENGTH): tools/run_host_tests.sh
+   and native/render/test/build.sh extract it for interp_sandbox_test, which runs this production error bracket */
 int gl_get_program_binary(GLuint prog, GLsizei buf_size, GLsizei *len, GLenum *fmt, void *bin) {
     if (len) *len = 0;
     if (fmt) *fmt = 0;
@@ -303,6 +306,7 @@ int gl_get_program_binary(GLuint prog, GLsizei buf_size, GLsizei *len, GLenum *f
     *fmt = f;
     return 1;
 }
+/* ALBW_PROGBIN_BLOCK_END */
 
 int gl_load_program_binary(GLuint prog, GLenum fmt, const void *bin, GLsizei len) {
     gl_ext_init();

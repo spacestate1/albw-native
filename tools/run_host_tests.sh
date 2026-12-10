@@ -442,10 +442,14 @@ suite_render_standalone() {
         "$TMP/render_shadow_test$m" || return 1
         ALBW_TEXHASH_BACKOFF=4 "$TMP/render_shadow_test$m" || return 1
         # frame interpolation sandbox-leak gate (A -> B -> C); position independent, no -msse2 / -no-pie.
+        # It runs platform.c's production gl_get_program_binary (ALBW_PROGBIN_BLOCK: its GL error bracket).
+        mkdir -p "$TMP/progbin" || return 1
+        sed -n '/ALBW_PROGBIN_BLOCK_BEGIN/,/ALBW_PROGBIN_BLOCK_END/p' native/platform/platform.c > "$TMP/progbin/progbin_block.inc" || return 1
+        grep -q 'int gl_get_program_binary' "$TMP/progbin/progbin_block.inc" || return 1
         # ALBW_TEST_HOOKS: the test-only hooks (interp_debug_set_*_hook, fraglight_debug_set_upload_hook,
         # render_debug_trylock) exist only in this build, never in the game's
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -Wno-unused-parameter -fno-strict-aliasing -fms-extensions \
-            -DALBW_TEST_HOOKS -Inative/include "${SDL_CFLAGS[@]}" \
+            -DALBW_TEST_HOOKS -Inative/include -I"$TMP/progbin" "${SDL_CFLAGS[@]}" \
             native/render/render.c native/render/interp.c native/render/spec_key.c native/render/prog_cache.c \
             native/render/fraglight.c native/render/prim.c native/render/effects.c native/render/font.c native/render/texdecode.c \
             native/render/h3d.c native/render/test/interp_sandbox_test.c -lm -lpthread -o "$TMP/interp_sandbox_test$m" || return 1

@@ -69,6 +69,7 @@
 #include "../fraglight.h"
 #include "../h3d.h"
 #include "../interp.h"
+#include "../prog_cache.h"
 #include "../../platform/gl.h"
 
 #include <pthread.h>
@@ -988,16 +989,19 @@ int gl_load_program_binary(GLuint p, GLenum f, const void *d, GLsizei l);
 int gl_load_program_binary(GLuint p, GLenum f, const void *d, GLsizei l) { U(p); U(f); U(d); U(l); return 0; }
 int gl_get_program_binary(GLuint p, GLsizei cap, GLsizei *len, GLenum *fmt, void *out);
 static unsigned g_binary_gets;
-/* as platform.c: the call bracketed by error drains (gl_err_drain: inside a capture window any error it takes fails
-   the capture, whoever issued the command) - nothing is retrievable here (len 0: not saved) */
-int gl_get_program_binary(GLuint p, GLsizei cap, GLsizei *len, GLenum *fmt, void *out) {
-    U(p); U(cap); U(fmt); U(out);
-    (void)gl_err_drain();
+/* the PRODUCTION gl_get_program_binary (platform.c ALBW_PROGBIN_BLOCK, extracted by build.sh / run_host_tests.sh into
+   progbin_block.inc): its error bracket is what the shader-cache drain probe exercises. The driver entry point gives
+   nothing retrievable (got 0: not saved) */
+static int g_gl_program_binary = 1;
+static void gl_ext_init(void) {}
+static void GLPCS mk_GetProgramBinary(GLuint p, GLsizei cap, GLsizei *len, GLenum *fmt, void *out) {
+    U(p); U(cap); U(out);
     g_binary_gets++;
     if (len) *len = 0;
-    (void)gl_err_drain();
-    return 0;
+    if (fmt) *fmt = 0;
 }
+static void (GLPCS *p_glGetProgramBinary)(GLuint, GLsizei, GLsizei *, GLenum *, void *) = mk_GetProgramBinary;
+#include "progbin_block.inc"
 void gl_delete_program(GLuint p);
 void gl_delete_program(GLuint p) { U(p); }
 int gl_has_parallel_compile(void);
