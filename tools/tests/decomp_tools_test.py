@@ -569,13 +569,70 @@ class MatchedAbiOwnLivein(unittest.TestCase):
         write(os.path.join(self.out, "src", "fb.c"),
               "extern void func_00400300(int, float *, float, float);\n"
               "void func_00400304(int o, float *c) { union { int i; float f; } r2 = { 200 }; func_00400300(o, c, r2.f, 15.0f); }\n")
-        flagged, st = self.run_check({"00400304": "src/fb.c"}, lv, sigs=sig, args=True, abi=True)
+        flagged, st = matched_abi.check({"00400304": "src/fb.c"}, self.out, self.ir, sig, args=True, abi=True,
+                                        jobs=1, livein=lv, log=lambda *_: None, ghidra_owned={"00400300"})
         self.assertNotIn("00400304", flagged)
         write(os.path.join(self.out, "src", "fi.c"),
               "extern void func_00400300(int, float *, int, float);\n"
               "void func_00400308(int o, float *c) { func_00400300(o, c, 200, 15.0f); }\n")
         flagged, st = self.run_check({"00400308": "src/fi.c"}, lv, sigs=sig, args=True, abi=True)
         self.assertTrue(any(r.startswith("layout: call func_00400300") for r in flagged.get("00400308", [])), flagged)
+
+    def test_ghidra_register_names_only_for_a_ghidra_owned_callee(self):
+        # an iif call matching a `float param_3` Ghidra prototype is right only when that Ghidra
+        # text is what links: if native/ owns the callee (`unsigned` third parameter), x86-64
+        # passes %xmm0 where it reads %edx, so the call must fail on the ARM live-in r2
+        sig = {"func_00400310": "void func_00400310(int param_1,int param_2,float param_3)"}
+        lv = {"00400310": ["r0", "r1", "r2"]}
+        write(os.path.join(self.out, "src", "gn.c"),
+              "extern void func_00400310(int, int, float);\n"
+              "void func_00400314(int a, int b) { union { unsigned i; float f; } r2 = { 1 }; func_00400310(a, b, r2.f); }\n")
+        common = dict(args=True, abi=False, jobs=1, livein=lv, log=lambda *_: None)
+        for owned in (None, set(), {"00400318"}):   # not known / native-owned / another address
+            flagged, st = matched_abi.check({"00400314": "src/gn.c"}, self.out, self.ir, sig, ghidra_owned=owned, **common)
+            self.assertTrue(any("callee reads r2" in r for r in flagged.get("00400314", [])), (owned, flagged))
+        flagged, st = matched_abi.check({"00400314": "src/gn.c"}, self.out, self.ir, sig, ghidra_owned={"00400310"}, **common)
+        self.assertNotIn("00400314", flagged)
+
+    def test_object_cross_check_fails_closed(self):
+        write(os.path.join(self.out, "src", "r.cpp"), self.ROOTS)
+        lv = {"00400000": ["r0", "r1", "r2", "r3"]}
+
+        def mism(bound):
+            d = {}
+            matched_abi.check({"00400000": "src/r.cpp"}, self.out, self.ir, {}, jobs=1, livein=lv,
+                              log=lambda *_: None, bound=bound, detail=d)
+            return d["binding_mismatch"]
+        self.assertEqual(mism({}), {"00400000": ("_ZN1S3runEiii", None)})              # no binding
+        self.assertEqual(mism({"00400000": "_ZN1S5otherEv"}),
+                         {"00400000": ("_ZN1S3runEiii", "_ZN1S5otherEv")})               # not in the IR
+        self.assertEqual(mism({"00400000": "_ZN1S3runEiii"}), {})
+
+    def test_constructor_c1_c2_only_when_one_function(self):
+        # plain class: clang emits C1 as an IR alias of C2, so a C1 binding is the C2 definition
+        write(os.path.join(self.out, "src", "c1.cpp"),
+              "struct P_00400320 { int d; P_00400320(int x); };\nP_00400320::P_00400320(int x) { d = x; }\n")
+        d = {}
+        matched_abi.check({"00400320": "src/c1.cpp"}, self.out, self.ir, {}, jobs=1, livein={}, log=lambda *_: None,
+                          bound={"00400320": "_ZN10P_00400320C1Ei"}, detail=d)
+        self.assertEqual(d["binding_mismatch"], {})
+        self.assertEqual(matched_abi.ir_aliases(os.path.join(self.ir, "src", "c1.cpp.ll")).get("_ZN10P_00400320C1Ei"),
+                         "_ZN10P_00400320C2Ei")
+        # virtual base: C1 (this, x) and C2 (this, VTT, x) are two functions; binding the other one
+        # is a mismatch
+        write(os.path.join(self.out, "src", "c2.cpp"),
+              "struct V { int v; };\nstruct Q_00400324 : virtual V { int d; Q_00400324(int x); };\n"
+              "Q_00400324::Q_00400324(int x) { d = x; }\n")
+        defs, _ = matched_abi.parse_ir(matched_abi.make_ir("src/c2.cpp", self.out, self.ir))
+        c1, c2 = "_ZN10Q_00400324C1Ei", "_ZN10Q_00400324C2Ei"
+        self.assertNotEqual(defs[c1]["kinds"], defs[c2]["kinds"])
+        self.assertFalse(matched_abi.same_function(defs, c1, c2))
+        d = {}
+        matched_abi.check({"00400324": "src/c2.cpp"}, self.out, self.ir, {}, jobs=1, livein={}, log=lambda *_: None,
+                          bound={"00400324": c2}, detail=d)
+        self.assertEqual(list(d["binding_mismatch"]), ["00400324"])
+        same = {c1: {"kinds": ["i", "i"], "sret": False}, c2: {"kinds": ["i", "i"], "sret": False}}
+        self.assertTrue(matched_abi.same_function(same, c1, c2))
 
     def test_static_constructor_binds_the_sub_i_function(self):
         # 0059B17C-style: the file's only function is the compiler's _GLOBAL__sub_I_* (internal in
@@ -646,6 +703,19 @@ class MatchedAbiOwnLivein(unittest.TestCase):
                                         self.out, jobs=1)
         self.assertEqual(got, {"004000A0": "reset", "004000B0": "func_004000B0", "004000C0": "func_00138DC0"})
 
+    def test_bound_symbols_ignores_a_local_copy(self):
+        # a later owner keeps func_<A> local (another object exports it): no binding there
+        if not shutil.which("llvm-readelf"):
+            self.skipTest("no llvm-readelf")
+        src = os.path.join(self.tmp.name, "l.c")
+        write(src, "static int func_004000D0(int a) { return a; }\nint func_004000D4(int a) { return func_004000D0(a); }\n")
+        obj = os.path.join(self.out, "obj", "src", "l.c.final.o")
+        os.makedirs(os.path.dirname(obj), exist_ok=True)
+        if subprocess.run(["clang", "--target=i686-linux-gnu", "-O0", "-c", src, "-o", obj]).returncode:
+            self.skipTest("clang cannot build an i686 object here")
+        got = matched_abi.bound_symbols({"004000D0": "src/l.c", "004000D4": "src/l.c"}, self.out, jobs=1)
+        self.assertEqual(got, {"004000D4": "func_004000D4"})
+
 
 class MatchedAbiNativeOverrides(unittest.TestCase):
     def test_sources_definitions_only(self):
@@ -657,13 +727,21 @@ class MatchedAbiNativeOverrides(unittest.TestCase):
                   "static int func_00400108(void) { return 0; }\n"
                   "extern int func_0040010C(int a);\nint func_00400110(int a);\n"
                   "#if 0\nint func_00400114(void) { return 1; }\n#else\nint func_00400118(void) { return 2; }\n#endif\n"
+                  "#if 0\nint func_00400130(void) { return 1; }\n#elif 0\nint func_00400134(void) { return 1; }\n#endif\n"
+                  "#if 0\nint func_00400138(void) { return 1; }\n#elif 1\nint func_0040013C(void) { return 1; }\n"
+                  "#else\nint func_00400140(void) { return 1; }\n#endif\n"
+                  "#ifdef SOMETHING\nint func_00400144(void) { return 1; }\n#else\nint func_00400148(void) { return 1; }\n#endif\n"
+                  "extern int func_0040014C(void) { return 0; }\nextern int func_00400150(void);\n"
                   "void *func_0040011C(void *, int) __attribute__((alias(\"helper\")));\n"
                   "void func_00400120__impl(char *self) { (void)self; }\n"
                   "int caller(void) { return func_0040010C(1); }\n")
             write(os.path.join(d, "native", "route", "alt", "b.c"), "int func_00400124(void) { return 0; }\n")
             write(os.path.join(d, "native", "game", "test", "c.c"), "int func_00400128(void) { return 0; }\n")
             got = matched_abi.native_source_overrides(d)
-            self.assertEqual(sorted(got), ["00400104", "00400118", "0040011C", "00400120"])
+            # #if 0 / #elif 0: neither; #if 0 / #elif 1 / #else: the #elif only; an undecidable
+            # #ifdef keeps both branches; an extern *definition* counts, an extern prototype not
+            self.assertEqual(sorted(got), ["00400104", "00400118", "0040011C", "00400120", "0040013C",
+                                           "00400144", "00400148", "0040014C"])
 
     def test_boolret_adapters_are_not_overrides(self):
         # 701 matched bodies (0010179C: func_0010179C wraps the matched func_0010179C__bool) were
@@ -711,6 +789,50 @@ class MatchedAbiRomFreeSnapshot(unittest.TestCase):
             rep = json.load(open(os.path.join(d, "out", "abi.json")))
             self.assertEqual(rep["dispositions"], {"checked": 2})
             self.assertEqual((rep["unbound"], rep["ir_failed"], rep["flagged"]), ([], [], {}))
+
+
+class MatchedAbiSnapshotOwners(unittest.TestCase):
+    """An address several jobs.json rows list belongs to the first row (link order) whose object
+    exports func_<A> (ld -r keeps the first weak definition)."""
+
+    def test_first_exporting_row_owns(self):
+        with tempfile.TemporaryDirectory() as d:
+            snap = os.path.join(d, "snap")
+            os.makedirs(os.path.join(snap, "include"))
+            S = lambda p, t: write(os.path.join(snap, "src", p), t)
+            # 00400500: a variant row first that binds 00400504 to func_00400500 (so build_one
+            # localizes func_00400500 there), then the real owner
+            S("src/v_00400504_from_00400500.c", "int func_00400500(int a) { return a + 1; }\n")
+            S("src/func_00400500.c", "int func_00400500(int a) { return a + 2; }\n")
+            # 00400508: a Ghidra row lists it but defines two other functions; the matched row owns it
+            S("ghidra_fallback/g/004/func_0040050C.c", "int func_0040050C(int param_1)\n{\n  return param_1;\n}\n"
+                                                       "int func_00400510(int param_1)\n{\n  return param_1;\n}\n")
+            S("src/func_00400508.c", "int func_00400508(int a) { return a; }\n")
+            # 00400514: two matched rows both export it: the first wins
+            S("src/first_00400514.c", "int func_00400514(int a) { return a; }\n")
+            S("src/second_00400514.c", "int func_00400514(int a) { return -a; }\n")
+            # 00400518: the Ghidra row defines it first, a later matched row loses
+            S("ghidra_fallback/g/004/func_00400518.c", "int func_00400518(int param_1)\n{\n  return param_1;\n}\n")
+            S("src/late_00400518.c", "int func_00400518(int a) { return a; }\n")
+            write(os.path.join(snap, "jobs.json"), json.dumps([
+                ["src/v_00400504_from_00400500.c", ["00400500", "00400504"]],
+                ["src/func_00400500.c", ["00400500"]],
+                ["ghidra_fallback/g/004/func_0040050C.c", ["0040050C", "00400510", "00400508"]],
+                ["src/func_00400508.c", ["00400508"]],
+                ["src/first_00400514.c", ["00400514"]], ["src/second_00400514.c", ["00400514"]],
+                ["ghidra_fallback/g/004/func_00400518.c", ["00400518"]], ["src/late_00400518.c", ["00400518"]]]))
+            got = matched_abi.snapshot_sources(snap, os.path.join(d, "ir"), jobs=1)
+            if not os.path.isdir(os.path.join(d, "ir")):
+                self.skipTest("clang cannot emit i686 IR here")
+            self.assertEqual(got, {"00400500": "src/func_00400500.c", "00400504": "src/v_00400504_from_00400500.c",
+                                   "00400508": "src/func_00400508.c", "00400514": "src/first_00400514.c"})
+
+    def test_row_exports_localize_rule(self):
+        self.assertEqual(matched_abi.row_exports(["00138DC0", "004D74C4"],
+                                                 {"00138DC0": "func_00138DC0", "004D74C4": "func_00138DC0"}),
+                         ["004D74C4"])
+        self.assertEqual(matched_abi.row_exports(["00100110", "00100118"], {"00100110": "func_00100110"}),
+                         ["00100110"])
 
 
 class MatchedAbiAllowlist(unittest.TestCase):

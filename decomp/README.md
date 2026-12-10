@@ -57,7 +57,9 @@ on i386: `00100C90`, `00104940`, `003167D4`, `003E31E4`, `003E3F00`). `matched_a
 from the `native/` sources (the objects' set in `build/native_overrides.txt` agrees; the generated
 bool-result and returns-this adapters wrap a matched body, they do not replace it), gives every
 matched address one disposition (checked, native override, flagged, unbound, no IR) and fails on
-the last three; with a build present, the IR bindings must also agree with the objects'. These gates are compile-, link- and calling-convention checks:
+the last three; an address several `jobs.json` rows list is checked in the row whose object the
+link takes (the first that exports it), and with a build present every IR binding must agree with
+the objects'. These gates are compile-, link- and calling-convention checks:
 they do not prove a match behaves like the game, and no snapshot function was run against the
 original.
 
@@ -89,8 +91,11 @@ matches; 3,783 job address entries) have no Ghidra version here, so the x86-64 b
 32-bit-layout matched source; among them `0054E370`, `00270B6C` and `0020CE20`, whose widened
 layouts have no Ghidra text in either upstream commit (`0036174C` left the set when it was
 corrected to read a 32-bit word). The `src/ghidra_fallback/` texts themselves are compiled as
-written on x86-64 too: 11,322 of the 17,721 have pointer-to-pointer types `tools/ptr32.py` would
-convert, and only the five restored ones above carry `ALBW_GP`. A clean x86-64 build of the snapshot compiles and links as a
+written on x86-64 too: the full `tools/ptr32.py` pass (`rewrite_ghidra`) would rewrite 11,322 of
+the 17,721 (6,366 with pointer-to-pointer types, 8,331 with pointer-typed extern globals, the
+two overlapping, and 47 through its other rewrites only: array alignment, pointer-width casts,
+negative indices, calls through function-pointer words), and only the five restored ones above
+carry its `ALBW_GP` conversion. A clean x86-64 build of the snapshot compiles and links as a
 relocatable object (`ld.lld -r`), which says nothing about it running correctly: the 64-bit game is
 not runtime-tested.
 

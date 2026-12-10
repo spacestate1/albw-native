@@ -389,16 +389,76 @@ def canon_ref(name):
 
 
 def same_function(defs, x, y):
-    """x and y name one function: a C1 constructor is an alias of its C2 (the IR defines only
-    one of them when they are equal)."""
+    """x and y name one function: the same name, or the complete (C1) and base-object (C2)
+    constructors of one class when both are defined with the same parameters and result (a
+    virtual base's C2 takes an extra VTT pointer: different functions). A C1 that is an IR alias
+    of its C2 is resolved through ir_aliases() before this is asked."""
     if x == y:
         return True
     cx, cy = (re.sub(r"C[12](E[^E]*)$", r"C\1", n) for n in (x, y))
-    return cx == cy and cx != x
+    if cx != cy or cx == x or x not in defs or y not in defs:
+        return False
+    return defs[x]["kinds"] == defs[y]["kinds"] and defs[x]["sret"] == defs[y]["sret"]
+
+
+RE_IR_ALIAS = re.compile(r'^@("[^"]+"|[\w.$]+) = [^\n]*?\balias\b[^\n]*@("[^"]+"|[\w.$]+)\s*$', re.M)
+
+
+def ir_aliases(ll):
+    """{alias: target} of an IR file's `@name = ... alias <type>, ptr @target` (clang's
+    -mconstructor-aliases C1 = C2, __attribute__((alias)))."""
+    if not ll or not os.path.exists(ll):
+        return {}
+    with open(ll, errors="replace") as fh:
+        return {m.group(1).strip('"'): m.group(2).strip('"') for m in RE_IR_ALIAS.finditer(fh.read())}
+
+
+def ir_candidates(a, defs, calls, resolve):
+    """(candidates, external definitions, exact) for address a in one source's IR, by
+    build_decomp.pick_primary's rules as far as the -O0 IR shows them."""
+    ext = {n: d for n, d in defs.items() if not d["internal"]}
+    exact = ["func_" + a] if ("func_" + a) in ext else []
+    cand = exact or [n for n in ext if resolve(n) == a] or [n for n in ext if a.upper() in n.upper()]
+    if not cand and len(ext) == 1:
+        cand = list(ext)
+    if not cand:
+        # pick_primary's last rule: the one out-of-line definition no other one calls
+        # (0010BEC4 = StateMgrBase_0010A794::setStateName among its helpers)
+        outl = [x for x in ext if not ext[x].get("inline")]
+        called = {ce for cr, ce, _, _ in calls if cr in outl and ce != cr}
+        roots = [x for x in outl if x not in called]
+        if len(roots) == 1:
+            cand = roots
+    if not cand:
+        # a static constructor (build_decomp: CTORS, from the ROM's init table): func_<A>
+        # is the source's _GLOBAL__sub_I_* (0059B17C = _GLOBAL__sub_I_func_0059B17C.cpp)
+        sinit = [n for n in defs if n.startswith("_GLOBAL__sub_I_")]
+        if len(sinit) == 1:
+            cand = sinit
+            ext = dict(ext, **{sinit[0]: defs[sinit[0]]})
+    return cand, ext, exact
+
+
+def ir_primary(a, defs, calls, resolve):
+    """The definition the IR rules bind a to, or None (check()'s heuristic choice)."""
+    cand, ext, _ = ir_candidates(a, defs, calls, resolve)
+    if not cand:
+        return None
+    called = {ce for cr, ce, _, _ in calls if cr in cand and ce != cr}
+    return sorted(cand, key=lambda n: (ext[n].get("inline", False), n in called, len(n), n))[0]
+
+
+def row_exports(addrs, prim):
+    """The addresses a build_decomp object exports, given {addr: primary symbol}: func_<A> for
+    each bound address, except one whose own func_<A> is another address's primary under a
+    different name (build_one localizes that symbol after aliasing it: v_004D74C4_from_00138DC0
+    binds 004D74C4 to func_00138DC0, so the object keeps func_00138DC0 local)."""
+    localized = {p for b, p in prim.items() if p != "func_" + b}
+    return [x for x in addrs if x in prim and not (prim[x] == "func_" + x and prim[x] in localized)]
 
 
 def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein=None, log=print,
-          bound=None, detail=None, inc_dir=None):
+          bound=None, detail=None, inc_dir=None, ghidra_owned=None):
     """matched: {addr: path} of the matched sources the build would use; sigs: {func_X: Ghidra
     prototype}; livein: {USA: entry live-in registers} (default livein2.json "final"); bound:
     {addr: symbol} the built objects bind func_<addr> to (bound_symbols(); default: IR
@@ -431,26 +491,7 @@ def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein
     mismatch = {}    # addr -> (IR choice, built object's choice)
     for p, (defs, calls) in info.items():
         for a in by_path[p]:
-            ext = {n: d for n, d in defs.items() if not d["internal"]}
-            exact = ["func_" + a] if ("func_" + a) in ext else []
-            cand = exact or [n for n in ext if resolve(n) == a] or [n for n in ext if a.upper() in n.upper()]
-            if not cand and len(ext) == 1:
-                cand = list(ext)
-            if not cand:
-                # pick_primary's last rule: the one out-of-line definition no other one calls
-                # (0010BEC4 = StateMgrBase_0010A794::setStateName among its helpers)
-                outl = [x for x in ext if not ext[x].get("inline")]
-                called = {ce for cr, ce, _, _ in calls if cr in outl and ce != cr}
-                roots = [x for x in outl if x not in called]
-                if len(roots) == 1:
-                    cand = roots
-            if not cand:
-                # a static constructor (build_decomp: CTORS, from the ROM's init table): func_<A>
-                # is the source's _GLOBAL__sub_I_* (0059B17C = _GLOBAL__sub_I_func_0059B17C.cpp)
-                sinit = [n for n in defs if n.startswith("_GLOBAL__sub_I_")]
-                if len(sinit) == 1:
-                    cand = sinit
-                    ext = dict(ext, **{sinit[0]: defs[sinit[0]]})
+            cand, ext, exact = ir_candidates(a, defs, calls, resolve)
             named = [n for n in cand if a.upper() in n.upper() and not ext[n].get("inline")]
             if not exact and len(named) > 1:
                 # several out-of-line definitions carry the address: pick_primary takes the one
@@ -474,18 +515,20 @@ def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein
                 # its own inline add(), both named after the address) before the shortest name
                 called = {ce for cr, ce, _, _ in calls if cr in cand and ce != cr}
                 heur = sorted(cand, key=lambda n: (ext[n].get("inline", False), n in called, len(n), n))[0]
-            if bound and a in bound and bound[a] not in defs:
-                # a C1 constructor is an alias of its C2: the IR defines the C2 only
-                twin = [n for n in defs if same_function(defs, n, bound[a])]
-                if len(twin) == 1:
-                    bound = dict(bound, **{a: twin[0]})
-            if bound and bound.get(a) in defs:
-                if heur is not None and bound[a] != heur and not same_function(defs, heur, bound[a]):
-                    mismatch[a] = (heur, bound[a])
-                elif heur is None:
-                    mismatch[a] = (None, bound[a])
-                cand = [bound[a]]  # the build's own choice (its object's func_<addr> alias)
-                ext = dict(ext, **{bound[a]: defs[bound[a]]})
+            if bound is not None:
+                # the built object's choice; every disagreement fails closed: no binding for the
+                # address, a symbol the source's IR does not define (after its IR aliases: a C1
+                # that is an alias of its C2), or a different function than the IR rules pick
+                b = bound.get(a)
+                if b is not None and b not in defs:
+                    b = ir_aliases(lls.get(p)).get(b, b)
+                if b is None or b not in defs:
+                    mismatch[a] = (heur, bound.get(a))
+                else:
+                    if heur is None or not same_function(defs, heur, b):
+                        mismatch[a] = (heur, b)
+                    cand = [b]
+                    ext = dict(ext, **{b: defs[b]})
             if cand:
                 called = {ce for cr, ce, _, _ in calls if cr in cand and ce != cr}
                 possible = sorted(cand, key=lambda n: (ext[n].get("inline", False), n in called, len(n), n))
@@ -568,7 +611,9 @@ def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein
                         continue
                     if args and x in lv:
                         passed = regs_passed(kinds)
-                        g = sigs.get("func_" + x) if x not in mdef else None
+                        # only for a callee the Ghidra text owns in the link (not matched, not native/,
+                        # its prototype taken from that definition): ghidra_owned, else never
+                        g = sigs.get("func_" + x) if ghidra_owned and x in ghidra_owned and x not in mdef else None
                         if g and ghidra_kinds(g) == list(kinds):
                             # the call matches the linked Ghidra definition's own prototype, so it is
                             # right natively whatever the C types say: that text reads its param_N
@@ -697,15 +742,20 @@ def bound_symbols(matched, out_dir, jobs=None):
             return {}
         out = subprocess.run(["llvm-readelf", "-s", "--wide", obj], capture_output=True, text=True).stdout
         at = collections.defaultdict(list)
+        exported = set()
         for l in out.splitlines():
             f = l.split()
             if len(f) >= 8 and f[3] == "FUNC" and f[6] not in ("UND", "ABS"):
                 at[(f[6], f[1])].append(f[7])
+                if f[4] in ("GLOBAL", "WEAK"):
+                    exported.add(f[7])
         res = {}
         for a in by_path[p]:
             # func_<A>, or func_<A>__impl for a void matched source of a returns-this function
             # (build_decomp exports the impl; tools/link.sh adds the func_<A> thunk)
             for want in ("func_" + a, "func_%s__impl" % a):
+                if want not in exported:   # a local copy (another object owns the address)
+                    continue
                 for names in at.values():
                     if want in names:
                         # the source's name for it: a non-func_ name (a C++ method), else another
@@ -755,25 +805,42 @@ RE_NATIVE_ALIAS = re.compile(r"(?:^|[;}])\s*((?:[A-Za-z_][\w]*[\s*]+)+?)(func_[0
 
 
 def strip_if0(text):
-    """Drop `#if 0` ... `#else`/`#endif` blocks (nesting-aware)."""
-    out, skip, depth = [], 0, 0
+    """Drop the branches of #if/#elif/#else groups that a literal condition rules out: `#if 0`,
+    `#elif 0`, and every later branch once a literal-true one (`#if 1`, `#elif 1`) was taken.
+    A condition that is not a literal 0/1 (#ifdef, macros) keeps its branch and leaves the
+    group undecided, so the scanner over- rather than under-reads (nesting-aware)."""
+    def lit(cond):
+        c = cond.strip()
+        c = re.sub(r"/\*.*?\*/|//.*", "", c).strip()
+        return {"0": False, "1": True}.get(c)
+    out, stack = [], []   # frames: [active, taken (True / False / None = undecided), parent active]
     for line in text.split("\n"):
         t = line.strip()
-        if skip:
-            if re.match(r"#\s*if", t):
-                depth += 1
-            elif re.match(r"#\s*endif", t):
-                if depth == 0:
-                    skip = 0
-                else:
-                    depth -= 1
-            elif re.match(r"#\s*(else|elif)", t) and depth == 0:
-                skip = 0
+        m = re.match(r"#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)", t)
+        live = all(f[0] for f in stack)
+        if not m:
+            out.append(line if live else "")
             continue
-        if re.match(r"#\s*if\s+0\b", t):
-            skip, depth = 1, 0
-            continue
-        out.append(line)
+        d, cond = m.group(1), m.group(2)
+        if d in ("if", "ifdef", "ifndef"):
+            v = lit(cond) if d == "if" else None
+            stack.append([v is not False, v, live])
+        elif d == "elif" and stack:
+            f = stack[-1]
+            v = lit(cond)
+            if f[1] is True:
+                f[0] = False
+            elif f[1] is False:
+                f[0], f[1] = v is not False, v
+            else:
+                f[0] = v is not False
+        elif d == "else" and stack:
+            f = stack[-1]
+            f[0] = f[1] is not True
+            f[1] = True if f[1] is False else f[1]
+        elif d == "endif" and stack:
+            stack.pop()
+        out.append("")
     return "\n".join(out)
 
 
@@ -796,23 +863,68 @@ def native_source_overrides(root=ROOT):
             text = strip_if0(RE_C_COMMENT.sub(" ", open(f, encoding="utf-8", errors="replace").read()))
             for m in list(RE_NATIVE_DEF.finditer(text)) + list(RE_NATIVE_ALIAS.finditer(text)):
                 head = m.group(1).split()
-                if "static" in head or "extern" in head or "typedef" in head or "return" in head:
+                # a body or an alias makes it a definition, `extern` included (a prototype ends in ;)
+                if "static" in head or "typedef" in head or "return" in head:
                     continue
                 out.setdefault(m.group(2)[5:13], rel)
     return out
 
 
-def snapshot_sources(snap):
-    """{addr: path} of the snapshot's matched (not ghidra_fallback/) objects, as jobs.json lists them."""
+def snapshot_sources(snap, ir_dir=None, jobs=None):
+    """{addr: path} of the snapshot's matched objects that own their address in the link. An
+    address one jobs.json row lists belongs to that row. One that several rows list (67; 00138DC0
+    has v0.cpp and two variant files) belongs to the first row, in link (jobs.json) order, whose
+    object exports func_<A> (ld -r keeps the first weak definition): row_exports() over the
+    IR bindings of a matched row (ir_dir; without it, the first matched row) or the func_
+    definitions of a Ghidra text. An address a Ghidra row owns is not a matched one."""
+    rows = json.load(open(os.path.join(snap, "jobs.json")))
+    where = collections.defaultdict(list)
+    for i, (path, addrs) in enumerate(rows):
+        for a in addrs:
+            where[a].append(i)
+    multi = {a for a, ix in where.items() if len(ix) > 1}
+    need = sorted({i for a in multi for i in where[a]})
+    exports = {}
+    if ir_dir:
+        resolve, _ = default_resolver()
+        src, inc = os.path.join(snap, "src"), os.path.join(snap, "include")
+
+        def one(i):
+            path, addrs = rows[i]
+            f = os.path.join(src, path)
+            if path.startswith("ghidra_fallback/"):
+                text = open(f, encoding="utf-8", errors="replace").read()
+                fdefs = sorted({m.group(2) for m in RE_SNAP_DEF.finditer(text)})
+                prim = {}
+                for a in addrs:
+                    if "func_" + a in fdefs:
+                        prim[a] = "func_" + a
+                    elif len(fdefs) == 1:
+                        prim[a] = fdefs[0]
+                return i, row_exports(addrs, prim)
+            ll = make_ir(path, src, ir_dir, inc)
+            if not ll:
+                return i, []
+            defs, calls = parse_ir(ll)
+            prim = {a: p for a in addrs for p in [ir_primary(a, defs, calls, resolve)] if p}
+            return i, row_exports(addrs, prim)
+        with cf.ThreadPoolExecutor(jobs or albw_jobs()) as ex:
+            exports = dict(ex.map(one, need))
     out = {}
-    for path, addrs in json.load(open(os.path.join(snap, "jobs.json"))):
-        if not path.startswith("ghidra_fallback/"):
-            for a in addrs:
-                out[a] = path
+    for a, ix in where.items():
+        if a in multi:
+            if ir_dir:
+                owner = next((i for i in ix if a in exports.get(i, ())), ix[0])
+            else:
+                owner = next((i for i in ix if not rows[i][0].startswith("ghidra_fallback/")), ix[0])
+        else:
+            owner = ix[0]
+        if not rows[owner][0].startswith("ghidra_fallback/"):
+            out[a] = rows[owner][0]
     return out
 
 
-def snapshot_sigs(snap):
+def snapshot_sigs(snap, own_defs=None):
     """{func_X: 'ret func_X(params)'} from the snapshot's Ghidra texts (what the Ghidra-built callers
     really use): the definition in the function's own file, else its most common extern declaration
     across every Ghidra text; then build_decomp.SIG_OVERRIDES (the refresh gate's prototypes)."""
@@ -831,6 +943,8 @@ def snapshot_sigs(snap):
     sys.path.insert(0, os.path.join(ROOT, "tools"))
     import build_decomp as BD
     sigs.update(BD.SIG_OVERRIDES)
+    if own_defs is not None:   # functions whose prototype is their own Ghidra definition's
+        own_defs.update(k[5:] for k, v in defs.items() if sigs.get(k) == v)
     return sigs
 
 
@@ -853,12 +967,20 @@ def main():
         # ROM-free: IR straight from the snapshot's own texts (<snap>/src, headers <snap>/include)
         # and native overrides from the native/ sources; a built tree (build_decomp --snapshot
         # objects, tools/link.sh's native_overrides.txt) is only cross-checked when present
-        m = snapshot_sources(a.snapshot)
-        sigs = snapshot_sigs(a.snapshot)
+        m = snapshot_sources(a.snapshot, a.ir_dir)
+        own_defs = set()
+        sigs = snapshot_sigs(a.snapshot, own_defs)
         src_root, inc_dir = os.path.join(a.snapshot, "src"), os.path.join(a.snapshot, "include")
         have_objs = os.path.isdir(os.path.join(a.decomp_out, "obj"))
         bound = bound_symbols(m, a.decomp_out) if have_objs else None
         native = set(native_source_overrides())
+        # callees the Ghidra text owns in the link: a ghidra_fallback/ row, its prototype from
+        # that definition, neither matched nor overridden by native/
+        fallback_rows = set()
+        for path, addrs in json.load(open(os.path.join(a.snapshot, "jobs.json"))):
+            if path.startswith("ghidra_fallback/"):
+                fallback_rows.update(addrs)
+        ghidra_owned = (fallback_rows & own_defs) - native - set(m)
         built = os.path.join(ROOT, "build", "native_overrides.txt")
         if os.path.exists(built):
             nb = native_overrides(built)
@@ -871,9 +993,10 @@ def main():
         import import_ghidra
         sigs = import_ghidra.signatures(a.ghidra_dir)
         m = matched_sources()
-        bound, native = None, set()
+        bound, native, ghidra_owned = None, set(), None
     detail = {}
-    flagged, stats = check(m, src_root, a.ir_dir, sigs, bound=bound, detail=detail, inc_dir=inc_dir)
+    flagged, stats = check(m, src_root, a.ir_dir, sigs, bound=bound, detail=detail, inc_dir=inc_dir,
+                           ghidra_owned=ghidra_owned)
     # every matched address gets exactly one disposition
     failed_paths = set(detail["ir_failed"])
     disp = {}
