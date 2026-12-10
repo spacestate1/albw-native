@@ -430,11 +430,18 @@ suite_render_standalone() {
         resolve_sdl_cflags "$m"
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -Wno-unused-parameter -fno-strict-aliasing -fms-extensions \
             -Inative/include "${SDL_CFLAGS[@]}" \
-            native/render/render.c native/render/spec_key.c native/render/prog_cache.c native/render/fraglight.c \
-            native/render/prim.c native/render/effects.c native/render/font.c native/render/texdecode.c \
+            native/render/render.c native/render/interp.c native/render/spec_key.c native/render/prog_cache.c \
+            native/render/fraglight.c native/render/prim.c native/render/effects.c native/render/font.c native/render/texdecode.c \
             native/render/test/render_shadow_test.c -lm -lpthread -no-pie -o "$TMP/render_shadow_test$m" || return 1
         "$TMP/render_shadow_test$m" || return 1
         ALBW_TEXHASH_BACKOFF=4 "$TMP/render_shadow_test$m" || return 1
+        # frame interpolation sandbox-leak gate (A -> B -> C); position independent, no -msse2 / -no-pie
+        clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -Wno-unused-parameter -fno-strict-aliasing -fms-extensions \
+            -Inative/include "${SDL_CFLAGS[@]}" \
+            native/render/render.c native/render/interp.c native/render/spec_key.c native/render/prog_cache.c \
+            native/render/fraglight.c native/render/prim.c native/render/effects.c native/render/font.c native/render/texdecode.c \
+            native/render/test/interp_sandbox_test.c -lm -lpthread -o "$TMP/interp_sandbox_test$m" || return 1
+        "$TMP/interp_sandbox_test$m" || return 1
     done
 }
 
@@ -831,7 +838,7 @@ suite_lms() {
 
 run_suite "check_arm_ptrs" suite_arm_ptrs
 run_suite "scripts_and_metadata" suite_scripts_and_metadata
-run_suite "render_standalone (spec_key, prog_cache, fogcmd, render_shadow, texpack_async)" suite_render_standalone
+run_suite "render_standalone (spec_key, prog_cache, fogcmd, render_shadow, interp_sandbox, texpack_async)" suite_render_standalone
 run_suite "platform_standalone (pacing, update_ui, update_install, rumble, readback)" suite_platform_standalone
 run_suite "linux_launch (GL symbol export / LD_PRELOAD interposition #82, video driver retry #81)" suite_linux_launch
 run_suite "layout (layout.cfg, window geometry)" suite_layout

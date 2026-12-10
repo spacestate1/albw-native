@@ -57,6 +57,7 @@ __attribute__((weak)) int albw_neighbour_draw(uint32_t a) { (void)a; return 0; }
 
 #include "../platform/platform.h"
 #include "fraglight.h"
+#include "interp.h"
 
 const char RENDER_VS_H3D[] =
     "layout(location = 0) in vec4 v0; layout(location = 1) in vec4 v1; layout(location = 2) in vec4 v2;\n"
@@ -270,6 +271,9 @@ typedef struct {
     int dirty;
 } Ibuf;
 
+#if !defined(PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP) && defined(PTHREAD_RECURSIVE_MUTEX_INITIALIZER)
+#define PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP PTHREAD_RECURSIVE_MUTEX_INITIALIZER   /* macOS host tests */
+#endif
 static pthread_mutex_t g_mx = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
 static Blob *g_blob; static size_t g_nblob, g_capblob;     /* open addressing on addr */
 static H3dVtx **g_vtx; static size_t g_nvtx, g_capvtx;
@@ -342,6 +346,7 @@ void h3d_blob_drop(uintptr_t addr) {   /* remove a decode: CALLs then run the wo
         }
     }
     pthread_mutex_unlock(&g_mx);
+    interp_notify_inval();   /* lock-free, after g_mx: retained frames may name these ops */
 }
 int h3d_blob_known(uintptr_t addr) {
     pthread_mutex_lock(&g_mx);
@@ -370,6 +375,7 @@ void h3d_blob_set(uintptr_t addr, uint32_t bytes, const ROp *ops, int n) {
     b->ops = n ? pc((size_t)n, sizeof *ops) : NULL;
     if (n) memcpy(b->ops, ops, sizeof *ops * (size_t)n);
     pthread_mutex_unlock(&g_mx);
+    interp_notify_inval();   /* lock-free, after g_mx (also covers sdk/h3d.c h3d_register_file_body) */
 }
 
 /* the decoded blob whose words contain game address a (linear search: rare callers cache it) */
@@ -394,6 +400,7 @@ int h3d_blob_set_texaddr(uintptr_t blob, const ROp *texop) {
             n++;
         }
     pthread_mutex_unlock(&g_mx);
+    if (n) interp_notify_inval();
     return n;
 }
 
@@ -421,6 +428,7 @@ void h3d_forget_range(uintptr_t lo, uintptr_t hi) {
     for (size_t i = 0; i < g_nib; i++)
         if (g_ib[i]->addr >= lo && g_ib[i]->addr < hi) g_ib[i]->dirty = 1;
     pthread_mutex_unlock(&g_mx);
+    interp_notify_inval();   /* lock-free, never under the render lock (a file unloaded / reloaded) */
 }
 
 H3dStats h3d_stats(void) { return g_st; }
@@ -786,6 +794,37 @@ static void snap_maybe(void) {
     free(px);
 }
 
+/* frame interpolation capture of an extension draw: the resolved layout over the game's CPU bytes (the GL
+ * buffers hold the same bytes: uploaded when dirty, every draw when dynamic). Debug probes that change GL
+ * state behind the renderer's back make the frame ineligible. */
+static __attribute__((noinline)) void h3d_interp_capture(const H3dVtx *v, const ROp *op, uintptr_t ia, int u16, int dbg) {
+    if (dbg) { interp_cap_fail(INTERP_FB_UNCAPTURED_DRAW); return; }
+    int nb = h3d_vtx_ext(v) && v->nbuffers > 1 ? (v->nbuffers < H3D_MAX_VBUF ? v->nbuffers : H3D_MAX_VBUF) : 1;
+    InterpVSrc bufs[H3D_MAX_VBUF];
+    for (int k = 0; k < nb; k++) {
+        bufs[k].src = (const void *)(uintptr_t)(nb > 1 ? v->baddr[k] : v->addr);
+        bufs[k].bytes = nb > 1 ? v->bstride[k] : v->stride;   /* stride: the vertex range is the caller's */
+    }
+    InterpAttr at[RENDER_MAX_ATTRIBS];
+    memset(at, 0, sizeof at);
+    for (int r = 0; r < 12 && r < RENDER_MAX_ATTRIBS; r++) { at[r].k[3] = 1.0f; }
+    for (int i = 0; i < v->nattr; i++) {
+        const H3dAttr *a = &v->attr[i];
+        if (a->reg >= 12 || a->reg >= RENDER_MAX_ATTRIBS) continue;
+        InterpAttr *d = &at[a->reg];
+        if (a->fixed) { memcpy(d->k, a->value, sizeof d->k); d->enabled = 0; continue; }
+        int k = nb > 1 && a->buf < nb ? a->buf : 0;
+        if (!bufs[k].src || !bufs[k].bytes) { interp_cap_fail(INTERP_FB_UNCAPTURED_DRAW); return; }
+        d->enabled = 1;
+        d->count = a->comps;
+        d->type = (uint8_t)(a->type & 3);
+        d->buf = (uint8_t)k;
+        d->stride = bufs[k].bytes;
+        d->offset = a->offset;
+    }
+    render_cap_ext_draw(PRIM[op->u.ext.c % 3], op->u.ext.b, u16, (const void *)ia, bufs, nb, at);
+}
+
 static void draw(const ROp *op) {
     { /* debug (ALBW_H3D_VTXTRACE): draws whose layout has a colour attribute but colour scale c7.w = 0 */
         static int vt = -1; static unsigned with_col, zero_scale, total;
@@ -1026,6 +1065,9 @@ static void draw(const ROp *op) {
         }
     }
     { extern unsigned long g_render_draws; g_render_draws++; }
+    if (interp_capturing())
+        h3d_interp_capture(v, op, ia, u16, white || skipv >= 0 || nod >= 0 || noa >= 0 || qon || noat >= 0 ||
+                                               getenv("ALBW_H3D_NOCULL") || getenv("ALBW_H3D_DFUNC_VAR"));
     glDrawElements(PRIM[op->u.ext.c % 3], (GLsizei)op->u.ext.b, u16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE, 0);
     if (qon) {
         pEndQ(0x8914);

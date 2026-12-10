@@ -43,6 +43,7 @@
 #include <SDL3/SDL.h>
 
 #include "../platform/platform.h"
+#include "interp.h"
 
 const char RENDER_FS_FRAGLIGHT[] =
     "in vec3 v_tangent;\n"
@@ -143,6 +144,9 @@ static void (GLPCS *pUniform4iv)(GLint, GLsizei, const GLint *);
 
 typedef struct { uintptr_t blob; float e[256][2]; } Lut;
 
+#if !defined(PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP) && defined(PTHREAD_RECURSIVE_MUTEX_INITIALIZER)
+#define PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP PTHREAD_RECURSIVE_MUTEX_INITIALIZER   /* macOS host tests */
+#endif
 static pthread_mutex_t g_mx = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
 static Lut *g_lut; static uint32_t g_nlut, g_caplut;
 typedef struct { uintptr_t key; FLLutCfg cfg; } MatCfg;
@@ -170,6 +174,7 @@ void fraglight_lut_set(uintptr_t blob, const float e[256][2]) {
     memcpy(g_lut[i].e, e, sizeof g_lut[i].e);
     g_lut_gen++;
     pthread_mutex_unlock(&g_mx);
+    interp_notify_inval();   /* lock-free: a handle's content changed under retained frames */
 }
 
 uint32_t fraglight_lut_find(uintptr_t blob) {
@@ -235,6 +240,7 @@ int fraglight_import(const void *in, size_t n) {
     memcpy(g_mat, b + 12 + (size_t)nl * sizeof *g_lut, (size_t)nm * sizeof *g_mat);
     g_lut_gen++;
     pthread_mutex_unlock(&g_mx);
+    interp_notify_inval();
     return 0;
 }
 
@@ -266,17 +272,38 @@ static struct {
     uint32_t tex_bound[24];  /* handles in the texture rows */
     bool rows_dirty;
     GLuint tex;
+    /* replay sandbox (interp.h): never S.tex / S.tex_bound while replaying */
+    bool replaying;
+    GLuint replay_tex;
+    uint32_t replay_tex_bound[24];
+    uint32_t replay_lut_gen_up;
 } S;
+
+/* the logical state a draw sees (fraglight_snapshot) */
+typedef struct {
+    FLEnv env;
+    LightState light[8];
+    FLLutCfg in;
+    uint32_t bound[24];
+} FLSnap;
+static FLSnap g_fl_saved;     /* canonical state while replaying */
+static bool g_fl_saved_rows_dirty;
 
 void fraglight_reset(void) {
     uint32_t g = S.gen;
-    GLuint tex = S.tex;
-    uint32_t tb[24];
+    GLuint tex = S.tex, rtex = S.replay_tex;
+    uint32_t tb[24], rtb[24], rgen = S.replay_lut_gen_up;
+    bool rp = S.replaying;
     memcpy(tb, S.tex_bound, sizeof tb);
+    memcpy(rtb, S.replay_tex_bound, sizeof rtb);
     memset(&S, 0, sizeof S);
     S.gen = g + 1;
     S.tex = tex;
     memcpy(S.tex_bound, tb, sizeof tb);
+    S.replaying = rp;
+    S.replay_tex = rtex;
+    memcpy(S.replay_tex_bound, rtb, sizeof rtb);
+    S.replay_lut_gen_up = rgen;
     for (int i = 0; i < FLI_COUNT; i++) S.in.abs |= (uint8_t)(1u << i);
 }
 
@@ -409,32 +436,76 @@ static int config_luts(int c) {
     }
 }
 
-static void upload_rows(void) {
-    if (!S.tex) {
-        glGenTextures(1, &S.tex);
-        glBindTexture(GL_TEXTURE_2D, S.tex);
+size_t fraglight_snapshot_size(void) { return sizeof(FLSnap); }
+void fraglight_snapshot(void *out) {
+    FLSnap s;
+    memset(&s, 0, sizeof s);
+    s.env = S.env;
+    memcpy(s.light, S.light, sizeof s.light);
+    s.in = S.in;
+    memcpy(s.bound, S.bound, sizeof s.bound);
+    memcpy(out, &s, sizeof s);
+}
+static void fl_state_set(const FLSnap *s) {
+    S.env = s->env;
+    memcpy(S.light, s->light, sizeof S.light);
+    S.in = s->in;
+    memcpy(S.bound, s->bound, sizeof S.bound);
+    S.gen++;   /* monotonic: every program re-uploads */
+}
+void fraglight_replay_begin(void) {
+    fraglight_snapshot(&g_fl_saved);
+    g_fl_saved_rows_dirty = S.rows_dirty;
+    S.replaying = true;
+}
+void fraglight_replay_apply(const void *snap) {
+    FLSnap s;
+    if (snap) {
+        memcpy(&s, snap, sizeof s);
+    } else {
+        memset(&s, 0, sizeof s);
+        for (int i = 0; i < FLI_COUNT; i++) s.in.abs |= (uint8_t)(1u << i);
+    }
+    fl_state_set(&s);
+}
+void fraglight_replay_end(void) {
+    if (!S.replaying) return;
+    fl_state_set(&g_fl_saved);
+    S.rows_dirty = g_fl_saved_rows_dirty;   /* the canonical rows were never written by the replay */
+    S.replaying = false;
+}
+unsigned fraglight_debug_tex(int replay) { return replay ? S.replay_tex : S.tex; }
+
+/* the LUT rows of the bound ids into the canonical texture, or (replaying) into the replay-owned one */
+static void upload_rows(bool replay) {
+    GLuint *tex = replay ? &S.replay_tex : &S.tex;
+    uint32_t *tex_bound = replay ? S.replay_tex_bound : S.tex_bound;
+    uint32_t *gen_up = replay ? &S.replay_lut_gen_up : &S.lut_gen_up;
+    if (!*tex) {
+        glGenTextures(1, tex);
+        glBindTexture(GL_TEXTURE_2D, *tex);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RG32F_, 256, 24, 0, GL_RG_, GL_FLOAT, NULL);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        for (int i = 0; i < 24; i++) S.tex_bound[i] = 0xFFFFFFFFu;
+        for (int i = 0; i < 24; i++) tex_bound[i] = 0xFFFFFFFFu;
     } else {
-        glBindTexture(GL_TEXTURE_2D, S.tex);
+        glBindTexture(GL_TEXTURE_2D, *tex);
     }
     static float zero[256][2];
-    bool all = S.lut_gen_up != g_lut_gen;
+    bool all = *gen_up != g_lut_gen;
     pthread_mutex_lock(&g_mx);
     for (int i = 0; i < 24; i++) {
         uint32_t h = S.bound[i];
-        if (!all && S.tex_bound[i] == h) continue;
+        if (!all && tex_bound[i] == h) continue;
         const float(*src)[2] = h && h <= g_nlut ? (const float(*)[2])g_lut[h - 1].e : (const float(*)[2])zero;
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, i, 256, 1, GL_RG_, GL_FLOAT, src);
-        S.tex_bound[i] = h;
+        tex_bound[i] = h;
     }
-    S.lut_gen_up = g_lut_gen;
+    *gen_up = g_lut_gen;
     pthread_mutex_unlock(&g_mx);
-    S.rows_dirty = false;
+    if (!replay) S.rows_dirty = false;
 }
 
 /* the light count, the LUTs in use and the mode bits (fl_cfg), and each LUT's input (fl_in) */
@@ -459,8 +530,13 @@ int fraglight_config(int cfg[4], int in[8]) {
 void fraglight_upload(FLLoc *loc, int unit) {
     if (loc->light < 0) return;   /* (fl_cfg is a constant in a specialised program) */
     glActiveTexture(GL_TEXTURE0 + (GLenum)unit);
-    if (S.rows_dirty || !S.tex || S.lut_gen_up != g_lut_gen) upload_rows();
-    else glBindTexture(GL_TEXTURE_2D, S.tex);
+    if (S.replaying) {   /* rows compared per id: the replay texture follows whatever snapshot is applied */
+        upload_rows(true);
+    } else if (S.rows_dirty || !S.tex || S.lut_gen_up != g_lut_gen) {
+        upload_rows(false);
+    } else {
+        glBindTexture(GL_TEXTURE_2D, S.tex);
+    }
     glActiveTexture(GL_TEXTURE0);
     if (loc->gen == S.gen && loc->gen) return;
     loc->gen = S.gen;

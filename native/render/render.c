@@ -33,6 +33,7 @@
 #include "../platform/layout.h"
 #include "fraglight.h"
 #include "effects.h"
+#include "interp.h"
 #include "prim.h"
 #include "prog_cache.h"
 #include "spec_key.h"
@@ -172,6 +173,9 @@ static void rlog(const char *fmt, ...) {
 }
 #define WARN_ONCE(...) do { static bool once_; if (!once_) { once_ = true; rlog(__VA_ARGS__); } } while (0)
 
+#if !defined(PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP) && defined(PTHREAD_RECURSIVE_MUTEX_INITIALIZER)
+#define PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP PTHREAD_RECURSIVE_MUTEX_INITIALIZER   /* macOS host tests */
+#endif
 static pthread_mutex_t g_lock = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
 static void lock(void) { pthread_mutex_lock(&g_lock); }
 static void unlock(void) { pthread_mutex_unlock(&g_lock); }
@@ -466,6 +470,9 @@ typedef struct {
 
 typedef struct { uintptr_t key; int prog, variant; } ProgAlias;
 
+/* frame interpolation replay (interp.h): a replay-owned twin of a captured attachment */
+typedef struct { InterpSurfDesc d; Surface *s; uint32_t used; } RTwin;
+
 static struct {
     bool ready, failed;
     int scale;                       /* internal resolution multiplier */
@@ -502,7 +509,37 @@ static struct {
 
     uint32_t frame;
     RStats st;
+
+    /* replay sandbox (interp.h): replay-owned objects only; never a canonical surface, display image or LUT */
+    bool replaying;                  /* inside render_replay_begin .. render_replay_end: no upload / validate */
+    uint32_t replay_epoch;
+    RTwin *rtw; size_t nrtw, caprtw;             /* twins of captured attachments */
+    FboEnt *rfbos; size_t nrfbo, caprfbo;         /* combined colour + depth twin FBOs */
+    Surface *replay_disp[2];                      /* the replayed display images (twins) */
+    struct { GLuint fbo, tex; int w, h; } replay_screen[2];   /* presentation targets (scan-out of replay_disp) */
+    GLuint replay_vao;                            /* replay-owned VAO (frame VBO / IBO) */
+    GLuint replay_fog_tex; uint32_t replay_fog_key;   /* dedicated fog LUT texture */
 } R = {.scale = 1};
+
+/* ---- frame interpolation capture / replay helpers (bodies near the end of the file) */
+static bool g_replay_violation;     /* replay reached an upload / validation path: abort the frame */
+static bool rrp_guard(void) {
+    if (!R.replaying) return false;
+    g_replay_violation = true;
+    return true;
+}
+static InterpDraw g_cap_d;          /* the draw being captured (render_draw_bind .. its GL draw) */
+static bool g_cap_pending;
+static bool g_cap_units_on;         /* bind_unit records what it binds into g_cap_unit */
+static InterpUnit g_cap_unit[3];
+static unsigned long render_interp_tex_forks;   /* retained textures replaced by a new GL object */
+static int rcap_surf(Surface *s, int display);
+static int rcap_touch(Surface *s, int display, int how);
+static void rcap_pre_draw(void);
+static void rcap_draw_state(Program *p, uint32_t kind);
+static void rcap_draw_vertices(uint32_t vmin, uint32_t nv);
+static void rcap_finish(void);
+static bool rrp_tex_fork(TexEnt *t);
 
 #define STREAM_BYTES (8u << 20)
 
@@ -1264,7 +1301,7 @@ static __attribute__((noinline)) Program *spec_program(Program *base) {
     static int no_async = -1;
     if (off < 0) off = getenv("ALBW_NO_SPEC") != NULL;
     if (no_async < 0) no_async = getenv("ALBW_NO_ASYNC_SPEC") != NULL;
-    if (off || !base || !base->prog) return base;
+    if (off || !base || !base->prog || rrp_guard()) return base;   /* replay never resolves / compiles */
     int base_id = spec_base_id(base);
     if (base_id < 0 || base_id >= RPROG_COUNT + RENDER_PROG_VARIANTS) return base;
     if (!base_vs_by_id(base_id)) return base;
@@ -2194,7 +2231,7 @@ static void clear_surface(Surface *s, uint32_t value, int bits);
 
 /* surface at addr with this size/format, (re)created as needed */
 static Surface *surface_get(uintptr_t addr, int w, int h, int fmt, bool depth) {
-    if (!addr || w <= 0 || h <= 0 || w > 4096 || h > 4096) return NULL;
+    if (!addr || w <= 0 || h <= 0 || w > 4096 || h > 4096 || rrp_guard()) return NULL;
     for (size_t i = 0; i < R.nsurf; i++) {
         Surface *s = R.surf[i];
         if (s->addr != addr || s->depth != depth) continue;
@@ -2264,6 +2301,10 @@ static void fill_color(int fmt, uint32_t v, int bits, float c[4]) {
 }
 
 static void clear_surface(Surface *s, uint32_t value, int bits) {
+    if (interp_capturing()) {   /* a whole-surface clear: a new version with no load */
+        InterpFill f = {rcap_touch(s, 0, INTERP_TOUCH_FULL), value, bits};
+        interp_cap_fill(&f);
+    }
     bind_fbo(s->fbo);
     glDisable(GL_SCISSOR_TEST);
     g_frag_gl.scissor_en = false;
@@ -2294,6 +2335,7 @@ static bool dumping(void);
 int render_fill(const void *start, uint32_t size, uint32_t value, int bits) {
     if (!start || !size || !render_ready()) return 0;
     lock();
+    if (rrp_guard()) { unlock(); return 0; }
     invalidate_fbo();
     invalidate_frag_gl();
     if (dumping()) rlog("dump: FILL %#lx +%#x value %#x bits %d", (unsigned long)(uintptr_t)start, size, value, bits);
@@ -2333,6 +2375,7 @@ void render_display_register(const void *mem, size_t bytes, int w, int h, int fm
     }
     d->mem = (uintptr_t)mem; d->bytes = bytes; d->w = w; d->h = h; d->fmt = fmt; d->valid = false;
     unlock();
+    interp_notify_cfg_change();   /* display change: retained frames show other buffers */
 }
 
 void render_display_unregister(const void *mem) {
@@ -2344,6 +2387,9 @@ void render_display_unregister(const void *mem) {
             break;
         }
     unlock();
+    /* lock-free: retained frames name this display (never deleted from here: the twins are replay-owned) */
+    interp_notify_inval();
+    interp_notify_cfg_change();
 }
 
 static Surface *display_image(Display *d, int w, int h, int fmt) {
@@ -2362,6 +2408,7 @@ unsigned long g_render_draws;   /* draws executed (both paths; ALBW_PASS_TRACE) 
 int render_transfer(const void *src, int sw, int sh, int sfmt, void *dst, int dw, int dh, int dfmt, int flip, int aa) {
     if (!src || !dst || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 || !render_ready()) return 0;
     lock();
+    if (rrp_guard()) { unlock(); return 0; }
     invalidate_fbo();
     invalidate_frag_gl();
     /* the source may start inside a larger colour surface: the game shares one render buffer
@@ -2422,6 +2469,23 @@ int render_transfer(const void *src, int sw, int sh, int sfmt, void *dst, int dw
         if (off_rows == 0 && sph(s) != s->h) { float k = (float)sph(s) / s->h; sy0f *= k; sy1f *= k; }
         if (sph(t) != t->h) { float k = (float)sph(t) / t->h; dy0f *= k; dy1f *= k; }
         if (flip) { float tmp = dy0f; dy0f = dy1f; dy1f = tmp; }
+        if (interp_capturing()) {   /* resolved physical rectangles, exactly as passed to GL below */
+            static int keep_cap = -1;
+            if (keep_cap < 0) keep_cap = getenv("ALBW_KEEP_AFTER_SCANOUT") != NULL;
+            InterpBlit b;
+            memset(&b, 0, sizeof b);
+            b.kind = INTERP_BLIT_TRANSFER;
+            b.s[0] = 0; b.s[1] = (int)(sy0f * S); b.s[2] = bw * S; b.s[3] = (int)(sy1f * S);
+            b.d[0] = 0; b.d[1] = (int)(dy0f * S); b.d[2] = ow * S; b.d[3] = (int)(dy1f * S);
+            b.linear = (ax > 1 || ay > 1);
+            int y0 = b.d[1] < b.d[3] ? b.d[1] : b.d[3], y1 = b.d[1] < b.d[3] ? b.d[3] : b.d[1];
+            b.full_dst = y0 <= 0 && y1 >= sph(t) * S && b.d[2] >= t->w * S;
+            b.post_clear = d && s->fbo && !keep_cap;
+            b.pc[0] = 0; b.pc[1] = (int)(sy0f * S); b.pc[2] = bw * S; b.pc[3] = (int)((sy1f - sy0f) * S);
+            b.src = rcap_touch(s, 0, INTERP_TOUCH_READ);
+            b.dst = rcap_touch(t, d != NULL, b.full_dst ? INTERP_TOUCH_FULL : INTERP_TOUCH_LOAD);
+            interp_cap_blit(&b);
+        }
         glDisable(GL_SCISSOR_TEST);
         rglColorMask(1, 1, 1, 1);
         glBindFramebuffer(GL_READ_FRAMEBUFFER, s->fbo);
@@ -2464,10 +2528,14 @@ int render_transfer(const void *src, int sw, int sh, int sfmt, void *dst, int dw
     return ok;
 }
 
+static void rrp_mem_written(const void *addr, size_t size, int notify);
 void render_block_copy(const void *src, void *dst, uint32_t size) {
-    render_mem_written(dst, size);
+    /* a GPU copy inside the submission: modelled by the dependency graph (and textures at dst get a new
+       GL object when re-uploaded while retained), so no invalidation generation bump */
+    rrp_mem_written(dst, size, 0);
     if (!render_ready()) return;
     lock();
+    if (rrp_guard()) { unlock(); return; }
     invalidate_fbo();
     invalidate_frag_gl();
     Surface *s = surface_at((uintptr_t)src, 0);
@@ -2475,6 +2543,17 @@ void render_block_copy(const void *src, void *dst, uint32_t size) {
         Display *d = display_at((uintptr_t)dst);
         Surface *t = d ? display_image(d, s->w, s->h, s->fmt) : surface_get((uintptr_t)dst, s->w, s->h, s->fmt, false);
         if (t && t != s) {
+            if (interp_capturing()) {
+                InterpBlit b;
+                memset(&b, 0, sizeof b);
+                b.kind = INTERP_BLIT_COPY;
+                b.s[2] = s->w * R.scale; b.s[3] = sph(s) * R.scale;
+                b.d[2] = t->w * R.scale; b.d[3] = sph(t) * R.scale;
+                b.full_dst = 1;
+                b.src = rcap_touch(s, 0, INTERP_TOUCH_READ);
+                b.dst = rcap_touch(t, d != NULL, INTERP_TOUCH_FULL);
+                interp_cap_blit(&b);
+            }
             glDisable(GL_SCISSOR_TEST);
             rglColorMask(1, 1, 1, 1);
             glBindFramebuffer(GL_READ_FRAMEBUFFER, s->fbo);
@@ -2851,8 +2930,10 @@ static void idx_scan(const void *indices, int index_u16, uint32_t count, uint32_
     *mx_out = mx;
 }
 
-void render_mem_written(const void *addr, size_t size) {
+void render_mem_written(const void *addr, size_t size) { rrp_mem_written(addr, size, 1); }
+static __attribute__((noinline)) void rrp_mem_written(const void *addr, size_t size, int notify) {
     if (!addr || !size) return;
+    if (notify) interp_notify_inval();   /* lock-free (any thread): retained frames may sample it */
     if (R.ext.mem) R.ext.mem((uintptr_t)addr, size);
     uintptr_t a = (uintptr_t)addr;
     uint64_t e = span_end(a, size);
@@ -2939,6 +3020,10 @@ static int tp_async_on(void) {
 static void tex_upload(TexEnt *t) {
     static uint8_t *buf;
     static size_t cap;
+    if (rrp_guard()) return;
+    /* a retained interpolation frame samples the current GL object: re-specify a NEW one (the old one is
+       retired once unreferenced); a kept texture-pack replacement is not in the new object, so upload */
+    if (rrp_tex_fork(t) && texpack_active() && tp_async_on()) tex_aux((size_t)(t - R.tex))->tp_shown = 0;
     size_t need = (size_t)t->w * t->h * 4;
     if (need > cap) { buf = xrealloc(buf, need); cap = need; }
     GLenum target = t->cube ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D;
@@ -3190,6 +3275,8 @@ static __attribute__((noinline)) void sampler_params(int unit, GLenum target, co
 /* bind texture unit i for the next draw */
 static void bind_unit(int i) {
     const RTexUnit *u = &R.unit[i];
+    InterpUnit *cu = g_cap_units_on ? &g_cap_unit[i] : NULL;   /* interpolation capture: what is bound */
+    if (cu) memset(cu, 0, sizeof *cu);
     if (!(R.tex_enable >> i & 1) || !u->addr || u->type == 5 || !u->w || !u->h) {
         bind_tex2d(i, 0);
         return;
@@ -3199,6 +3286,7 @@ static void bind_unit(int i) {
         Surface *s = surface_at(u->addr, 0); /* render-to-texture */
         if (!s) s = surface_at(u->addr, 1);
         if (s && s->addr == u->addr) {
+            if (cu) { cu->mode = INTERP_UNIT_RTT; cu->surf = rcap_surf(s, 0); cu->u = *u; }
             bind_tex2d(i, s->tex);
             if (glshadow_disabled()) {
                 int a = -1, b = -1, c = -1, d = -1;
@@ -3271,6 +3359,13 @@ static void bind_unit(int i) {
     if (t->p_maxl != eff - 1) { set_active_tex(unit); glTexParameteri(target, GL_TEXTURE_MAX_LEVEL, eff - 1); t->p_maxl = eff - 1; }
     if (t->p_minl != minl) { set_active_tex(unit); rglTexParameterf(target, GL_TEXTURE_MIN_LOD, (float)minl); t->p_minl = minl; }
     sampler_params(unit, target, u, &t->p_wrap_s, &t->p_wrap_t, &t->p_min, &t->p_mag, &g_tex_lodbias[tidx], eff);
+    if (cu) {
+        cu->mode = cube ? INTERP_UNIT_CUBE : INTERP_UNIT_TEX2D;
+        cu->tex = t->tex;
+        cu->eff = eff;
+        cu->minl = minl;
+        cu->u = *u;
+    }
 }
 
 /* ================================================================== pipeline state */
@@ -3580,6 +3675,7 @@ void render_set_scale(int scale) {
         bind_fbo(R.cur_fbo);
         invalidate_frag_gl();
         R.frag_dirty = R.tev_dirty = R.vsf_dirty = true;
+        interp_notify_cfg_change();
         rlog("internal scale %d -> %d", old, scale);
     }
     unlock();
@@ -3590,7 +3686,7 @@ void render_set_scale(int scale) {
 void render_set_widescreen(int rows) {
     if (rows < 400) rows = 400;
     if (rows > 800) rows = 800;
-    if (!render_ready()) { g_ws_rows = rows; return; }
+    if (!render_ready()) { if (rows != g_ws_rows) interp_notify_cfg_change(); g_ws_rows = rows; return; }
     lock();
     if (rows != g_ws_rows) {
         g_ws_rows = rows;
@@ -3606,6 +3702,7 @@ void render_set_widescreen(int rows) {
         bind_fbo(R.cur_fbo);
         invalidate_frag_gl();
         R.frag_dirty = R.tev_dirty = R.vsf_dirty = true;
+        interp_notify_cfg_change();
         rlog("widescreen: top screen %d x 240", rows);
     }
     unlock();
@@ -3764,10 +3861,13 @@ int render_draw_bind(void) {
     g_gl_rvao_enabled_valid = false;
     if (!render_ready()) return 0;
     lock();
+    if (rrp_guard()) { unlock(); return 0; }
     g_gl_vao_valid = false;
     g_gl_attr_val_valid = 0;
     g_gl_rvao_enabled_valid = false;
     if (!R.cur_fbo) { WARN_ONCE("draw without a render target (dropped)"); unlock(); return 0; }
+    bool cap = interp_capturing();
+    if (cap) rcap_pre_draw();   /* first touches (seed snapshots) before any of this draw's state is applied */
     if (glshadow_disabled()) { gl_shadow_invalidate_all(); g_gl_rvao_enabled_valid = false; }
     bind_fbo(R.cur_fbo);
     /* particle draws (nw::eft) run without the stencil test (BOOT_LOG 160y), plus optional
@@ -3812,7 +3912,10 @@ int render_draw_bind(void) {
     Program *p = spec_program(cur_program());
     use_program(p->prog);
     upload_uniforms(p);
+    g_cap_units_on = cap;
     for (int i = 0; i < 3; i++) bind_unit(i);
+    g_cap_units_on = false;
+    if (cap) rcap_draw_state(p, INTERP_DRAW_EXT);   /* completed by render_cap_ext_draw */
     if (dumping()) { g_ext_before = NULL; dump_read(&g_ext_before); }
     g_in_ext_draw = true;
     /* External drawer (h3d.c) binds its own VAO and writes global generic vertex attributes 0..11. */
@@ -3826,6 +3929,7 @@ int render_draw_bind(void) {
  * runtime/neighbour_terrain.c): wherever the game's own area draws, it wins over a neighbour.
  * The next draw re-applies the game's fragment state. */
 void render_draw_behind(float units) {
+    if (g_cap_pending) { g_cap_d.behind = 1; g_cap_d.behind_units = units; }
     if (glshadow_disabled()) invalidate_frag_gl();
     if (!g_frag_gl.valid || !g_frag_gl.poly_offset_en) {
         glEnable(GL_POLYGON_OFFSET_FILL);
@@ -3850,6 +3954,10 @@ void render_draw_done(void) {
                  c[82*4], c[82*4+1], c[82*4+2], c[82*4+3], c[83*4], c[83*4+1], c[83*4+2], c[83*4+3],
                  c[2*4], c[2*4+1], c[2*4+2], c[2*4+3], c[3*4], c[3*4+1], c[3*4+2], c[3*4+3], c[4*4], c[4*4+1], c[4*4+2], c[4*4+3]);
         }
+    }
+    if (g_cap_pending) {   /* the extension drew without telling its layout: never replay a frame missing a draw */
+        g_cap_pending = false;
+        interp_cap_fail(INTERP_FB_UNCAPTURED_DRAW);
     }
     if (glshadow_disabled()) glBindVertexArray(0);
     g_in_ext_draw = false;
@@ -3907,6 +4015,7 @@ void render_fog_lut_set(uint32_t key, const float lut[128][2]) {
     }
     g_fog_reseed = 0;
     pthread_mutex_unlock(&g_fog_mx);
+    interp_notify_inval();   /* lock-free: fog LUT registration */
 }
 
 int render_fog_take_reseed(void) {
@@ -3920,6 +4029,33 @@ int render_fog_take_reseed(void) {
 /* the current fog LUT on FOG_LUT_UNIT; 0 when there is none */
 static int fog_bind(void) {
     if (!R.fog.key) return 0;
+    if (R.replaying) {   /* the dedicated replay LUT texture: the canonical R.fog.tex is never written by a replay */
+        if (!R.replay_fog_tex) {
+            glGenTextures(1, &R.replay_fog_tex);
+            bind_tex2d(FOG_LUT_UNIT, R.replay_fog_tex);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            R.replay_fog_key = 0;
+        }
+        bind_tex2d(FOG_LUT_UNIT, R.replay_fog_tex);
+        if (R.replay_fog_key != R.fog.key) {   /* keys are immutable LUT snapshots (append-only registry) */
+            int found = 0;
+            pthread_mutex_lock(&g_fog_mx);
+            for (size_t i = 0; i < g_nfog; i++)
+                if (g_fog_luts[i].key == R.fog.key) {
+                    set_active_tex(FOG_LUT_UNIT);
+                    glTexImage2D(GL_TEXTURE_2D, 0, GL_RG32F, 128, 1, 0, GL_RG, GL_FLOAT, g_fog_luts[i].lut);
+                    found = 1;
+                    break;
+                }
+            pthread_mutex_unlock(&g_fog_mx);
+            if (!found) return 0;
+            R.replay_fog_key = R.fog.key;
+        }
+        return 1;
+    }
     if (!R.fog.tex) {
         glGenTextures(1, &R.fog.tex);
         bind_tex2d(FOG_LUT_UNIT, R.fog.tex);
@@ -4022,7 +4158,7 @@ static void upload_uniforms(Program *p) {
             g_gl_tex2d_valid[FL_LUT_UNIT] = false;
         }
     }
-    if (g_light_trace) { /* debug: per-frame digest of the lighting / combiner constants all draws saw */
+    if (g_light_trace && !R.replaying) { /* debug: per-frame digest of the lighting / combiner constants all draws saw */
         uint64_t h = p->fl ? fraglight_state_hash() : 0;
         for (int i = 0; i < 6; i++) h = (h ^ R.tev.stage[i].konst[0] ^ (uint64_t)R.tev.stage[i].konst[1] << 8 ^
                                          (uint64_t)R.tev.stage[i].konst[2] << 16 ^ (uint64_t)R.tev.stage[i].konst[3] << 24) * 1099511628211ull;
@@ -4039,6 +4175,7 @@ static void upload_uniforms(Program *p) {
 
 /* append to a streaming buffer, orphaning it when full; returns the offset */
 static size_t stream(GLenum target, GLuint buf, size_t *off, size_t cap, const void *data, size_t n) {
+    if (rrp_guard()) return 0;   /* replay never streams (it draws from the frame-owned buffers) */
     glBindBuffer(target, buf);
     size_t o = (*off + 15) & ~(size_t)15;
     if (g_gl_es && rgl_map_range && n) {
@@ -4113,6 +4250,8 @@ static bool vtx_upload_coalesced(uint32_t vmin, uint32_t nv, size_t *off) {
 static bool draw_setup(uint32_t vmin, uint32_t vmax) {
     g_render_draws++;
     if (!R.cur_fbo) { WARN_ONCE("draw without a render target (dropped)"); return false; }
+    bool cap = interp_capturing();
+    if (cap) rcap_pre_draw();   /* first touches (seed snapshots) before this draw's state is applied */
     if (glshadow_disabled()) { gl_shadow_invalidate_all(); g_gl_rvao_enabled_valid = false; }
     /* the platform layer / scan-out rebind other framebuffers and state between frames */
     bind_fbo(R.cur_fbo);
@@ -4120,7 +4259,13 @@ static bool draw_setup(uint32_t vmin, uint32_t vmax) {
     Program *p = spec_program(cur_program());
     use_program(p->prog);
     upload_uniforms(p);   /* per program: only what changed since its last draw */
+    g_cap_units_on = cap;
     for (int i = 0; i < 3; i++) bind_unit(i);
+    g_cap_units_on = false;
+    if (cap) {   /* resolved packet: state, program, textures and this draw's vertices (completed by the caller) */
+        rcap_draw_state(p, INTERP_DRAW_ARRAYS);
+        rcap_draw_vertices(vmin, vmax - vmin + 1);
+    }
     bind_vao(R.vao);
     uint32_t nv = vmax - vmin + 1;
     size_t coff[RENDER_MAX_ATTRIBS];
@@ -4274,7 +4419,14 @@ static void dump_draw_after(const uint8_t *before, const char *kind, uint32_t co
 void render_draw(int prim, uint32_t first, uint32_t count) {
     if (!count || !render_ready()) return;
     lock();
-    if (draw_setup(first, first + count - 1)) {
+    if (rrp_guard()) { unlock(); return; }
+    bool ok = draw_setup(first, first + count - 1);
+    if (!ok) g_cap_pending = false;   /* dropped: nothing drawn, nothing captured */
+    if (ok && g_cap_pending) {
+        if (dumping()) { g_cap_pending = false; interp_cap_fail(INTERP_FB_UNCAPTURED_DRAW); }   /* debug probes */
+        else { g_cap_d.prim = (uint8_t)(prim % 3); g_cap_d.count = count; rcap_finish(); }
+    }
+    if (ok) {
         uint8_t *before = NULL;
         bool dmp = dumping();
         if (dmp) { dump_read(&before); bind_vao(R.vao); }
@@ -4319,7 +4471,27 @@ void render_draw_indexed(int prim, const void *indices, int index_u16, uint32_t 
         if (!ok) { unlock(); return; }
         R.vsb |= 32;
     }
-    if (draw_setup(mn, mx)) {
+    if (rrp_guard()) { unlock(); return; }
+    bool ok = draw_setup(mn, mx);
+    if (!ok) g_cap_pending = false;
+    if (ok && g_cap_pending) {
+        if (dumping()) { g_cap_pending = false; interp_cap_fail(INTERP_FB_UNCAPTURED_DRAW); }
+        else {
+            int64_t io = interp_cap_idx(indices, (size_t)count * (index_u16 ? 2 : 1));
+            if (io < 0) { g_cap_pending = false; }   /* overflow: the capture already failed */
+            else {
+                g_cap_d.kind = INTERP_DRAW_INDEXED;
+                g_cap_d.prim = (uint8_t)(prim % 3);
+                g_cap_d.count = count;
+                g_cap_d.index_type = index_u16 ? 2 : 1;
+                g_cap_d.ioff = (uint32_t)io;
+                g_cap_d.basevertex = 0;   /* the captured vertices start at mn */
+                g_cap_d.basevertex -= (int32_t)mn;
+                rcap_finish();
+            }
+        }
+    }
+    if (ok) {
         size_t isz = (size_t)count * (index_u16 ? 2 : 1);
         size_t o = stream(GL_ELEMENT_ARRAY_BUFFER, R.ibo, &R.ibo_off, STREAM_BYTES / 4, indices, isz);
         uint8_t *before = NULL;
@@ -4520,6 +4692,7 @@ static __attribute__((noinline)) void tp_drain(void) {
         } else {
             x->tp_seq = 0;
             if (!bound) { set_active_tex(7); bound = true; }   /* a unit draws do not use (as tex_prewarm) */
+            if (rrp_tex_fork(t)) bound = true;   /* a retained frame samples the old object: replace into a new one */
             bind_tex2d(7, t->tex);
             if (tex_put_replacement(t, GL_TEXTURE_2D, res.rgba, res.w, res.h, 1)) {
                 x->tp_shown = 1;
@@ -4636,6 +4809,7 @@ void render_frame_end(void) {
     }
     tp_drain();       /* finished texture-pack replacements (T2-4) */
     tex_prewarm();    /* textures of models just loaded */
+    interp_frame_maintenance();   /* deferred retirement of objects retained frames no longer reference */
     gl_shadow_invalidate_all();
     g_gl_rvao_enabled_valid = false;
     /* at most once every POOL_GC_EVERY frames: above the high-water mark the scan of the whole pool and the
@@ -4779,6 +4953,8 @@ int render_pool_repair_texaddrs(const RTexAddrRepair *repairs, int nrepairs) {
 static int exec_depth;
 
 void render_exec_op(const ROp *op) {
+    if (rrp_guard()) return;   /* replay never executes ops (it replays resolved packets) */
+    if (op && op->type != ROP_CALL && interp_capturing()) interp_cap_op(op, op_len(op));
     if (dumping() && op->type != ROP_DRAW) {
         if (op->type == ROP_TARGET)
             rlog("dump: op TARGET c %#lx(%d) d %#lx(%d) %ux%u", (unsigned long)op->u.target.color, op->u.target.has_color,
@@ -5017,10 +5193,12 @@ int render_exec_cmds(const void *addr, uint32_t size) {
     uintptr_t a = ((uintptr_t)addr + 3) & ~(uintptr_t)3, e = (uintptr_t)addr + size;
     int n = 0;
     lock();
+    if (rrp_guard()) { unlock(); return 0; }
     if (exec_depth == 0) {
         gl_shadow_invalidate_all();
         g_gl_rvao_enabled_valid = false;
         R.frag_dirty = true;
+        if (interp_capturing()) interp_cap_chunk((uintptr_t)addr, size);
     }
     /* only our own 2-word markers are looked for; nothing else in the range is interpreted */
     for (int seg = 0;; seg++) {
@@ -5093,6 +5271,9 @@ void render_ss_loaded(void) {
     g_gl_rvao_enabled_valid = false;
     g_spec_state_gen++;
     g_spec_cache_gen++;
+    /* lock-free: game memory replaced - retained frames are stale (render/ is not in save states) */
+    interp_notify_inval();
+    interp_notify_cfg_change();
 }
 
 /* debug (gdb): pool slot state = live | type << 8 | pinned << 16 | gen << 24 */
@@ -5123,4 +5304,703 @@ void render_debug_tex_set_dirty(int dirty) {
     lock();
     for (size_t i = 0; i < R.ntex; i++) R.tex[i].dirty = dirty != 0;
     unlock();
+}
+
+/* ================================================================== frame interpolation (interp.h)
+ * Capture: what each draw / fill / transfer / copy of a submission resolved to (state blocks, the specialised
+ * program, the bound texture objects, the attachments as graph surfaces, the vertices and indices it read).
+ * Replay: the kept nodes re-run into replay-owned twins of the attachments, from those packets only - no op is
+ * executed, nothing is streamed, uploaded, hashed, specialised or compiled (rrp_guard catches any path that
+ * would), and the logical state, the stream offsets, R.st, the deferred fills and the spec generations are as
+ * they were afterwards. Every GL shadow cache is invalidated at the end (the replay bound its own objects). */
+
+typedef struct {
+    int32_t vp[4], sc[4];
+    int32_t scissor, tex_enable, tex2_tc1, prog_id, prog_variant;
+    RFragState frag;
+    RTev tev;
+    RTexUnit unit[3];
+    struct { uint8_t mode, flip, pad[2]; float rgb[3]; uint32_t key; } fog;
+} RRState;
+typedef struct { float vsf[RENDER_VS_FLOATS * 4]; uint32_t vsb; } RRVsf;
+
+static void rcap_state(RRState *st) {
+    memset(st, 0, sizeof *st);
+    memcpy(st->vp, R.vp, sizeof st->vp);
+    memcpy(st->sc, R.sc, sizeof st->sc);
+    st->scissor = R.scissor;
+    st->tex_enable = R.tex_enable;
+    st->tex2_tc1 = R.tex2_tc1;
+    st->prog_id = R.prog_id;
+    st->prog_variant = R.prog_variant;
+    st->frag = R.frag;
+    st->tev = R.tev;
+    memcpy(st->unit, R.unit, sizeof st->unit);
+    st->fog.mode = R.fog.mode;
+    st->fog.flip = R.fog.flip;
+    memcpy(st->fog.rgb, R.fog.rgb, sizeof st->fog.rgb);
+    st->fog.key = R.fog.key;
+}
+static void rrp_state_apply(const RRState *st) {
+    memcpy(R.vp, st->vp, sizeof R.vp);
+    memcpy(R.sc, st->sc, sizeof R.sc);
+    R.scissor = st->scissor != 0;
+    R.tex_enable = st->tex_enable;
+    R.tex2_tc1 = st->tex2_tc1;
+    R.prog_id = st->prog_id;
+    R.prog_variant = st->prog_variant;
+    R.frag = st->frag;
+    R.tev = st->tev;
+    memcpy(R.unit, st->unit, sizeof R.unit);
+    R.fog.mode = st->fog.mode;
+    R.fog.flip = st->fog.flip;
+    memcpy(R.fog.rgb, st->fog.rgb, sizeof R.fog.rgb);
+    R.fog.key = st->fog.key;
+}
+
+/* ---------------------------------------------------------------- capture */
+
+static int rcap_surf(Surface *s, int display) {
+    if (!s) return -1;
+    InterpSurfDesc d;
+    memset(&d, 0, sizeof d);
+    d.key = (uintptr_t)s;
+    d.addr = s->addr;
+    d.w = s->w; d.h = s->h; d.ph = sph(s); d.fmt = s->fmt; d.scale = R.scale;
+    d.depth = s->depth;
+    d.display = (uint8_t)(display != 0);
+    return interp_cap_surface(&d);
+}
+
+static Surface *rrp_surface_new(const InterpSurfDesc *d);
+static void rrp_blit_whole(Surface *src, Surface *dst);
+
+/* a first touch of a surface that still holds what the frame inherited: a GPU snapshot (seed) */
+static int rcap_touch(Surface *s, int display, int how) {
+    int id = rcap_surf(s, display);
+    if (id >= 0 && interp_cap_first_touch(id, how)) {
+        InterpSurfDesc d;
+        memset(&d, 0, sizeof d);
+        d.addr = s->addr; d.w = s->w; d.h = s->h; d.ph = sph(s); d.fmt = s->fmt; d.scale = R.scale; d.depth = s->depth;
+        Surface *seed = rrp_surface_new(&d);
+        if (seed) rrp_blit_whole(s, seed);
+        interp_cap_seed(id, (uintptr_t)seed);
+    }
+    return id;
+}
+
+/* the attachments R.cur_fbo really has (fbo_for: a depth buffer of another size is ignored) */
+static void rcap_atts(Surface **c, Surface **d) {
+    *c = R.cur_c;
+    *d = R.cur_d;
+    if (*c && *d && R.cur_fbo == (*c)->fbo) *d = NULL;
+    else if (*c && *d && R.cur_fbo == (*d)->fbo) *c = NULL;
+}
+
+/* the surface bind_unit samples for unit i (render-to-texture), or NULL */
+static Surface *rcap_unit_rtt(int i) {
+    const RTexUnit *u = &R.unit[i];
+    if (!(R.tex_enable >> i & 1) || !u->addr || u->type == 5 || !u->w || !u->h) return NULL;
+    if (u->type == 1 || u->type == 4) return NULL;
+    Surface *s = surface_at(u->addr, 0);
+    if (!s) s = surface_at(u->addr, 1);
+    return s && s->addr == u->addr ? s : NULL;
+}
+
+static void rcap_pre_draw(void) {
+    Surface *c, *d;
+    rcap_atts(&c, &d);
+    if (c) rcap_touch(c, 0, INTERP_TOUCH_LOAD);
+    if (d) rcap_touch(d, 0, INTERP_TOUCH_LOAD);
+    for (int i = 0; i < 3; i++) {
+        Surface *s = rcap_unit_rtt(i);
+        if (s) rcap_touch(s, 0, INTERP_TOUCH_READ);
+    }
+}
+
+static void rcap_draw_state(Program *p, uint32_t kind) {
+    memset(&g_cap_d, 0, sizeof g_cap_d);
+    g_cap_d.kind = kind;
+    Surface *c, *d;
+    rcap_atts(&c, &d);
+    g_cap_d.surf_c = rcap_surf(c, 0);
+    g_cap_d.surf_d = rcap_surf(d, 0);
+    RRState st;
+    rcap_state(&st);
+    g_cap_d.blk[INTERP_BLK_STATE] = interp_cap_block(INTERP_BLK_STATE, &st, sizeof st);
+    static RRVsf vs;
+    memset(&vs, 0, sizeof vs);
+    memcpy(vs.vsf, R.vsf, sizeof vs.vsf);
+    vs.vsb = R.vsb;
+    g_cap_d.blk[INTERP_BLK_VSF] = interp_cap_block(INTERP_BLK_VSF, &vs, sizeof vs);
+    if (p->fl) {
+        static uint8_t *fl;
+        static size_t fln;
+        if (!fln) { fln = fraglight_snapshot_size(); fl = xrealloc(NULL, fln); }
+        fraglight_snapshot(fl);
+        g_cap_d.blk[INTERP_BLK_FL] = interp_cap_block(INTERP_BLK_FL, fl, fln);
+    }
+    g_cap_d.prog = (uintptr_t)p;
+    g_cap_d.prog_name = p->prog;
+    memcpy(g_cap_d.unit, g_cap_unit, sizeof g_cap_d.unit);
+    for (int i = 0; i < RENDER_MAX_ATTRIBS; i++) memcpy(g_cap_d.attr[i].k, R.attr[i].k, sizeof g_cap_d.attr[i].k);
+    g_cap_pending = true;
+}
+
+/* the vertex range [vmin, vmin + nv) of every array attribute, as draw_setup streams it */
+static void rcap_draw_vertices(uint32_t vmin, uint32_t nv) {
+    for (int i = 0; i < RENDER_MAX_ATTRIBS && g_cap_pending; i++) {
+        InterpAttr *a = &g_cap_d.attr[i];
+        if (!R.attr[i].array) { a->enabled = 0; continue; }
+        int esz = ATTR_SIZE[R.attr[i].type] * R.attr[i].count;
+        int stride = R.attr[i].stride ? R.attr[i].stride : esz;
+        size_t n = (size_t)(nv - 1) * (size_t)stride + (size_t)esz;
+        if (n > STREAM_BYTES / 2) { g_cap_pending = false; return; }   /* draw_setup drops this draw */
+        int64_t o = interp_cap_vtx((const uint8_t *)R.attr[i].ptr + (size_t)vmin * (size_t)stride, n);
+        if (o < 0) { g_cap_pending = false; return; }
+        a->enabled = 1;
+        a->count = (uint8_t)R.attr[i].count;
+        a->type = (uint8_t)R.attr[i].type;
+        a->stride = (uint32_t)stride;
+        a->offset = (uint32_t)o;
+    }
+}
+
+static void rcap_finish(void) {
+    if (!g_cap_pending) return;
+    g_cap_pending = false;
+    interp_cap_draw(&g_cap_d);
+}
+
+/* an extension draw (render_draw_bind .. render_draw_done): its own layout, read from the game's bytes */
+void render_cap_ext_draw(int prim, uint32_t count, int u16, const void *indices, const InterpVSrc *bufs, int nbufs,
+                         const InterpAttr attr[RENDER_MAX_ATTRIBS]) {
+    lock();
+    if (!g_cap_pending || g_cap_d.kind != INTERP_DRAW_EXT || !indices || !count || nbufs <= 0) {
+        g_cap_pending = false;
+        interp_cap_fail(INTERP_FB_UNCAPTURED_DRAW);
+        unlock();
+        return;
+    }
+    uint32_t mn = 0xFFFFFFFFu, mx = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t v = u16 ? ((const uint16_t *)indices)[i] : ((const uint8_t *)indices)[i];
+        if (v < mn) mn = v;
+        if (v > mx) mx = v;
+    }
+    int64_t boff[8];
+    for (int k = 0; k < nbufs && k < 8; k++) {
+        boff[k] = -1;
+        bool used = false;
+        for (int i = 0; i < RENDER_MAX_ATTRIBS; i++) used |= attr[i].enabled && attr[i].buf == k;
+        if (!used) continue;
+        if (!bufs[k].src || !bufs[k].bytes) break;
+        size_t n = (size_t)(mx - mn + 1) * bufs[k].bytes;
+        boff[k] = interp_cap_vtx((const uint8_t *)bufs[k].src + (size_t)mn * bufs[k].bytes, n);
+        if (boff[k] < 0) { g_cap_pending = false; unlock(); return; }
+    }
+    for (int i = 0; i < RENDER_MAX_ATTRIBS; i++) {
+        InterpAttr *a = &g_cap_d.attr[i];
+        *a = attr[i];
+        if (!a->enabled) continue;
+        if (a->buf >= nbufs || a->buf >= 8 || boff[a->buf] < 0) {
+            g_cap_pending = false;
+            interp_cap_fail(INTERP_FB_UNCAPTURED_DRAW);
+            unlock();
+            return;
+        }
+        a->offset = (uint32_t)boff[a->buf] + attr[i].offset;
+        a->buf = 0;
+    }
+    int64_t io = interp_cap_idx(indices, (size_t)count * (u16 ? 2 : 1));
+    if (io < 0) { g_cap_pending = false; unlock(); return; }
+    g_cap_d.prim = (uint8_t)prim;   /* EXT: the GL primitive itself */
+    g_cap_d.count = count;
+    g_cap_d.index_type = u16 ? 2 : 1;
+    g_cap_d.ioff = (uint32_t)io;
+    g_cap_d.basevertex = 0;
+    g_cap_d.basevertex -= (int32_t)mn;
+    rcap_finish();
+    unlock();
+}
+
+/* interp_submission_begin: the targets and logical state the submission inherits */
+void render_cap_entry(void) {
+    if (!render_ready()) return;
+    lock();
+    RRState st;
+    rcap_state(&st);
+    Surface *c, *d;
+    rcap_atts(&c, &d);
+    interp_cap_entry(&st, sizeof st, rcap_surf(c, 0), rcap_surf(d, 0));
+    g_cap_pending = false;
+    unlock();
+}
+
+/* a texture object retained by an interpolation frame is never re-specified: the entry gets a new object */
+static bool rrp_tex_fork(TexEnt *t) {
+    if (!t->tex || !interp_active_texture_referenced(t->tex)) return false;
+    GLuint old = t->tex;
+    invalidate_tex_id(old);
+    interp_retire_texture(old);   /* deleted once no retained frame names it (and the GPU is done) */
+    glGenTextures(1, &t->tex);
+    t->p_wrap_s = t->p_wrap_t = t->p_min = t->p_mag = -1;
+    t->p_maxl = t->p_minl = -1;
+    size_t idx = (size_t)(t - R.tex);
+    if (idx < g_tex_lodbias_cap) g_tex_lodbias[idx] = -1e9f;
+    render_interp_tex_forks++;
+    return true;
+}
+
+/* ---------------------------------------------------------------- replay-owned surfaces */
+
+static Surface *rrp_surface_new(const InterpSurfDesc *d) {
+    if (d->w <= 0 || d->h <= 0 || d->scale != R.scale) return NULL;
+    Surface *s = calloc(1, sizeof *s);
+    if (!s) abort();
+    s->addr = d->addr; s->w = d->w; s->h = d->h; s->fmt = d->fmt; s->depth = d->depth != 0;
+    s->bytes = (size_t)d->w * (size_t)d->h * 4;
+    RStats st = R.st;
+    surface_alloc(s);   /* the same storage / swizzle / sampler defaults as the canonical surface */
+    R.st = st;
+    if (sph(s) != d->ph) {   /* the widescreen shape changed under the capture (cfg gen also catches it) */
+        surface_free(s);
+        free(s);
+        return NULL;
+    }
+    return s;
+}
+static void rrp_surface_free(Surface *s) {
+    if (!s) return;
+    for (size_t i = 0; i < R.nrfbo;) {
+        if (R.rfbos[i].c == s || R.rfbos[i].d == s) {
+            interp_retire_fbo(R.rfbos[i].fbo);
+            R.rfbos[i] = R.rfbos[--R.nrfbo];
+        } else {
+            i++;
+        }
+    }
+    invalidate_fbo();
+    if (s->fbo) interp_retire_fbo(s->fbo);
+    if (s->tex) {
+        rt_samp_forget(s->tex);
+        invalidate_tex_id(s->tex);
+        interp_retire_texture(s->tex);
+    }
+    free(s);
+}
+static void rrp_blit_whole(Surface *src, Surface *dst) {
+    glDisable(GL_SCISSOR_TEST);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, src->fbo);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, dst->fbo);
+    invalidate_fbo();
+    int w = src->w * R.scale, h = sph(src) * R.scale;
+    if (src->depth) {
+        glDepthMask(GL_TRUE);
+        rglStencilMask(0xFF);
+        rglBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, GL_NEAREST);
+    } else {
+        rglColorMask(1, 1, 1, 1);
+        rglBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    }
+    invalidate_frag_gl();
+    R.frag_dirty = true;
+    bind_fbo(R.cur_fbo);
+}
+void render_replay_seed_free(uintptr_t seed) {
+    if (!seed) return;
+    lock();
+    rrp_surface_free((Surface *)seed);
+    unlock();
+}
+
+/* combined colour + depth FBO of two twins (fbo_for, replay-owned) */
+static GLuint rrp_fbo_for(Surface *c, Surface *d) {
+    if (c && !d) return c->fbo;
+    if (d && !c) return d->fbo;
+    if (!c) return 0;
+    for (size_t i = 0; i < R.nrfbo; i++)
+        if (R.rfbos[i].c == c && R.rfbos[i].d == d) return R.rfbos[i].fbo;
+    if (c->w != d->w || c->h != d->h) return c->fbo;
+    FboEnt e = {0, c, d};
+    glGenFramebuffers(1, &e.fbo);
+    bind_fbo(e.fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, c->tex, 0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, d->tex, 0);
+    VEC_PUSH(R.rfbos, R.nrfbo, R.caprfbo);
+    R.rfbos[R.nrfbo++] = e;
+    return e.fbo;
+}
+
+/* ---------------------------------------------------------------- replay */
+
+static struct {
+    Surface *cur_c, *cur_d;
+    GLuint cur_fbo;
+    int vp[4];
+    bool scissor; int sc[4];
+    RFragState frag;
+    uint8_t fog_mode, fog_flip; float fog_rgb[3]; uint32_t fog_key;
+    RTexUnit unit[3]; int tex_enable, tex2_tc1;
+    RTev tev;
+    int prog_id, prog_variant;
+    float vsf[RENDER_VS_FLOATS * 4];
+    uint16_t vsb;
+    float cur_fy;
+    RStats st;
+    PendingFill pend[16]; unsigned pend_next;
+} g_rrp_saved;
+static uint32_t g_rrp_blk[INTERP_BLK_COUNT];   /* blocks applied last in this replay */
+#define RRP_TWIN_KEEP_EPOCHS 240u
+
+int render_replaying(void) { return R.replaying; }
+
+int render_replay_begin(void) {
+    if (!render_ready()) return 0;
+    lock();
+    if (R.replaying) { unlock(); return 0; }
+    g_rrp_saved.cur_c = R.cur_c; g_rrp_saved.cur_d = R.cur_d; g_rrp_saved.cur_fbo = R.cur_fbo;
+    memcpy(g_rrp_saved.vp, R.vp, sizeof R.vp);
+    g_rrp_saved.scissor = R.scissor;
+    memcpy(g_rrp_saved.sc, R.sc, sizeof R.sc);
+    g_rrp_saved.frag = R.frag;
+    g_rrp_saved.fog_mode = R.fog.mode; g_rrp_saved.fog_flip = R.fog.flip;
+    memcpy(g_rrp_saved.fog_rgb, R.fog.rgb, sizeof R.fog.rgb);
+    g_rrp_saved.fog_key = R.fog.key;
+    memcpy(g_rrp_saved.unit, R.unit, sizeof R.unit);
+    g_rrp_saved.tex_enable = R.tex_enable; g_rrp_saved.tex2_tc1 = R.tex2_tc1;
+    g_rrp_saved.tev = R.tev;
+    g_rrp_saved.prog_id = R.prog_id; g_rrp_saved.prog_variant = R.prog_variant;
+    memcpy(g_rrp_saved.vsf, R.vsf, sizeof R.vsf);
+    g_rrp_saved.vsb = R.vsb;
+    g_rrp_saved.cur_fy = g_cur_fy;
+    g_rrp_saved.st = R.st;
+    memcpy(g_rrp_saved.pend, R.pend, sizeof R.pend);
+    g_rrp_saved.pend_next = R.pend_next;
+    R.cur_c = R.cur_d = NULL;   /* no canonical attachment stays bound for a replay write */
+    R.cur_fbo = 0;
+    R.replaying = true;
+    R.replay_epoch++;
+    g_replay_violation = false;
+    g_cap_pending = false;
+    memset(g_rrp_blk, 0, sizeof g_rrp_blk);
+    fraglight_replay_begin();
+    gl_shadow_invalidate_all();
+    g_gl_rvao_enabled_valid = false;
+    if (!R.replay_vao) glGenVertexArrays(1, &R.replay_vao);
+    return 1;   /* the render lock stays held until render_replay_end */
+}
+
+int render_replay_end(void) {
+    if (!R.replaying) return 0;
+    R.cur_c = g_rrp_saved.cur_c; R.cur_d = g_rrp_saved.cur_d; R.cur_fbo = g_rrp_saved.cur_fbo;
+    memcpy(R.vp, g_rrp_saved.vp, sizeof R.vp);
+    R.scissor = g_rrp_saved.scissor;
+    memcpy(R.sc, g_rrp_saved.sc, sizeof R.sc);
+    R.frag = g_rrp_saved.frag;
+    R.fog.mode = g_rrp_saved.fog_mode; R.fog.flip = g_rrp_saved.fog_flip;
+    memcpy(R.fog.rgb, g_rrp_saved.fog_rgb, sizeof R.fog.rgb);
+    R.fog.key = g_rrp_saved.fog_key;
+    memcpy(R.unit, g_rrp_saved.unit, sizeof R.unit);
+    R.tex_enable = g_rrp_saved.tex_enable; R.tex2_tc1 = g_rrp_saved.tex2_tc1;
+    R.tev = g_rrp_saved.tev;
+    R.prog_id = g_rrp_saved.prog_id; R.prog_variant = g_rrp_saved.prog_variant;
+    memcpy(R.vsf, g_rrp_saved.vsf, sizeof R.vsf);
+    R.vsb = g_rrp_saved.vsb;
+    g_cur_fy = g_rrp_saved.cur_fy;
+    R.st = g_rrp_saved.st;
+    memcpy(R.pend, g_rrp_saved.pend, sizeof R.pend);
+    R.pend_next = g_rrp_saved.pend_next;
+    R.frag_dirty = R.tev_dirty = R.vsf_dirty = true;
+    fraglight_replay_end();
+    /* every GL shadow: the replay bound its own framebuffers, VAO, textures, programs and uniforms */
+    gl_shadow_invalidate_all();
+    g_gl_rvao_enabled_valid = false;
+    g_gl_attr_val_valid = 0;
+    if (g_ush)
+        for (int i = 0; i < RPROG_COUNT + RENDER_PROG_VARIANTS; i++) g_ush[i].sh_valid = 0;
+    for (int b = 0; b < SPEC_BUCKETS; b++)
+        for (SpecProg *e = g_spec[b]; e; e = e->next) e->sh.sh_valid = 0;
+    /* sampler / LOD parameters the replay set on retained texture objects */
+    for (size_t i = 0; i < R.ntex; i++) {
+        TexEnt *t = &R.tex[i];
+        t->p_wrap_s = t->p_wrap_t = t->p_min = t->p_mag = -1;
+        t->p_maxl = t->p_minl = -1;
+    }
+    for (size_t i = 0; i < g_tex_lodbias_cap; i++) g_tex_lodbias[i] = -1e9f;
+    /* twins unused for a while go (deferred: interp_retire_*) */
+    for (size_t i = 0; i < R.nrtw;) {
+        if (R.replay_epoch - R.rtw[i].used > RRP_TWIN_KEEP_EPOCHS) {
+            Surface *s = R.rtw[i].s;
+            if (s == R.replay_disp[0]) R.replay_disp[0] = NULL;
+            if (s == R.replay_disp[1]) R.replay_disp[1] = NULL;
+            rrp_surface_free(s);
+            R.rtw[i] = R.rtw[--R.nrtw];
+        } else {
+            i++;
+        }
+    }
+    bool violation = g_replay_violation;
+    g_replay_violation = false;
+    R.replaying = false;
+    unlock();
+    return !violation;
+}
+
+uintptr_t render_replay_twin(const InterpSurfDesc *d, uintptr_t seed) {
+    if (!R.replaying || !d) return 0;
+    RTwin *t = NULL;
+    for (size_t i = 0; i < R.nrtw && !t; i++)
+        if (!memcmp(&R.rtw[i].d, d, sizeof *d)) t = &R.rtw[i];
+    if (!t) {
+        Surface *s = rrp_surface_new(d);
+        if (!s) return 0;
+        VEC_PUSH(R.rtw, R.nrtw, R.caprtw);
+        t = &R.rtw[R.nrtw++];
+        memset(t, 0, sizeof *t);
+        t->d = *d;
+        t->s = s;
+    }
+    t->used = R.replay_epoch;
+    if (seed) rrp_blit_whole((Surface *)seed, t->s);
+    return (uintptr_t)t->s;
+}
+
+int render_replay_fill(uintptr_t twin, const InterpFill *f) {
+    if (!R.replaying || !twin || !f) return 0;
+    clear_surface((Surface *)twin, f->value, f->bits);   /* not capturing: no record */
+    return 1;
+}
+
+int render_replay_blit(const InterpBlit *b, const uintptr_t *twins) {
+    if (!R.replaying || !b) return 0;
+    Surface *s = (Surface *)twins[b->src], *t = (Surface *)twins[b->dst];
+    if (!s || !t) return 0;
+    glDisable(GL_SCISSOR_TEST);
+    rglColorMask(1, 1, 1, 1);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, s->fbo);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, t->fbo);
+    invalidate_fbo();
+    rglBlitFramebuffer(b->s[0], b->s[1], b->s[2], b->s[3], b->d[0], b->d[1], b->d[2], b->d[3], GL_COLOR_BUFFER_BIT,
+                       b->linear ? GL_LINEAR : GL_NEAREST);
+    if (b->post_clear) {   /* render_transfer's clear of the copied rows (into the source twin) */
+        static const float black[4] = {0, 0, 0, 0};
+        bind_fbo(s->fbo);
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(b->pc[0], b->pc[1], b->pc[2], b->pc[3]);
+        glDepthMask(GL_TRUE);
+        rglClearBufferfv(GL_COLOR, 0, black);
+        rglClearBufferfi(GL_DEPTH_STENCIL, 0, 1.0f, 0);
+        glDisable(GL_SCISSOR_TEST);
+    }
+    invalidate_frag_gl();
+    R.frag_dirty = true;
+    return 1;
+}
+
+static int rrp_bind_unit(int i, const InterpUnit *cu, const uintptr_t *twins) {
+    switch (cu->mode) {
+    case INTERP_UNIT_NONE:
+        bind_tex2d(i, 0);
+        return 1;
+    case INTERP_UNIT_RTT: {
+        Surface *s = cu->surf >= 0 ? (Surface *)twins[cu->surf] : NULL;
+        if (!s) return 0;
+        bind_tex2d(i, s->tex);
+        RtSamplerShadow *rs = rt_samp_get(s->tex);
+        sampler_params(i, GL_TEXTURE_2D, &cu->u, &rs->ws, &rs->wt, &rs->mi, &rs->ma, &rs->lod_bias, 1);
+        return 1;
+    }
+    case INTERP_UNIT_TEX2D:
+    case INTERP_UNIT_CUBE: {
+        if (!cu->tex) return 0;
+        bool cube = cu->mode == INTERP_UNIT_CUBE;
+        int unit = cube ? 3 : i;
+        GLenum target = cube ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D;
+        if (cube) { bind_tex2d(i, 0); bind_texcube3(cu->tex); }
+        else bind_tex2d(i, cu->tex);
+        set_active_tex(unit);
+        glTexParameteri(target, GL_TEXTURE_MAX_LEVEL, cu->eff - 1);
+        rglTexParameterf(target, GL_TEXTURE_MIN_LOD, (float)cu->minl);
+        int ws = -1, wt = -1, mi = -1, ma = -1;   /* fresh: the object's parameters are re-set every draw */
+        sampler_params(unit, target, &cu->u, &ws, &wt, &mi, &ma, NULL, cu->eff);
+        return 1;
+    }
+    default:
+        return 0;
+    }
+}
+
+int render_replay_draw(const InterpDraw *d, const uint8_t *arena, const uintptr_t *twins, unsigned vbo, unsigned ibo) {
+    if (!R.replaying || !d || !arena) return 0;
+    Program *p = (Program *)d->prog;
+    if (!p || !d->prog_name || p->prog != d->prog_name) return 0;   /* validated, never rebuilt */
+    Surface *c = d->surf_c >= 0 ? (Surface *)twins[d->surf_c] : NULL;
+    Surface *z = d->surf_d >= 0 ? (Surface *)twins[d->surf_d] : NULL;
+    if ((d->surf_c >= 0 && !c) || (d->surf_d >= 0 && !z) || (!c && !z)) return 0;
+    if (!d->blk[INTERP_BLK_STATE] || !d->blk[INTERP_BLK_VSF]) return 0;
+    if (d->blk[INTERP_BLK_STATE] != g_rrp_blk[INTERP_BLK_STATE]) {
+        RRState st;
+        memcpy(&st, arena + d->blk[INTERP_BLK_STATE], sizeof st);
+        rrp_state_apply(&st);
+        g_rrp_blk[INTERP_BLK_STATE] = d->blk[INTERP_BLK_STATE];
+    }
+    if (d->blk[INTERP_BLK_VSF] != g_rrp_blk[INTERP_BLK_VSF]) {
+        memcpy(R.vsf, arena + d->blk[INTERP_BLK_VSF], sizeof R.vsf);
+        uint32_t vsb;
+        memcpy(&vsb, arena + d->blk[INTERP_BLK_VSF] + offsetof(RRVsf, vsb), sizeof vsb);
+        R.vsb = (uint16_t)vsb;
+        g_rrp_blk[INTERP_BLK_VSF] = d->blk[INTERP_BLK_VSF];
+    }
+    if (d->blk[INTERP_BLK_FL] && d->blk[INTERP_BLK_FL] != g_rrp_blk[INTERP_BLK_FL]) {
+        fraglight_replay_apply(arena + d->blk[INTERP_BLK_FL]);
+        g_rrp_blk[INTERP_BLK_FL] = d->blk[INTERP_BLK_FL];
+    }
+    R.cur_c = c;
+    R.cur_d = z;
+    R.cur_fbo = rrp_fbo_for(c, z);
+    bind_fbo(R.cur_fbo);
+    if (d->kind == INTERP_DRAW_EXT && R.prog_id == RPROG_EFT) apply_frag_ex(EFT_FRAG_STENCIL | eft_frag_mask());
+    else apply_frag();
+    use_program(p->prog);
+    upload_uniforms(p);
+    for (int i = 0; i < 3; i++)
+        if (!rrp_bind_unit(i, &d->unit[i], twins)) return 0;
+    if (d->behind) render_draw_behind(d->behind_units);
+    bool arrays = false;
+    for (int i = 0; i < RENDER_MAX_ATTRIBS; i++) arrays |= d->attr[i].enabled != 0;
+    if ((arrays && !vbo) || (d->kind != INTERP_DRAW_ARRAYS && !ibo)) return 0;
+    bind_vao(R.replay_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    for (int i = 0; i < RENDER_MAX_ATTRIBS; i++) {
+        const InterpAttr *a = &d->attr[i];
+        if (a->enabled) {
+            glVertexAttribPointer((GLuint)i, a->count, ATTR_GL[a->type & 3], GL_FALSE, (GLsizei)a->stride,
+                                  (const void *)(uintptr_t)a->offset);
+            glEnableVertexAttribArray((GLuint)i);
+        } else {
+            rglDisableVertexAttribArray((GLuint)i);
+            rglVertexAttrib4f((GLuint)i, a->k[0], a->k[1], a->k[2], a->k[3]);
+        }
+    }
+    GLenum type = d->index_type == 2 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE;
+    switch (d->kind) {
+    case INTERP_DRAW_ARRAYS:
+        glDrawArrays(PRIM_GL[d->prim % 3], 0, (GLsizei)d->count);
+        break;
+    case INTERP_DRAW_INDEXED:
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
+        rglDrawElementsBaseVertex(PRIM_GL[d->prim % 3], (GLsizei)d->count, type, (const void *)(uintptr_t)d->ioff, d->basevertex);
+        break;
+    case INTERP_DRAW_EXT:
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
+        rglDrawElementsBaseVertex((GLenum)d->prim, (GLsizei)d->count, type, (const void *)(uintptr_t)d->ioff, d->basevertex);
+        break;
+    default:
+        return 0;
+    }
+    R.frag_dirty = true;   /* render_draw_behind / EFT overrides */
+    return 1;
+}
+
+void render_replay_set_output(int screen, uintptr_t twin) { R.replay_disp[screen & 1] = (Surface *)twin; }
+
+/* the replayed display image -> replay_screen[screen] (render_scanout's program and rotation) */
+int render_replay_scanout(int screen, int w, int h) {
+    screen &= 1;
+    Surface *src = R.replay_disp[screen];
+    if (!R.replaying || !src || w <= 0 || h <= 0) return 0;
+    __typeof__(R.replay_screen[0]) *rs = &R.replay_screen[screen];
+    if (!rs->tex || rs->w != w || rs->h != h) {
+        if (rs->fbo) interp_retire_fbo(rs->fbo);
+        if (rs->tex) { invalidate_tex_id(rs->tex); interp_retire_texture(rs->tex); }
+        glGenTextures(1, &rs->tex);
+        bind_tex2d(0, rs->tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glGenFramebuffers(1, &rs->fbo);
+        bind_fbo(rs->fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, rs->tex, 0);
+        rs->w = w;
+        rs->h = h;
+    }
+    bind_fbo(rs->fbo);
+    glViewport(0, 0, w, h);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_COLOR_LOGIC_OP);
+    glDisable(GL_STENCIL_TEST);
+    rglColorMask(1, 1, 1, 1);
+    static const float opaque[4] = {0, 0, 0, 1};
+    rglClearBufferfv(GL_COLOR, 0, opaque);
+    use_program(R.scan_prog);
+    int rot = R.scanout_mode == 1 ? 0 : R.scanout_mode == 2 ? 1 : R.scanout_mode == 3 ? 2 : src->w < src->h ? 1 : 0;
+    glUniform1i(R.scan_rot, rot);
+    bind_tex2d(0, src->tex);
+    bind_vao(R.replay_vao);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    invalidate_frag_gl();
+    R.frag_dirty = true;
+    return 1;
+}
+unsigned render_replay_screen_tex(int screen) { return R.replay_screen[screen & 1].tex; }
+unsigned render_replay_disp_tex(int screen) { return R.replay_disp[screen & 1] ? R.replay_disp[screen & 1]->tex : 0; }
+
+/* interp_submission_seal: the frame's staged vertices / indices into its own buffer, once (VAO 0: never into a
+   VAO's element binding) */
+void render_replay_upload(int index_buffer, const void *data, size_t n, unsigned *buf, size_t *cap) {
+    if (!render_ready() || !buf || !cap) return;
+    lock();
+    GLenum target = index_buffer ? GL_ELEMENT_ARRAY_BUFFER : GL_ARRAY_BUFFER;
+    bind_vao(0);
+    if (!*buf) { glGenBuffers(1, buf); *cap = 0; }
+    glBindBuffer(target, *buf);
+    if (n > *cap) {
+        size_t c = *cap ? *cap : 1u << 16;
+        while (c < n) c *= 2;
+        glBufferData(target, (GLsizeiptr)c, NULL, GL_STATIC_DRAW);
+        *cap = c;
+    }
+    if (n) glBufferSubData(target, 0, (GLsizeiptr)n, data);
+    g_gl_vao_valid = false;
+    unlock();
+}
+
+/* debug / tests (interp_sandbox_test) */
+void render_debug_stream_offsets(size_t *vbo_off, size_t *ibo_off) {
+    if (vbo_off) *vbo_off = R.vbo_off;
+    if (ibo_off) *ibo_off = R.ibo_off;
+}
+uint64_t render_debug_pending_fills_hash(void) {
+    uint64_t h = hash_bytes(R.pend, sizeof R.pend);
+    return h ^ ((uint64_t)R.pend_next << 1);
+}
+void render_debug_spec_gens(uint64_t *state_gen, uint64_t *cache_gen) {
+    if (state_gen) *state_gen = g_spec_state_gen;
+    if (cache_gen) *cache_gen = g_spec_cache_gen;
+}
+RStats render_debug_stats(void) { return R.st; }
+unsigned render_debug_surface_fbo(uintptr_t addr, int depth, unsigned *tex) {
+    Surface *s = surface_at(addr, depth);
+    if (s && s->addr != addr) s = NULL;
+    if (tex) *tex = s ? s->tex : 0;
+    return s ? s->fbo : 0;
+}
+unsigned render_debug_display_tex(uintptr_t mem, unsigned *fbo) {
+    Display *d = display_at(mem);
+    if (fbo) *fbo = d && d->img ? d->img->fbo : 0;
+    return d && d->img ? d->img->tex : 0;
+}
+unsigned render_debug_fog_tex(int replay) { return replay ? R.replay_fog_tex : R.fog.tex; }
+unsigned long render_debug_tex_forks(void) { return render_interp_tex_forks; }
+unsigned render_debug_tex_gl(size_t i) { return i < R.ntex ? R.tex[i].tex : 0; }
+unsigned render_debug_twin_tex(uintptr_t addr, int depth) {
+    for (size_t i = 0; i < R.nrtw; i++)
+        if (R.rtw[i].d.addr == addr && R.rtw[i].d.depth == (depth != 0) && !R.rtw[i].d.display) return R.rtw[i].s->tex;
+    return 0;
 }
