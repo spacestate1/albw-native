@@ -85,13 +85,9 @@ EOF
 # --- 2. Script syntax, gen_ssmap cap test (T6-1), AndroidManifest template + rewrite check (T6-5) ---
 suite_scripts_and_metadata() {
     local sh
-    for sh in tools/link.sh tools/check_rel_text.sh tools/tests/check_rel_text_test.sh tools/run_host_tests.sh \
-              packaging/android/build_apk.sh packaging/appimage/AppRun; do
+    for sh in tools/link.sh tools/run_host_tests.sh packaging/android/build_apk.sh packaging/appimage/AppRun; do
         bash -n "$sh" || return 1
     done
-    # link.sh's .rel.text check (save-state relocation records) reads readelf's whole output: no
-    # false failure from SIGPIPE under pipefail
-    bash tools/tests/check_rel_text_test.sh || return 1
     # LF tripwire (F11): no tracked text file may contain a CR byte (.gitattributes: eol=lf). Reads the
     # git index; a tree git cannot read or lists nothing for (an unpacked tarball, a Windows-made
     # worktree opened from WSL) falls back to walking the tree on disk (root build/ gen/ screenshots/,
@@ -651,8 +647,7 @@ suite_runtime_ss_compile() {
         clang "${cf[@]}" -Werror native/runtime/test/ss_romfs_test.c -o "$TMP/ss_romfs_test_$m" || return 1
         "$TMP/ss_romfs_test_$m" || return 1
         # --defsym aliases take their function's size, not the padding span (GitHub #79); a
-        # misaligned typed access traps (the SYMS trailer is unaligned); relocation-record (RELC)
-        # code comparison on both bitnesses, legacy + RELC wrapper returns end to end on -m32
+        # misaligned typed access traps (the SYMS trailer is unaligned)
         clang "${cf[@]}" -Werror -fsanitize=alignment -fsanitize-trap=alignment \
             native/runtime/test/ss_convert_test.c -o "$TMP/ss_convert_test_$m" || return 1
         "$TMP/ss_convert_test_$m" || return 1

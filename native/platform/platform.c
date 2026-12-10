@@ -3322,22 +3322,7 @@ static __attribute__((noinline)) void frame_ms_trace(void) {
 }
 }
 
-/* plat_end_frame's statics at file scope, each under its own name: two function-local statics of one
- * name (the blocks below used until / nf / shown twice) get an LLVM module-wide ".N" suffix
- * (plat_end_frame.until.426) that any edit elsewhere in platform.c renumbers. Save-state conversion
- * compares plat_end_frame's code by the symbols its relocations name (ss_convert.c same_code_rel),
- * so a renumbered static refused every state across an unrelated platform.c edit. Same values and
- * lifetime as before: zero / constant initialised, internal linkage, used only here. */
-static char pef_note_shown[200];   /* the save-state outcome shown in the title */
-static long pef_note_until;        /* frames left to show it */
-static long pef_rescale_nf;        /* ALBW_RESCALE_AT frame count */
-static int pef_speed_init;         /* ALBW_SPEED read */
-static long pef_speed_until = -1;  /* ALBW_SPEED back-to-100 % frame */
-static long pef_speed_nf;          /* ALBW_SPEED frame count */
-static int pef_fps_shown;          /* Show FPS state the title was last built with */
-
-/* noinline: save states record its code and frame (AGENTS.md save-state guardrails) */
-__attribute__((noinline)) void plat_end_frame(void) {
+void plat_end_frame(void) {
     frame_ms_trace();
 
     /* save / load state requests (keys, menu) run here: the main game thread still holds the app
@@ -3363,13 +3348,11 @@ __attribute__((noinline)) void plat_end_frame(void) {
         const char *msg = albw_ss_note ? albw_ss_note() : NULL;
         if (msg && msg[0] && msg != last) { last = msg; }
         {   /* show the outcome in the title for ~3 s */
-            if (msg && strcmp(msg, pef_note_shown)) {
-                snprintf(pef_note_shown, sizeof pef_note_shown, "%s", msg);
-                pef_note_until = 180;
-                g_title_dirty = 1;
-            }
-            if (pef_note_until > 0 && --pef_note_until == 0) g_title_dirty = 1;
-            g_title_msg = pef_note_until > 0 ? pef_note_shown : NULL;
+            static char shown[200];
+            static long until;
+            if (msg && strcmp(msg, shown)) { snprintf(shown, sizeof shown, "%s", msg); until = 180; g_title_dirty = 1; }
+            if (until > 0 && --until == 0) g_title_dirty = 1;
+            g_title_msg = until > 0 ? shown : NULL;
         }
     }
     shot_maybe();
@@ -3424,8 +3407,9 @@ __attribute__((noinline)) void plat_end_frame(void) {
     }
     {   /* ALBW_RESCALE_AT=<frame>:<scale> (debug): the Esc menu's Resolution change at that frame */
         static long at = -2; static int to;
+        static long nf;
         if (at == -2) { const char *e = getenv("ALBW_RESCALE_AT"); at = e ? atol(e) : -1; to = e && strchr(e, ':') ? atoi(strchr(e, ':') + 1) : 0; }
-        if (at > 0 && ++pef_rescale_nf == at && render_ready()) plat_apply_render_scale(to);
+        if (at > 0 && ++nf == at && render_ready()) plat_apply_render_scale(to);
     }
     if (g_menu_open) menu_run();   /* Esc menu: the game is paused here until it closes */
     ne_service();                  /* name entry asked by a game thread (menu.c, sdk/services.c) */
@@ -3436,28 +3420,29 @@ __attribute__((noinline)) void plat_end_frame(void) {
     uint64_t now = plat_ticks_ns();
     {   /* ALBW_SPEED=<percent>[:<frame>] (debug, e.g. tools/boot_save.sh): the start speed (0 =
          * unlimited), back to 100 % at <frame> */
-        if (!pef_speed_init) {
-            pef_speed_init = 1;
+        static int init; static long until = -1, nf;
+        if (!init) {
+            init = 1;
             const char *e = getenv("ALBW_SPEED");
-            if (e) { g_dbg_speed = atoi(e); pef_speed_until = strchr(e, ':') ? atol(strchr(e, ':') + 1) : -1; }
+            if (e) { g_dbg_speed = atoi(e); until = strchr(e, ':') ? atol(strchr(e, ':') + 1) : -1; }
         }
-        if (pef_speed_until > 0 && ++pef_speed_nf == pef_speed_until) g_dbg_speed = 100;
+        if (until > 0 && ++nf == until) g_dbg_speed = 100;
     }
     frame_pace(now);
     {   /* Debug > Show FPS: game frames per second in the window title, updated twice a second */
-        static uint64_t t0; static int n;
+        static uint64_t t0; static int n, shown;
         n++;
         uint64_t t = plat_ticks_ns();
         if (!t0) t0 = t;
-        if (t - t0 >= 500000000ull || pef_fps_shown != g_dbg_show_fps || g_title_dirty) {
+        if (t - t0 >= 500000000ull || shown != g_dbg_show_fps || g_title_dirty) {
             int len = 0;
             g_title_fps[0] = 0;
             if (g_dbg_show_fps) len = snprintf(g_title_fps, sizeof g_title_fps, " - %.1f fps", n * 1e9 / (double)(t - t0 ? t - t0 : 1));
             if (g_title_msg && len >= 0 && (size_t)len < sizeof g_title_fps)
                 snprintf(g_title_fps + len, sizeof g_title_fps - (size_t)len, "  [%s]", g_title_msg);
-            if (g_dbg_show_fps || pef_fps_shown || g_title_dirty) plat_layout_title();
+            if (g_dbg_show_fps || shown || g_title_dirty) plat_layout_title();
             g_title_dirty = 0;
-            pef_fps_shown = g_dbg_show_fps;
+            shown = g_dbg_show_fps;
             t0 = t;
             n = 0;
         }

@@ -76,36 +76,6 @@ A relink moves code and native statics. Loading a state of another build rewrite
   objects / string starts count; stacks and register contexts also map return addresses, when the
   function is unchanged (same size; differences only in relocated operands). String literals are
   matched by their bytes.
-- **Relocation records (RELC, version 3):** the i386 build links with `--emit-relocs` (tools/link.sh
-  keeps `.rel.text`, `.rel.rodata` and the native data's relocations, drops the debug / unwind /
-  game-data ones), and the trailer gains a RELC section: the relocations inside every function in
-  CODE, in CODE's order (offset, type, symbol-table index, and for a .rodata target the object's
-  extent plus how many of its leading words are relocated labels of the function). When both the
-  state and this binary have them, "unchanged" is exact (`same_code_rel`): every instruction decoded
-  (an undecodable one - VEX / EVEX / XOP, undefined opcodes - refuses), identical bytes outside the
-  relocated fields, the same fields with the same types, each naming the same symbol + addend by key
-  (exact name + file: a renumbered LLVM `f.x.426` static is another key, so the parked functions keep
-  none - plat_end_frame's and menu_describe_row's are file-scope statics); an anonymous .rodata
-  object by its bytes over exactly its extent (a string head cut short by another reference through
-  its NUL), its words labels only with a .rodata relocation in both builds (a jump table); a PLT
-  entry / GOT slot by symbol name and the offset in that symbol's own entry, provable from the
-  dynamic relocations and only when no other entry of the section has that name - `foo@PLT+16` is
-  not `foo`, two versions of `foo` refuse). Branches the assembler resolved without a relocation
-  reach the same offset inside the function or the start of the same-key function outside it, never
-  an interior address. Native objects are built with `-ffunction-sections` (tools/link.sh), so calls
-  between functions of one file (wait_vblank -> present_maybe) carry relocations too. A changed
-  function maps a return address only when the call (a decoded call instruction) is reached through
-  the instructions before it alone - in both builds no branch, call or jump-table entry at or after
-  the call lands before it, no indirect jump other than a proven jump table - and everything from
-  its start through that call is the same up to relocation, so the return goes to the same offset
-  (`callsite_rel`), inside the new function; a change after the call does not matter, one before it
-  refuses. A damaged, partial or duplicated RELC section (or a version-1 / 2 one) is ignored as a
-  whole. States without a valid RELC (every release up to v0.4.1) or a binary without relocations
-  convert with the earlier rules (`legacy_same_code` / `legacy_callsite_map`), unchanged - except a
-  pairing with `<name>__decomp` (a function wrapped since the state was saved), which is exact
-  (`same_code_onesided`, by this binary's relocations) and never maps a call site. Known limits:
-  a TLS variable that moved in the TLS block refuses (compared by name + offset bytes); a static
-  renamed between builds (a `.N` suffix, a hoisted static) is not migrated with the state's data.
 - Static data moves symbol by symbol into this build's ranges; the fixed game data and the named
   ranges (sound voices) move whole.
 - `frame_point_tail()` (`albw_ss_fp_tail`, logged as `ret-fp-tail`) runs before `same_code()` so

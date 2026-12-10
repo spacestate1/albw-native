@@ -32,12 +32,7 @@ if [[ $ARCH == android ]]; then
     ASFLAGS=(--target=armv7a-linux-gnueabihf -march=armv8-a -mfpu=neon-fp-armv8 -mfloat-abi=hard -fPIC)
 fi
 export ALBW_ARCH=$ARCH
-# -ffunction-sections: a call between two functions of one source file gets a relocation (R_386_PC32
-# across sections) instead of a displacement the assembler resolved, so a save state records it and a
-# later build compares it by callee (native/runtime/ss_convert.c same_code_rel: wait_vblank /
-# wait_vblank_paced -> present_maybe, plat_end_frame's helpers can be live on a saved stack). Code
-# only: -fdata-sections would split the static ranges tools/gen_ssmap.py merges per object.
-CFLAGS=("${MFLAGS[@]}" -std=gnu11 -O2 -g -Wall -Wextra -Wno-unused-parameter -fno-strict-aliasing -ffunction-sections "${FPFLAGS[@]}")
+CFLAGS=("${MFLAGS[@]}" -std=gnu11 -O2 -g -Wall -Wextra -Wno-unused-parameter -fno-strict-aliasing "${FPFLAGS[@]}")
 # ALBW_SANITIZE=1: AddressSanitizer + UndefinedBehaviorSanitizer on the native layer (platform,
 # runtime, SDK replacements, native game functions) -> build/albw-san, objects in build/nobj-san;
 # the decompiled objects stay uninstrumented (ASan still checks their malloc / memcpy / memset
@@ -97,21 +92,10 @@ if [[ $ARCH == android ]]; then
 else
     SDL_CFLAGS=($(PKG_CONFIG_LIBDIR=$PCP pkg-config --cflags sdl3))
 fi
-# objects compiled with other CFLAGS (a flag added here, ALBW_EXTRA_CFLAGS) are all rebuilt once
-mkdir -p "$NOBJ"
-CFLAGS_STAMP=$NOBJ/cflags.txt
-REBUILD_ALL=1
-[[ -f $CFLAGS_STAMP && "$(cat "$CFLAGS_STAMP")" == "${CFLAGS[*]}" ]] && REBUILD_ALL=0
-# the stamp names the flags EVERY object was built with: dropped before a rebuild-all starts and
-# written only after all objects compiled, so a rebuild that fails or is interrupted part way (some
-# objects already with the new flags) rebuilds everything next time - switching back to the old
-# flags must not reuse those objects under the old stamp
-(( REBUILD_ALL )) && rm -f "$CFLAGS_STAMP"
-# True (0) when $o must be (re)compiled: all objects after a CFLAGS change, missing object/depfile,
-# source or any -MMD header newer, or tools/link.sh changed for files with custom EXTRA flags.
+# True (0) when $o must be (re)compiled: missing object/depfile, source or any -MMD header newer,
+# or tools/link.sh changed for files with custom EXTRA flags.
 need() {
     local f=$1 o=$2 has_extra=$3 d=${2%.o}.d first=1 line dep noglob=0
-    (( REBUILD_ALL )) && return 0
     [[ -f "$o" && -f "$d" && "$o" -nt "$f" ]] || return 0
     [[ $has_extra == 0 || "$o" -nt tools/link.sh ]] || return 0
     [[ $- == *f* ]] && noglob=1
@@ -187,7 +171,6 @@ if (( COMPILE_FAIL != 0 )); then
     echo "link: native C compilation failed" >&2
     exit 1
 fi
-printf '%s' "${CFLAGS[*]}" > "$CFLAGS_STAMP"
 # data symbols the native code uses get defined by the data generator too
 llvm-nm -u --format=just-symbols "${NATIVE[@]}" | sort -u > $B/native_syms.txt
 # game globals that a decomp object defines itself (C++ inline/static-init variables, weak 'V'):
@@ -313,12 +296,7 @@ if [[ $ARCH == android ]]; then
         -o $OUT "${NATIVE[@]}" $B/native/stubs.o $B/albw_game.o $B/native/hf_thunks.o $SDL -lm -lz -llog -landroid -lEGL -ldl \
         $(cat $B/hf_wrap.txt) "${NAMES[@]}" -Wl,-Map=$OUT.map
 else
-# i386: keep the static relocations of the code (.rel.text etc., not loaded): a save state records
-# those of the functions on its stacks and a later build compares them exactly
-# (native/runtime/ss_convert.c same_code_rel / callsite_rel). Also the Windows payload (build/win/albw).
-EMIT_RELOCS=()
-[[ $ARCH == x86 ]] && EMIT_RELOCS=(-Wl,--emit-relocs)
-clang "${MFLAGS[@]}" -no-pie "${EMIT_RELOCS[@]}" "${LDSAN[@]}" -o $OUT "${NATIVE[@]}" $B/native/stubs.o $B/albw_game.o $SDL -lm -lz -rdynamic "${NAMES[@]}" -Wl,-Map=$OUT.map
+clang "${MFLAGS[@]}" -no-pie "${LDSAN[@]}" -o $OUT "${NATIVE[@]}" $B/native/stubs.o $B/albw_game.o $SDL -lm -lz -rdynamic "${NAMES[@]}" -Wl,-Map=$OUT.map
 fi
 # i386 only: float results come back in x87 st(0); direct calls that ignore one (void/int
 # prototype of a float-returning function) would leak x87 slots until every float is NaN.
@@ -326,31 +304,8 @@ fi
 if [[ $ARCH == x86 && "${ALBW_X87FIX:-1}" != 0 ]]; then
     python3 tools/x87check.py --thunks $OUT > $B/x87pop.s 2>/dev/null
     clang --target=i686-linux-gnu -c $B/x87pop.s -o $B/native/x87pop.o
-    clang -m32 -no-pie "${EMIT_RELOCS[@]}" "${LDSAN[@]}" -o $OUT "${NATIVE[@]}" $B/native/stubs.o $B/albw_game.o $B/native/x87pop.o $SDL -lm -lz -rdynamic "${NAMES[@]}" -Wl,-Map=$OUT.map
+    clang -m32 -no-pie "${LDSAN[@]}" -o $OUT "${NATIVE[@]}" $B/native/stubs.o $B/albw_game.o $B/native/x87pop.o $SDL -lm -lz -rdynamic "${NAMES[@]}" -Wl,-Map=$OUT.map
     python3 tools/x87check.py --patch $OUT
-fi
-# the code relocations save-state conversion compares (see EMIT_RELOCS above): GNU ld and lld both
-# keep them with --emit-relocs; a link that dropped them would silently fall back to the legacy
-# comparison for every state saved by this build
-if [[ $ARCH == x86 ]]; then
-    # only the code's relocations and the native data's are read (ss_convert.c self_rels /
-    # self_ro_starts; .rel.rodata is the evidence that jump-table words are labels, ro_label): the
-    # debug-info, unwind and generated-game-data ones are dropped again (size; v0.4.1's .text has
-    # ~410k relocated fields: ~3.5 MB of .rel.text on a 31 MB binary)
-    llvm-objcopy --wildcard --remove-section='.rel.debug*' --remove-section=.rel.eh_frame \
-        --remove-section='.rel.albw_*' $OUT || exit 1
-    RE=$(command -v llvm-readelf || command -v readelf || true)
-    if [[ -n $RE ]]; then
-        rc=0
-        bash tools/check_rel_text.sh "$RE" $OUT || rc=$?
-        if (( rc == 1 )); then
-            echo "link: ERROR: $OUT has no .rel.text (linked without --emit-relocs?)" >&2
-            exit 1
-        elif (( rc != 0 )); then
-            echo "link: ERROR: could not list the sections of $OUT ($RE -SW failed, exit $rc)" >&2
-            exit 1
-        fi
-    fi
 fi
 # Android: hard-float fixes patched into the linked library in place (an integer argument Ghidra typed
 # float; tools/armpatch.py): nothing moves, so save states of the previous build keep loading

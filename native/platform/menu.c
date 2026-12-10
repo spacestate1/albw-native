@@ -847,16 +847,6 @@ static MENU_NOINLINE const char *menu_help(int i) {
     }
 }
 
-/* menu_describe_row's value names at file scope, each under its own name (several blocks there named
- * theirs `nm`: LLVM suffixed them menu_describe_row.nm.968 / .1009 / .1036, renumbered by edits
- * elsewhere in platform.c - names save-state conversion compares by, ss_convert.c same_code_rel) */
-static const char *const menu_lang_names[] = { "System", "English", "French", "German", "Italian", "Spanish" };
-static const char *const menu_rumble_names[4] = { "Off", "Low", "Medium", "High" };
-static const char *const menu_vsync_names[] = { "Off", "On", "Auto" };
-static const char *const menu_touch_names[] = { "Off", "On", "Auto" };
-static const char *const menu_screen2_names[] = { "Off", "On", "Auto" };
-static const char *const menu_fps_names[] = { "Off", "Overlay", "Title" };
-
 static MENU_NOINLINE void menu_describe_row(int i, char *lbl, size_t ln, char *val, size_t vn,
                                             UiRowSpec *spec) {
     memset(spec, 0, sizeof(*spec));
@@ -934,8 +924,9 @@ static MENU_NOINLINE void menu_describe_row(int i, char *lbl, size_t ln, char *v
         spec->armed = set_armed();
         break;
     case MI_LANG: {
+        static const char *const nm[] = { "System", "English", "French", "German", "Italian", "Spanish" };
         snprintf(lbl, ln, "Game language");
-        snprintf(val, vn, "%s", menu_lang_names[(unsigned)g_layout_cfg.language < 6 ? g_layout_cfg.language : 0]);
+        snprintf(val, vn, "%s", nm[(unsigned)g_layout_cfg.language < 6 ? g_layout_cfg.language : 0]);
         spec->kind = UI_ROW_CYCLE;
         spec->has_stepper = 1;
         break;
@@ -963,8 +954,9 @@ static MENU_NOINLINE void menu_describe_row(int i, char *lbl, size_t ln, char *v
         snprintf(val, vn, "Reload");
         break;
     case MI_RUMBLE: {
+        static const char *const nm[4] = { "Off", "Low", "Medium", "High" };
         snprintf(lbl, ln, "Rumble strength");
-        snprintf(val, vn, "%s", menu_rumble_names[(unsigned)g_layout_cfg.rumble < 4 ? g_layout_cfg.rumble : LAYOUT_RUMBLE_HIGH]);
+        snprintf(val, vn, "%s", nm[(unsigned)g_layout_cfg.rumble < 4 ? g_layout_cfg.rumble : LAYOUT_RUMBLE_HIGH]);
         spec->kind = UI_ROW_CYCLE;
         spec->has_stepper = 1;
         break;
@@ -1038,8 +1030,9 @@ static MENU_NOINLINE void menu_describe_row(int i, char *lbl, size_t ln, char *v
         spec->kind = UI_ROW_TOGGLE;
         break;
     case MI_VSYNC: {
+        static const char *const nm[] = { "Off", "On", "Auto" };
         snprintf(lbl, ln, "VSync");
-        snprintf(val, vn, "%s", menu_vsync_names[(unsigned)g_layout_cfg.vsync < 3 ? g_layout_cfg.vsync : LAYOUT_VSYNC_AUTO]);
+        snprintf(val, vn, "%s", nm[(unsigned)g_layout_cfg.vsync < 3 ? g_layout_cfg.vsync : LAYOUT_VSYNC_AUTO]);
         spec->kind = UI_ROW_CYCLE;
         spec->has_stepper = 1;
         break;
@@ -1081,15 +1074,17 @@ static MENU_NOINLINE void menu_describe_row(int i, char *lbl, size_t ln, char *v
         spec->kind = UI_ROW_TOGGLE;
         break;
     case MI_TOUCH: {
+        static const char *const nm[] = { "Off", "On", "Auto" };
         snprintf(lbl, ln, "On-screen controls");
-        snprintf(val, vn, "%s", menu_touch_names[(unsigned)g_layout_cfg.touch_controls < 3 ? g_layout_cfg.touch_controls : 1]);
+        snprintf(val, vn, "%s", nm[(unsigned)g_layout_cfg.touch_controls < 3 ? g_layout_cfg.touch_controls : 1]);
         spec->kind = UI_ROW_CYCLE;
         spec->has_stepper = 1;
         break;
     }
     case MI_SCREEN2: {
+        static const char *const nm[] = { "Off", "On", "Auto" };
         snprintf(lbl, ln, "Second display");
-        snprintf(val, vn, "%s", menu_screen2_names[(unsigned)g_layout_cfg.second_screen < 3 ? g_layout_cfg.second_screen : 2]);
+        snprintf(val, vn, "%s", nm[(unsigned)g_layout_cfg.second_screen < 3 ? g_layout_cfg.second_screen : 2]);
         spec->kind = UI_ROW_CYCLE;
         spec->has_stepper = 1;
         break;
@@ -1148,8 +1143,9 @@ static MENU_NOINLINE void menu_describe_row(int i, char *lbl, size_t ln, char *v
         spec->kind = UI_ROW_TOGGLE;
         break;
     case MI_DBG_FPS: {
+        static const char *const nm[] = { "Off", "Overlay", "Title" };
         snprintf(lbl, ln, "Show FPS");
-        snprintf(val, vn, "%s", menu_fps_names[(unsigned)g_layout_cfg.fps_mode < 3 ? g_layout_cfg.fps_mode : LAYOUT_FPS_OFF]);
+        snprintf(val, vn, "%s", nm[(unsigned)g_layout_cfg.fps_mode < 3 ? g_layout_cfg.fps_mode : LAYOUT_FPS_OFF]);
         spec->kind = UI_ROW_CYCLE;
         spec->has_stepper = 1;
         break;
