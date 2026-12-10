@@ -259,7 +259,7 @@ static const RLay LAY_NEW = {0x00110000u, 0x00110180u, 0x00110480u, 0x00110540u,
 enum { V_BASE, V_CONST, V_CALLSWAP, V_PLTSWAP, V_STRING, V_JT, V_TINY, V_TINY_SHRUNK, V_X87, V_X87_ONE, V_TYPE,
        V_EXTRA_REL, V_FRAME, V_LEA_ADD, V_TRUNC, V_FAKE_E8, V_BRANCH_OUT, V_OBJ_OFF, V_GOTPC, V_STRING_LAST,
        V_STRING_TAIL, V_STRING_TAILOK, V_PREFIX_STACK, V_SUB_PC32, V_UNREL_OTHER, V_PLT16, V_GOT4, V_ZERO_WORD,
-       V_LOCAL_RENUM, V_LOCAL_AMBIG, V_LOCAL_OTHER, V_JT_NOREL, V_JT_NOREL_OLD };
+       V_LOCAL_RENUM, V_LOCAL_AMBIG, V_LOCAL_OTHER, V_JT_NOREL, V_JT_NOREL_OLD, V_PLT16_VER };
 enum { LAB_RETA, LAB_L1, LAB_L2, LAB_L3, LAB_RETB, LAB_FAKE, LAB_ICALL, LAB_SUB, LAB_N };
 
 typedef struct { uint8_t b[0x100]; uint32_t n, addr, got; RelE r[32]; uint32_t nr; } Code;
@@ -311,7 +311,7 @@ static void gen(Code *c, const RLay *l, int var, int is_new, const uint32_t *jl,
     put_rel(c, e8, 1, R_386_PC32, RS_CALLEE, var == V_X87 || (var == V_X87_ONE && is_new) ? l->x87 : l->callee, 1);
     lab[LAB_RETA] = c->n;
     if (var == V_PLTSWAP && is_new) put_rel(c, e8, 1, R_386_PLT32, RS_MEMMOVE, l->plt_memmove, 1);
-    else put_rel(c, e8, 1, R_386_PLT32, RS_MEMCPY, l->plt_memcpy + (var == V_PLT16 && is_new ? 16 : 0), 1);
+    else put_rel(c, e8, 1, R_386_PLT32, RS_MEMCPY, l->plt_memcpy + ((var == V_PLT16 || var == V_PLT16_VER) && is_new ? 16 : 0), 1);
     lab[LAB_FAKE] = 0;
     if (var == V_FAKE_E8 && is_new) {
         /* movl $imm32, disp32 whose disp32 ends in E8 and whose imm32 is a rel32 to callee: a
@@ -434,7 +434,8 @@ static int rimg(RImg *r, const RLay *l, uint32_t fnsz, const uint32_t *lab, int 
     uint32_t ns = 0;
     r->slot[ns++] = (SlotE){l->plt_memcpy, 0, "memcpy"};
     r->slot[ns++] = (SlotE){l->plt_memmove, 0, "memmove"};
-    if (is_new) r->slot[ns++] = (SlotE){l->plt_memcpy + 16, 0, "memset"};
+    /* V_PLT16_VER: the next entry is memcpy's too, of another symbol version (.dynsym: "memcpy") */
+    if (is_new) r->slot[ns++] = (SlotE){l->plt_memcpy + 16, 0, var == V_PLT16_VER ? "memcpy" : "memset"};
     r->slot[ns++] = (SlotE){l->gslot, 0, "foreign"};
     r->slot[ns++] = (SlotE){l->gslot2, 0, "other"};
     qsort(r->slot, ns, sizeof *r->slot, cmp_slot);
@@ -553,6 +554,7 @@ static void test_relc_compare(void) {
     rel_case(V_UNREL_OTHER, 0, 0, "unrelocated call: another static helper at the old distance");
     rel_case(V_PLT16, 0, 0, "memcpy@PLT -> memcpy@PLT+16 (another symbol's entry)");
     rel_case(V_GOT4, 0, 0, "foreign@GOT -> foreign@GOT+4 (another symbol's slot)");
+    rel_case(V_PLT16_VER, 0, 0, "C3: memcpy@V1@PLT -> memcpy@V1@PLT+16, memcpy@V2's entry (bare names equal)");
     /* C5: k8 + 4 is another object's start (g_starts): k8's extent is its first word, the second
      * belongs to the other object and is compared by that object's references (exact extents) */
     rel_case(V_ZERO_WORD, 1, 1, "C5: constant 0 followed by a changed object (k8 + 4: another object start)");
@@ -689,6 +691,104 @@ static void test_callsite_flow(void) {
     }
     rimg_free(&ro);
     rimg_free(&rn);
+}
+
+/* C3: PLT / GOT ownership. rel_slot_ext: a slot named by its dynamic relocation is the symbol's only
+ * when no other entry of the section has that name (versions are not in .dynsym names); a slot's
+ * static contents name an owner only when no dynamic relocation names one */
+static void test_slot_owner(void) {
+    static RImg r;
+    uint32_t lab[LAB_N] = {0};
+    if (rimg(&r, &LAY_OLD, 0x10, lab, V_BASE, 0)) { fails++; return; }
+    SlotE sl[3] = {{LAY_OLD.gslot, 0, "foreign"}, {LAY_OLD.gslot2, LAY_OLD.obj, "other"}, {LAY_OLD.gslot2 + 4, LAY_OLD.obj, NULL}};
+    r.im.slot = sl;
+    r.im.nslot = 3;
+    uint8_t f[4];
+    uint32_t v = LAY_OLD.gslot2 - LAY_OLD.got, info = ELF32_R_INFO(RS_OBJ, R_386_GOT32X);
+    memcpy(f, &v, 4);
+    CHECK_EQ(rel_slot_ext(&r.im, info, f, 0x1000), 0u, "C3: static contents do not override another dynamic owner");
+    v = LAY_OLD.gslot2 + 4 - LAY_OLD.got;
+    memcpy(f, &v, 4);
+    CHECK_EQ(rel_slot_ext(&r.im, info, f, 0x1000), SS_EXT_SLOT, "a slot no dynamic relocation names: its static contents");
+    v = LAY_OLD.gslot - LAY_OLD.got;
+    memcpy(f, &v, 4);
+    CHECK_EQ(rel_slot_ext(&r.im, ELF32_R_INFO(RS_FOREIGN, R_386_GOT32X), f, 0x1000), SS_EXT_SLOT, "foreign@GOT: its own slot");
+    sl[1].name = "foreign";   /* two versions of foreign imported */
+    CHECK_EQ(rel_slot_ext(&r.im, ELF32_R_INFO(RS_FOREIGN, R_386_GOT32X), f, 0x1000), 0u, "C3: two slots named foreign: ambiguous");
+    rimg_free(&r);
+}
+
+#ifndef SHT_PROGBITS
+#define SHT_PROGBITS 1
+#endif
+#ifndef SHT_STRTAB
+#define SHT_STRTAB 3
+#endif
+#ifndef SHF_WRITE
+#define SHF_WRITE 1
+#endif
+/* C3: slots_from_elf names a PLT entry by the `jmp *slot` it starts with (after an endbr32 and / or
+ * bnd only): a minimal ELF32 with .plt (PLT0, foo, a ret followed by an unreachable `ff 25 bar`,
+ * endbr32 + bnd jmp bar), .got.plt, .rel.plt (JMP_SLOT foo, bar), .dynsym, .dynstr */
+static void test_slots_elf(void) {
+    static uint8_t f[0x400];
+    memset(f, 0, sizeof f);
+    enum { SH_NULL, SH_SHSTR, SH_DYNSYM, SH_DYNSTR, SH_RELPLT, SH_GOTPLT, SH_PLT, SH_N };
+    static const char shstr[] = "\0.shstrtab\0.dynsym\0.dynstr\0.rel.plt\0.got.plt\0.plt";
+    static const char dynstr[] = "\0foo\0bar";
+    const uint32_t GOT = 0x00400000u, PLT = 0x00180000u;
+    uint32_t o_shstr = 0x40, o_dynsym = 0x80, o_dynstr = 0xC0, o_rel = 0xD0, o_got = 0xF0, o_plt = 0x110, o_sh = 0x200;
+    memcpy(f + o_shstr, shstr, sizeof shstr);
+    Elf32_Sym ds[3];
+    memset(ds, 0, sizeof ds);
+    ds[1].st_name = 1, ds[1].st_info = (STB_GLOBAL << 4) | STT_FUNC;
+    ds[2].st_name = 5, ds[2].st_info = (STB_GLOBAL << 4) | STT_FUNC;
+    memcpy(f + o_dynsym, ds, sizeof ds);
+    memcpy(f + o_dynstr, dynstr, sizeof dynstr);
+    uint32_t rel[4] = {GOT + 12, ELF32_R_INFO(1u, SS_R_386_JMP_SLOT), GOT + 16, ELF32_R_INFO(2u, SS_R_386_JMP_SLOT)};
+    memcpy(f + o_rel, rel, sizeof rel);
+    uint8_t *plt = f + o_plt;
+    static const uint8_t plt0[] = {0xFF, 0x35, 0, 0, 0, 0, 0xFF, 0x25, 0, 0, 0, 0};
+    memcpy(plt, plt0, sizeof plt0);
+    uint32_t a = GOT + 12;
+    plt[16] = 0xFF, plt[17] = 0x25, memcpy(plt + 18, &a, 4);                 /* foo: jmp *foo@GOT */
+    a = GOT + 16;
+    plt[32] = 0xC3, plt[33] = 0xFF, plt[34] = 0x25, memcpy(plt + 35, &a, 4); /* ret; ff 25 bar (unreachable) */
+    static const uint8_t eb[] = {0xF3, 0x0F, 0x1E, 0xFB, 0xF2, 0xFF, 0x25};
+    memcpy(plt + 48, eb, sizeof eb), memcpy(plt + 55, &a, 4);                /* endbr32; bnd jmp *bar@GOT */
+    Elf32_Shdr sh[SH_N];
+    memset(sh, 0, sizeof sh);
+    sh[SH_SHSTR] = (Elf32_Shdr){1, SHT_STRTAB, 0, 0, o_shstr, sizeof shstr, 0, 0, 1, 0};
+    sh[SH_DYNSYM] = (Elf32_Shdr){11, SHT_DYNSYM, SHF_ALLOC, 0, o_dynsym, sizeof ds, SH_DYNSTR, 1, 4, sizeof(Elf32_Sym)};
+    sh[SH_DYNSTR] = (Elf32_Shdr){19, SHT_STRTAB, SHF_ALLOC, 0, o_dynstr, sizeof dynstr, 0, 0, 1, 0};
+    sh[SH_RELPLT] = (Elf32_Shdr){27, SHT_REL, SHF_ALLOC, 0, o_rel, sizeof rel, SH_DYNSYM, SH_GOTPLT, 4, 8};
+    sh[SH_GOTPLT] = (Elf32_Shdr){36, SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, GOT, o_got, 0x14, 0, 0, 4, 4};
+    sh[SH_PLT] = (Elf32_Shdr){45, SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, PLT, o_plt, 0x40, 0, 0, 16, 16};
+    memcpy(f + o_sh, sh, sizeof sh);
+    Elf32_Ehdr eh;
+    memset(&eh, 0, sizeof eh);
+    memcpy(eh.e_ident, ELFMAG, SELFMAG);
+    eh.e_ident[EI_CLASS] = ELFCLASS32;
+    eh.e_shoff = o_sh;
+    eh.e_shnum = SH_N;
+    eh.e_shstrndx = SH_SHSTR;
+    eh.e_shentsize = sizeof(Elf32_Shdr);
+    memcpy(f, &eh, sizeof eh);
+    SlotE *sl = NULL;
+    uint32_t ns = 0;
+    CHECK_EQ(slots_from_elf(f, sizeof f, &sl, &ns), 1, "slots_from_elf(synthetic)");
+    Image im;
+    memset(&im, 0, sizeof im);
+    im.slot = sl;
+    im.nslot = ns;
+    const SlotE *e;
+    CHECK((e = slot_find(&im, PLT)) && !e->name);
+    CHECK((e = slot_find(&im, PLT + 16)) && e->name && !strcmp(e->name, "foo"));
+    e = slot_find(&im, PLT + 32);
+    CHECK_EQ(e && !e->name, 1, "C3: `ret; ff 25 bar` is not bar's PLT entry");
+    CHECK((e = slot_find(&im, PLT + 48)) && e->name && !strcmp(e->name, "bar"));
+    CHECK((e = slot_find(&im, GOT + 12)) && e->name && !strcmp(e->name, "foo"));
+    free(sl);
 }
 
 /* I1: the decoder refuses encodings it cannot measure instead of reading them as legacy opcodes:
@@ -1247,6 +1347,8 @@ int main(void) {
     test_anon_rules();
     test_ubr();
     test_callsite_flow();
+    test_slot_owner();
+    test_slots_elf();
     test_relc_roundtrip();
     test_relc_valid();
 #if UINTPTR_MAX == 0xFFFFFFFFu

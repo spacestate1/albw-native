@@ -443,11 +443,28 @@ SS_UNUSED static uint32_t ro_labels(const Image *im, uint32_t t, uint32_t max, u
     return k;
 }
 
+/* no other entry of section ts (im->slot) has e's name up to a version: the dynamic symbol names
+ * carry no version (foo@V1 and foo@V2 both read foo), so a name shared by two entries does not say
+ * which one is whose */
+SS_UNUSED static int slot_name_unique(const Image *im, const SlotE *e, const Sec *ts) {
+    uint32_t lo = 0, hi = im->nslot;
+    while (lo < hi) {
+        uint32_t m = lo + (hi - lo) / 2;
+        if (im->slot[m].addr < ts->addr) lo = m + 1;
+        else hi = m;
+    }
+    for (; lo < im->nslot && im->slot[lo].addr - ts->addr < ts->size; lo++)
+        if (&im->slot[lo] != e && im->slot[lo].name && name_eq_nover(im->slot[lo].name, e->name)) return 0;
+    return 1;
+}
+
 /* a relocation (info) whose field p at address pa designates a PLT entry or GOT slot: SS_EXT_SLOT |
  * the target's offset in that entry, when the entry provably is the relocation symbol's own - its
- * dynamic relocation names the symbol, or (a GOT slot the link filled in) it holds the symbol's
- * address. 0: not such a reference, or not provable. The entry is never derived from the target
- * alone (foo@PLT + 16 is the next symbol's entry, not foo's at offset 0). */
+ * dynamic relocation names the symbol (and no other entry of the section carries that name: two
+ * versions of one symbol), or, an entry no dynamic relocation names (a GOT slot the link filled
+ * in), it holds the symbol's address. A dynamic owner of another name is never overridden by the
+ * slot's contents. 0: not such a reference, or not provable. The entry is never derived from the
+ * target alone (foo@PLT + 16 is the next symbol's entry, not foo's at offset 0). */
 SS_UNUSED static uint32_t rel_slot_ext(const Image *im, uint32_t info, const uint8_t *p, uint32_t pa) {
     uint32_t type = ELF32_R_TYPE(info), idx = ELF32_R_SYM(info), x, t;
     if (!rel_addressed(type) || type == R_386_GOTPC || !im->rsym || idx >= im->rsym_n) return 0;
@@ -461,7 +478,9 @@ SS_UNUSED static uint32_t rel_slot_ext(const Image *im, uint32_t info, const uin
     const char *nm = raw_name(im, sym_in(im->rsym, idx, 0).name);
     uint32_t slot = ts->addr + (t - ts->addr) / stride * stride;
     const SlotE *e = slot_find(im, slot);
-    if (!e || !((e->name && name_eq_nover(e->name, nm)) || (s && e->value && e->value == s->addr))) return 0;
+    if (!e) return 0;
+    if (e->name ? !name_eq_nover(e->name, nm) || !slot_name_unique(im, e, ts) : !(s && e->value && e->value == s->addr))
+        return 0;
     return SS_EXT_SLOT | (t - slot);
 }
 
@@ -543,13 +562,14 @@ SS_UNUSED static int slots_from_elf(const uint8_t *f, size_t n, SlotE **out, uin
                     sl[ns++] = (SlotE){h.sh_addr + j, rd32(q), d ? d->name : NULL};
                     continue;
                 }
-                static const uint8_t at[] = {0, 1, 4, 5};   /* jmp, bnd jmp, endbr32 + (bnd) jmp */
-                uint32_t g = 0;
-                for (size_t k = 0; k < sizeof at && !g; k++) {
-                    if (at[k] + 6u > st) break;
-                    if (q[at[k]] == 0xFF && q[at[k] + 1] == 0x25) g = rd32(q + at[k] + 2);
-                    else if (q[at[k]] == 0xFF && q[at[k] + 1] == 0xA3 && got) g = got + rd32(q + at[k] + 2);
-                }
+                /* the entry's first instruction is the jmp, after nothing but an endbr32 and / or a bnd
+                 * prefix: a `ff 25` anywhere else in the entry (after a ret, inside another
+                 * instruction) says nothing about whose entry it is */
+                static const uint8_t endbr[] = {0xF3, 0x0F, 0x1E, 0xFB};
+                uint32_t at = memcmp(q, endbr, 4) || st < 10 ? 0 : 4, g = 0;
+                if (q[at] == 0xF2) at++;
+                if (at + 6u <= st && q[at] == 0xFF && q[at + 1] == 0x25) g = rd32(q + at + 2);
+                else if (at + 6u <= st && q[at] == 0xFF && q[at + 1] == 0xA3 && got) g = got + rd32(q + at + 2);
                 d = g ? slot_find(&di, g) : NULL;
                 sl[ns++] = (SlotE){h.sh_addr + j, 0, d ? d->name : NULL};
             }
