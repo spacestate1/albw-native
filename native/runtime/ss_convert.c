@@ -1007,6 +1007,81 @@ SS_UNUSED static int same_rel_range(const Fn *fo, const Fn *fn, uint32_t end, ui
     return ok;
 }
 
+/* what relocation eb of the current fn names, named by the same field of the old fo, which has no
+ * relocation records (a state without RELC): the old field's target resolved by address in the old
+ * build - the function itself at the same offset; a sized symbol of the same key, at the same
+ * offset of it (a function only at its start); a fixed game-data section (.albw_*: never moves) at
+ * the same address; the GOT at the same distance. PLT entries, GOT slots, anonymous .rodata,
+ * undefined symbols and types without an address: not provable from the old bytes (0). */
+SS_UNUSED static int ref_same_onesided(const Fn *fo, const Fn *fn, const RelE *eb) {
+    uint32_t type = ELF32_R_TYPE(eb->info), off = eb->off, xo, to, xn, tn;
+    if (!rel_addressed(type) || type == R_386_GOT32 || type == R_386_GOT32X) return 0;
+    if (off > fn->size || fn->size - off < 4) return 0;
+    if (!rel_xt(fo->im, type, fo->code + off, fo->addr + off, 1, &xo, &to)) return 0;
+    if (type == R_386_GOTPC) {
+        return fo->im->got && fn->im->got && rel_xt(fn->im, type, fn->code + off, fn->addr + off, 1, &xn, &tn) &&
+               xo - fo->im->got == xn - fn->im->got;
+    }
+    Ref a, b;
+    if (!rel_ref(fn, eb, &b)) return 0;
+    const Sec *os = sec_of(fo->im, to), *ns = sec_of(fn->im, b.t);
+    if (os && ns && !strncmp(os->name, ".albw_", 6) && !strcmp(os->name, ns->name) && os->addr == ns->addr)
+        return to == b.t;
+    memset(&a, 0, sizeof a);
+    if (!addr_ref(fo, to, &a)) return 0;
+    switch (b.kind) {
+    case REF_SELF: return a.kind == REF_SELF && a.aux == b.aux;
+    case REF_SYM: case REF_OBJ: {
+        if (a.kind != REF_OBJ) return 0;
+        const Sym *e = find_key(fn->im, a.sym);
+        uint32_t bo = b.t - b.sym->addr;
+        if (!e || e->addr != b.sym->addr || a.aux != bo) return 0;
+        return a.sym->exec ? bo == 0 : bo == 0 || a.sym->size == e->size;
+    }
+    }
+    return 0;
+}
+
+/* old function fo (a state without RELC: bytes only) the same as the current fn, which has its
+ * relocations (this binary's): same size; every instruction decoded (from fn); the bytes outside
+ * fn's relocated fields equal; each relocated field of fn naming, in the old bytes, the same thing
+ * (ref_same_onesided); the unrelocated branches to the same place (ubr_same). Exact where
+ * legacy_same_code explains any 4-byte difference as a moved address: a changed frame size
+ * (`sub $0x10 -> $0x18, %esp`) or a call to another function refuses. map_word's pairing of an
+ * old function with its current <name>__decomp (a function wrapped since: native/wraps.txt) uses
+ * it for states without RELC, instead of the legacy rules master never applied across names. */
+SS_UNUSED static int same_code_onesided(const Fn *fo, const Fn *fn) {
+    g_same_code_fail = 0;
+    if (fo->size != fn->size) return 0;
+    uint32_t end = fn->size;
+    Ubr *ub = malloc((end / 2 + 1) * sizeof *ub);
+    if (!ub) return 0;
+    uint32_t nub, dec = fn_decode(fn, end, ub, &nub, NULL), pos = 0, i = 0, j = 0;
+    int ok = dec == end;
+    if (!ok) g_same_code_fail = dec;
+    while (ok && (i < fn->nr || j < nub)) {
+        uint32_t at, w;
+        if (i < fn->nr && (j >= nub || fn->r[i].off < ub[j].off)) {
+            const RelE *eb = &fn->r[i++];
+            at = eb->off;
+            w = rel_width(ELF32_R_TYPE(eb->info));
+            if (at < pos || w > end - at) { g_same_code_fail = at < end ? at : pos; ok = 0; break; }
+            if (!(ok = same_bytes(fo, fn, pos, at))) break;
+            if (!ref_same_onesided(fo, fn, eb)) { g_same_code_fail = at; ok = 0; break; }
+        } else {
+            const Ubr *u = &ub[j++];
+            at = u->off;
+            w = u->w;
+            if (!(ok = same_bytes(fo, fn, pos, at))) break;
+            if (!ubr_same(fo, fn, u)) { g_same_code_fail = at; ok = 0; break; }
+        }
+        pos = at + w;
+    }
+    if (ok) ok = same_bytes(fo, fn, pos, end);
+    free(ub);
+    return ok;
+}
+
 /* the whole function the same up to relocation: same size, the same relocation set */
 SS_UNUSED static int same_code_rel(const Fn *fo, const Fn *fn) {
     if (fo->size != fn->size || fo->nr != fn->nr) {
@@ -1848,6 +1923,18 @@ static int code_same(Conv *c, const Sym *s, const uint8_t *oc, uint32_t osz, con
     return ok;
 }
 
+/* old function s (no relocation records: a state without RELC) the same as current function d, a
+ * function of another name (<name>__decomp), by this binary's relocations (same_code_onesided).
+ * 0 when this binary has none */
+static int pair_same_onesided(Conv *c, const Sym *s, const uint8_t *oc, uint32_t osz, const Sym *d) {
+    if (!c->cur->nrel) return 0;
+    Fn fo = {&c->old, s->addr, osz, oc, NULL, 0}, fn;
+    if (!fn_view(c->cur, d->addr, osz, (const uint8_t *)(uintptr_t)d->addr, &fn)) return 0;
+    int ok = same_code_onesided(&fo, &fn);
+    free(fn.r);
+    return ok;
+}
+
 /* the return address v into old function s after the same call in current function t: 0 = none */
 static uint32_t code_callsite(Conv *c, const Sym *s, const Sym *t, const uint8_t *oc, uint32_t osz, uint32_t v) {
     if (!rel_mode(c)) return legacy_callsite_map(c, s, t, oc, osz, v);
@@ -2238,7 +2325,16 @@ static uint32_t map_word(Conv *c, const uint8_t *at, uint32_t v, int pol) {
         if (n->size != osz || !code_same(c, s, oc, osz, n)) {
             /* Wrapped function (native/wraps.txt): when <name>__decomp exists in c->cur, check only
              * <name>__decomp (ret-decomp then ret-decomp-callsite) and refuse if neither matches —
-             * never callsite_map onto a changed wrapper n whose saved registers can differ. */
+             * never callsite_map onto a changed wrapper n whose saved registers can differ.
+             * The state's frame is the old <name>'s body (a state saved before the wrap) or its old
+             * wrapper (after): resumed in __decomp only when that is the same code up to relocation,
+             * so the frame, the rest of the body and its return to the old caller are what they were
+             * (the wrapper's own work around the call is skipped for this one call, as it never
+             * started). An old wrapper never matches __decomp (other code): refused. Exact in both
+             * modes - with RELC same_code_rel / callsite_rel, without it same_code_onesided by this
+             * binary's relocations and no call-site mapping: master never compared across names, so
+             * the legacy byte rules (legacy_same_code reads a changed `sub $n, %esp` as a moved
+             * address) are not used here. */
             char dname[128];
             const Sym *d = NULL;
             int dl = snprintf(dname, sizeof dname, "%s__decomp", s->name);
@@ -2248,12 +2344,13 @@ static uint32_t map_word(Conv *c, const uint8_t *at, uint32_t v, int pol) {
                 d = find_key(c->cur, &dk);
             }
             if (d) {
-                if (d->exec && (d->sized ? d->size == osz : d->size >= osz) && code_same(c, s, oc, osz, d)) {
+                if (d->exec && (d->sized ? d->size == osz : d->size >= osz) &&
+                    (rel_mode(c) ? code_same(c, s, oc, osz, d) : pair_same_onesided(c, s, oc, osz, d))) {
                     c->code++;
                     logw(c, at, v, d->addr + off, "ret-decomp", d->name, off);
                     return d->addr + off;
                 }
-                if (d->exec) {
+                if (d->exec && rel_mode(c)) {
                     uint32_t da = code_callsite(c, s, d, oc, osz, v);
                     if (da) {
                         c->code++;

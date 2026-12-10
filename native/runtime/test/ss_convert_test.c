@@ -693,6 +693,54 @@ static void test_callsite_flow(void) {
     rimg_free(&rn);
 }
 
+/* I4: same_code_onesided - an old function without relocation records against the current one with
+ * them (the legacy path's pairing of <name> with <name>__decomp). Functions of LAY_OLD / LAY_NEW:
+ * push %ebp; call callee (PC32); sub $0x10,%esp; mov obj,%eax (R_386_32); call helper (unrelocated);
+ * pop %ebp; ret */
+enum { OS_SAME, OS_FRAME, OS_CALLEE2, OS_OBJ4, OS_HELPER2 };
+static uint32_t os_code(uint8_t *b, const RLay *l, int v, int is_new, RelE *r, uint32_t *nr) {
+    uint32_t n = 0;
+    *nr = 0;
+    b[n++] = 0x55;
+    b[n++] = 0xE8;
+    r[(*nr)++] = (RelE){n, ELF32_R_INFO(v == OS_CALLEE2 && is_new ? RS_CALLEE2 : RS_CALLEE, R_386_PC32), 0};
+    uint32_t v32 = (v == OS_CALLEE2 && is_new ? l->callee2 : l->callee) - (l->fn + n + 4);
+    memcpy(b + n, &v32, 4), n += 4;
+    b[n++] = 0x83, b[n++] = 0xEC, b[n++] = v == OS_FRAME && is_new ? 0x18 : 0x10;
+    b[n++] = 0xA1;
+    r[(*nr)++] = (RelE){n, ELF32_R_INFO(RS_OBJ, R_386_32), 0};
+    v32 = l->obj + (v == OS_OBJ4 && is_new ? 4 : 0);
+    memcpy(b + n, &v32, 4), n += 4;
+    b[n++] = 0xE8;
+    v32 = (v == OS_HELPER2 && is_new ? l->helper2 : l->helper) - (l->fn + n + 4);
+    memcpy(b + n, &v32, 4), n += 4;
+    b[n++] = 0x5D, b[n++] = 0xC3;
+    return n;
+}
+static void test_onesided(void) {
+    static RImg ro, rn;
+    uint32_t lab[LAB_N] = {0};
+    if (rimg(&ro, &LAY_OLD, 0x20, lab, V_BASE, 0) || rimg(&rn, &LAY_NEW, 0x20, lab, V_BASE, 1)) { fails++; return; }
+    struct { int v, want; const char *what; } cs[] = {
+        {OS_SAME, 1, "one-sided: moved code, callee, object and static helper"},
+        {OS_FRAME, 0, "I4: one-sided: sub $0x10 -> $0x18,%esp (legacy_same_code took it as a moved field)"},
+        {OS_CALLEE2, 0, "one-sided: a call to another function"},
+        {OS_OBJ4, 0, "one-sided: another offset of the object"},
+        {OS_HELPER2, 0, "one-sided: unrelocated call to another helper at the old distance"},
+    };
+    for (size_t k = 0; k < sizeof cs / sizeof *cs; k++) {
+        uint8_t ob[0x20], nb[0x20];
+        RelE orl[4], nrl[4];
+        uint32_t on, nn, onr, nnr;
+        on = os_code(ob, &LAY_OLD, cs[k].v, 0, orl, &onr);
+        nn = os_code(nb, &LAY_NEW, cs[k].v, 1, nrl, &nnr);
+        Fn fo = {&ro.im, LAY_OLD.fn, on, ob, NULL, 0}, fn = {&rn.im, LAY_NEW.fn, nn, nb, nrl, nnr};
+        CHECK_EQ(same_code_onesided(&fo, &fn), cs[k].want, cs[k].what);
+    }
+    rimg_free(&ro);
+    rimg_free(&rn);
+}
+
 /* C3: PLT / GOT ownership. rel_slot_ext: a slot named by its dynamic relocation is the symbol's only
  * when no other entry of the section has that name (versions are not in .dynsym names); a slot's
  * static contents name an owner only when no dynamic relocation names one */
@@ -1221,12 +1269,13 @@ enum { WRAP_OK_SIZED = 0, WRAP_OK_UNSIZED, WRAP_CALLSITE, WRAP_STACK_SETUP, WRAP
 
 /* Pre-wrap & post-wrap saved return addresses when func_004A12E0 is wrapped in native/wraps.txt
  * with func_004A12E0__decomp exported by tools/link.sh --add-symbol, end to end through map_word:
- * relc = 0 a state without relocation records (legacy_same_code / legacy_callsite_map, as every
- * earlier release), relc = 1 one with them and a binary with its own (same_code_rel / callsite_rel).
+ * relc = 0 a state without relocation records (every earlier release) and this binary's
+ * relocations (same_code_onesided), relc = 1 a state with them (same_code_rel / callsite_rel).
  *   OK_SIZED / OK_UNSIZED: the old function is __decomp moved (its call relocated): ret-decomp;
- *   CALLSITE: __decomp grew after the call: ret-decomp-callsite (never the changed wrapper);
- *   STACK_SETUP: __decomp's `sub $0x10 -> $0x18, %esp`: refused with relocations (legacy's window
- *     rule explains the imm8 as a moved field: mapped, as on master);
+ *   CALLSITE: __decomp grew after the call: ret-decomp-callsite with RELC; refused without (no
+ *     call-site mapping across names on the legacy path);
+ *   STACK_SETUP: __decomp's `sub $0x10 -> $0x18, %esp`: refused in both (I4: legacy_same_code's
+ *     window rule read the imm8 as a moved field and mapped it - master never paired the names);
  *   REFUSE_CHANGED_WRAPPER: the state's wrapper changed (another size): refused in both. */
 static void test_wrapped_decomp_return(int mode, int relc) {
     static uint8_t cur_mem[0x3000] __attribute__((aligned(16)));
@@ -1283,20 +1332,19 @@ static void test_wrapped_decomp_return(int mode, int relc) {
         {cur_text + call_off + 1, ELF32_R_INFO(post ? 2u : 4u, R_386_PC32), 0},
         {cur_text + decomp_off + call_off + 1, ELF32_R_INFO(4u, R_386_PC32), 0},
     };
+    cur.rel = cur_rel;   /* this binary's relocations (--emit-relocs) */
+    cur.nrel = 2;
     if (relc) {
         uint32_t w[8] = {SS_RELC_VERSION, 1, TEXT_AT, old_sz, 1, call_off + 1, ELF32_R_INFO(post ? 2u : 3u, R_386_PC32), 0};
         memcpy(relc_buf, w, sizeof relc_buf);
         c.old.relc = relc_buf;
         c.old.relc_n = sizeof relc_buf;
-        cur.rel = cur_rel;
-        cur.nrel = 2;
     }
 
     uint8_t slot[4];
     uint32_t v = TEXT_AT + call_off + 5u, w = map_word(&c, slot, v, P_STACK);
     char what[96];
-    if (mode == WRAP_OK_SIZED || mode == WRAP_OK_UNSIZED || mode == WRAP_CALLSITE ||
-        (mode == WRAP_STACK_SETUP && !relc)) {
+    if (mode == WRAP_OK_SIZED || mode == WRAP_OK_UNSIZED || (mode == WRAP_CALLSITE && relc)) {
         snprintf(what, sizeof what, "pre-wrap return mapped to __decomp (mode %d, relc %d)", mode, relc);
         CHECK_EQ(w, cur_text + decomp_off + call_off + 5u, what);
         CHECK_EQ(c.err, 0, "no refusal for a __decomp match");
@@ -1388,6 +1436,7 @@ int main(void) {
     test_ubr();
     test_callsite_flow();
     test_slot_owner();
+    test_onesided();
     test_slots_elf();
     test_relc_roundtrip();
     test_relc_valid();
