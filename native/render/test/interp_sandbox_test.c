@@ -52,8 +52,8 @@
  *      exactly restored after a seed snapshot and after a replay: the next canonical frame is identical (fork).
  *  20. a cube draw's paired render-target binding is a graph read (its twin is made) and never its own attachment.
  *  21. each replay-side GL error check on its own (seed copy, replayed blit, the end-of-replay check).
- *  22. every replay (run_b): no parameter of a non-replay texture written, no sampler left bound, every VAO the
- *      replay did not create (VAO 0 included) exactly as found.
+ *  22. every replay (run_b): no parameter of a non-replay texture written, no sampler left bound, the current generic
+ *      vertex attribute values and every VAO the replay did not create (VAO 0 included) exactly as found.
  *  23. reviewer probes, each as a differential run (fork) where canonical output matters - draw trace, display /
  *      surface content, every texture entry's content + raw parameters and the name-normalised GL context state
  *      must be identical with and without the capture / replay: a program-binary save draining a rejected draw's
@@ -66,7 +66,8 @@
  *  24. closure re-check: a rejected first bind of every fresh name the interpolation paths bind (scan-out texture /
  *      framebuffer, staging buffer, replay VAO or no VAO name, H3D index buffer, combined framebuffer) writes
  *      nothing through what stays bound; a surface without a framebuffer never touches framebuffer 0 and is never
- *      captured; a foreign sampler bound at capture open or inside the capture: not captured. No FBO attachment is ever re-pointed (g_reattach).
+ *      captured; a foreign sampler bound at capture open or inside the capture: not captured; generic attribute
+ *      values put back. No FBO attachment is ever re-pointed (g_reattach).
  */
 #define _GNU_SOURCE
 #include "../render.h"
@@ -194,18 +195,11 @@ static struct {
     GLenum cull, front; float po_factor, po_units; double dr[2];
 } G;
 
-/* the mock's GL context state; ga (current generic attribute values) aside, the canonical renderer's own path re-sends
-   those (its shadow is cleared by render_replay_end) - every draw digest covers what a draw really fetches */
+/* the mock's GL context state, the current generic attribute values (ga) included: the replay puts back the ones it
+   set (render_replay_end), as it does every binding */
 typedef __typeof__(G) GState;
 static void gstate_get(GState *out) { memcpy(out, &G, sizeof G); }
-static int gstate_eq(const GState *a, const GState *b) {
-    GState x, y;
-    memcpy(&x, a, sizeof x);
-    memcpy(&y, b, sizeof y);
-    memset(x.ga, 0, sizeof x.ga);
-    memset(y.ga, 0, sizeof y.ga);
-    return !memcmp(&x, &y, sizeof x);
-}
+static int gstate_eq(const GState *a, const GState *b) { return !memcmp(a, b, sizeof *a); }
 
 /* B accounting */
 static int g_in_b;               /* the test is between interp_replay_frame's begin and end (render_replaying) */
@@ -630,6 +624,9 @@ static void mk_glDisableVertexAttribArray(GLuint i) { if (i < 16) g_vao[G.vao].e
 static void mk_glVertexAttrib4f(GLuint i, GLfloat a, GLfloat b, GLfloat c, GLfloat d) {
     if (i < 16) { G.ga[i][0] = a; G.ga[i][1] = b; G.ga[i][2] = c; G.ga[i][3] = d; }
 }
+static void mk_GetVertexAttribfv(GLuint i, GLenum pn, GLfloat *v) {
+    if (i < 16 && pn == 0x8626 /* GL_CURRENT_VERTEX_ATTRIB */) memcpy(v, G.ga[i], sizeof G.ga[i]);
+}
 static GLuint mk_glCreateShader(GLenum t) { U(t); return new_name(); }
 static void mk_glShaderSource(GLuint s, GLsizei c, const GLchar *const *str, const GLint *l) { U(s); U(c); U(str); U(l); }
 static void mk_glCompileShader(GLuint s) { U(s); }
@@ -964,6 +961,7 @@ VoidFn SDL_GL_GetProcAddress(const char *name) {
     PROC(BeginQuery) PROC(EndQuery) PROC(GetQueryObjectuiv) PROC(GetQueryObjectui64v) PROC(ReadBuffer)
     PROC(DepthRangef) PROC(GenSamplers) PROC(BindSampler) PROC(SamplerParameteri) PROC(SamplerParameterf)
     PROC(SamplerParameterfv) PROC(GetTexParameteriv) PROC(MapBufferRange) PROC(UnmapBuffer)
+    PROC(GetVertexAttribfv)
 #undef PROC
 #define PROC2(n) if (!strcmp(name, #n)) return (VoidFn)mk_##n;
     PROC2(glUniform1iv) PROC2(glUniform4iv) PROC2(glUniform2i) PROC2(glUniform3f) PROC2(glUniform4f)
@@ -1341,10 +1339,13 @@ static InterpStatus run_b(InterpFallback *why) {
     g_live_param_writes = 0;
     GLuint samp0[8];
     memcpy(samp0, G.samp, sizeof samp0);
+    float ga0[16][4];
+    memcpy(ga0, G.ga, sizeof ga0);
     uint64_t vao0 = vao_hash();
     InterpStatus s = interp_replay_frame(1.0f, g_b_out_w, g_b_out_h, why);
     g_in_b = 0;
-    /* every VAO the replay did not create: exactly as found */
+    /* the generic attribute values (context state) and every VAO the replay did not create: exactly as found */
+    CHECK(!memcmp(ga0, G.ga, sizeof ga0));
     CHECK(vao_hash() == vao0);
     CHECK(g_live_param_writes == 0);   /* the replay never writes a parameter of an object canonical uses */
     /* nor changes a unit's sampler binding: each is put back exactly (canonical binds none; a foreign one stays) */
@@ -2711,8 +2712,7 @@ static uint64_t gstate_hash(void) {   /* the GL context state, names replaced by
     h = h_mix(h, x.draw_fbo && x.draw_fbo < MAXN ? tex_content(g_fbo[x.draw_fbo].color) : 0);
     h = h_mix(h, x.read_fbo && x.read_fbo < MAXN ? tex_content(g_fbo[x.read_fbo].color) : 0);
     x.draw_fbo = x.read_fbo = x.prog = x.vao = x.array_buf = x.copy_write_buf = 0;
-    memset(x.ga, 0, sizeof x.ga);
-    return h_bytes(h, &x, sizeof x);   /* the active unit and every other piece of state as is */   /* the active unit and every other piece of state as is */
+    return h_bytes(h, &x, sizeof x);   /* ga (generic attribute values) included */   /* the active unit and every other piece of state as is */
 }
 static void diff_run(void (*scen)(int), int n, DResult *out) {
     DResult *m = mmap(NULL, (size_t)n * sizeof *m, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
@@ -3412,6 +3412,33 @@ static void test_rc_foreign_sampler(void) {
     render_frame_end();
 }
 
+/* IMPORTANT: the current generic vertex attribute values (context state) the replay sets for constant inputs are put
+   back: a canonical constant set after the seal is what GL holds after the replay (run_b compares them all) */
+static void test_rc_generic_attribs(void) {
+    InterpFallback why;
+    static const float k1[4] = {0.25f, 0.5f, 0.75f, 1.0f}, k2[4] = {0.9f, 0.8f, 0.7f, 0.6f};
+    interp_submission_begin(440);
+    render_fill(g_aux, sizeof g_aux, 0x000000FFu, 32);
+    render_set_target((uintptr_t)g_aux, RFMT_RGBA8, 0, 0, TOP_W, TOP_H);
+    render_set_viewport(0, 0, TOP_W, TOP_H);
+    render_set_program(RPROG_GR_DEFAULT);
+    render_set_texconfig(0, 0);
+    geometry();
+    render_set_attrib_const(1, k1);   /* the colour input as a constant */
+    render_draw(RPRIM_STRIP, 0, 4);
+    top_transfer_of(g_aux);
+    CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 1);
+    uint64_t top = top_now();
+    geometry();
+    render_set_attrib_const(1, k2);
+    draw_quad((uintptr_t)g_aux2, 0, 0, 0);   /* canonical after the seal: attribute 1 = k2 */
+    render_set_attrib_const(1, k2);
+    render_draw(RPRIM_STRIP, 0, 4);
+    CHECK(!memcmp(G.ga[1], k2, sizeof k2));
+    CHECK(replay_exact(top, &why) == INTERP_REPLAYED);
+    CHECK(!memcmp(G.ga[1], k2, sizeof k2));
+    render_frame_end();
+}
 
 /* 7. telemetry */
 static void test_perf(void) {
@@ -3530,6 +3557,7 @@ static int run_suite(void) {
     test_rc_combined_fbo_bind();
     test_rc_surface_no_fbo();
     test_rc_foreign_sampler();
+    test_rc_generic_attribs();
     test_perf();
 
     /* the strict profile held throughout */

@@ -2002,6 +2002,7 @@ static void (GLPCS *rgl_read_buffer)(GLenum);   /* desktop GL 3.3 / GLES 3: dept
    parameters of objects the canonical renderer also uses - and the texture-level query it validates against */
 static void (GLPCS *rgl_gen_samplers)(GLsizei, GLuint *);
 static void (GLPCS *rgl_bind_sampler)(GLuint, GLuint);
+static void (GLPCS *rgl_get_vattr_fv)(GLuint, GLenum, GLfloat *);   /* replay: generic attribute values put back */
 static void (GLPCS *rgl_delete_vaos)(GLsizei, const GLuint *);
 static void (GLPCS *rgl_sampler_i)(GLuint, GLenum, GLint);
 static void (GLPCS *rgl_sampler_f)(GLuint, GLenum, GLfloat);
@@ -2151,6 +2152,7 @@ int render_ready(void) {
     rgl_read_buffer = (void (GLPCS *)(GLenum))SDL_GL_GetProcAddress("glReadBuffer");
     rgl_gen_samplers = (void (GLPCS *)(GLsizei, GLuint *))SDL_GL_GetProcAddress("glGenSamplers");
     rgl_bind_sampler = (void (GLPCS *)(GLuint, GLuint))SDL_GL_GetProcAddress("glBindSampler");
+    rgl_get_vattr_fv = (void (GLPCS *)(GLuint, GLenum, GLfloat *))SDL_GL_GetProcAddress("glGetVertexAttribfv");
     rgl_delete_vaos = (void (GLPCS *)(GLsizei, const GLuint *))SDL_GL_GetProcAddress("glDeleteVertexArrays");
     rgl_sampler_i = (void (GLPCS *)(GLuint, GLenum, GLint))SDL_GL_GetProcAddress("glSamplerParameteri");
     rgl_sampler_f = (void (GLPCS *)(GLuint, GLenum, GLfloat))SDL_GL_GetProcAddress("glSamplerParameterf");
@@ -5662,8 +5664,12 @@ static void rrp_state_apply(const RRState *st) {
  * same GL state as without them. Not touched by either (nothing to restore): pixel store (no client-memory pixel
  * transfer depends on it: the renderer never changes GL_UNPACK_*), GL_ELEMENT_ARRAY_BUFFER (VAO state: only the
  * replay VAO's), GL_COPY_WRITE_BUFFER (render_replay_upload restores its own). The current generic vertex attribute
- * values and the uniforms of the programs a replay used are re-sent by the canonical path: render_replay_end clears
- * their shadows (g_gl_attr_val_valid, sh_valid). */
+ * values the replay sets are context state any GL user can observe: render_replay_end puts each back as found
+ * (g_rrp_attr). Uniforms are the one exception to "the replay leaves shared GL state as it found it": they are state
+ * of program objects only the canonical renderer uses (render.c's programs and its specializations - no other GL
+ * user binds them), and every canonical draw re-uploads each uniform it reads after a replay (render_replay_end
+ * clears every sh_valid and bumps fraglight's generation), so no later draw can observe a value the replay left.
+ * Restoring them would mean reading back every uniform of every program the replay used. */
 #define RGL_UNITS 8
 typedef struct {
     GLint active, t2d[RGL_UNITS], tcube[RGL_UNITS], samp[RGL_UNITS], draw_fbo, read_fbo, vao, abuf, prog;
@@ -6281,6 +6287,8 @@ static struct {
 } g_rrp_saved;
 static uint32_t g_rrp_blk[INTERP_BLK_COUNT];   /* blocks applied last in this replay */
 static RGLPhys g_rrp_phys;                      /* the canonical physical GL state at render_replay_begin */
+static uint16_t g_rrp_attr_saved;               /* generic attributes whose current value g_rrp_attr holds */
+static GLfloat g_rrp_attr[RENDER_MAX_ATTRIBS][4];   /* ... as found before the replay's first write */
 #define RRP_TWIN_KEEP_EPOCHS 240u
 
 int render_replaying(void) { return R.replaying; }
@@ -6288,7 +6296,7 @@ int render_replaying(void) { return R.replaying; }
 /* never waits for another thread's hold of the render lock (never_blocks[]): the replay falls back instead */
 __attribute__((noinline)) int render_replay_begin(void) {
     if (!R.ready || !rgl_gen_samplers || !rgl_bind_sampler || !rgl_sampler_i || !rgl_sampler_f || !rgl_sampler_fv ||
-        !rgl_get_tex_param_iv || !lock_try())
+        !rgl_get_tex_param_iv || !rgl_get_vattr_fv || !lock_try())
         return 0;
     if (R.replaying) { unlock(); return 0; }
     /* canonical errors before the replay are not its own (no capture window is open): taken BEFORE any GL work of
@@ -6326,6 +6334,7 @@ __attribute__((noinline)) int render_replay_begin(void) {
     fraglight_replay_begin();
     gl_shadow_invalidate_all();
     g_gl_rvao_enabled_valid = false;
+    g_rrp_attr_saved = 0;
     if (!R.replay_vao) {
         /* no name (GLES: VAO 0 is a real object) or a rejected first bind (the previous VAO stays bound): nothing is
            written through it - every replay draw and the scan-out refuse without a replay VAO, and the error stays
@@ -6364,6 +6373,11 @@ __attribute__((noinline)) int render_replay_end(void) {
     /* the physical GL state as the canonical renderer left it (bindings of every unit, framebuffers, VAO, program,
        fixed-function state): what canonical commands inherit without re-applying is what they had before */
     rgl_phys_restore(&g_rrp_phys);
+    /* the current generic vertex attribute values the replay set (context state, not VAO state): put back exactly */
+    for (int i = 0; i < RENDER_MAX_ATTRIBS; i++)
+        if (g_rrp_attr_saved >> i & 1)
+            rglVertexAttrib4f((GLuint)i, g_rrp_attr[i][0], g_rrp_attr[i][1], g_rrp_attr[i][2], g_rrp_attr[i][3]);
+    g_rrp_attr_saved = 0;
     /* every GL shadow: the replay bound its own framebuffers, VAO, textures, programs and uniforms */
     gl_shadow_invalidate_all();
     g_gl_rvao_enabled_valid = false;
@@ -6587,6 +6601,10 @@ __attribute__((noinline)) int render_replay_draw(const InterpDraw *d, const uint
             glEnableVertexAttribArray((GLuint)i);
         } else {
             rglDisableVertexAttribArray((GLuint)i);
+            if (!(g_rrp_attr_saved >> i & 1)) {   /* found value, put back by render_replay_end */
+                rgl_get_vattr_fv((GLuint)i, 0x8626 /* GL_CURRENT_VERTEX_ATTRIB */, g_rrp_attr[i]);
+                g_rrp_attr_saved |= (uint16_t)(1u << i);
+            }
             rglVertexAttrib4f((GLuint)i, a->k[0], a->k[1], a->k[2], a->k[3]);
         }
     }
