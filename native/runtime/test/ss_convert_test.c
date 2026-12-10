@@ -909,40 +909,61 @@ static void test_relc_roundtrip(void) {
     rimg_free(&r);
 }
 
-/* a RELC section is used only consistent as a whole (relc_valid): two CODE functions, records of
- * both; a partial / damaged / other-version section is ignored (the legacy comparison) */
-static size_t relc_two(uint8_t *b, uint32_t ver, uint32_t nf, uint32_t sym, uint32_t off0, uint32_t sz1) {
-    uint32_t w[] = {ver, nf, 0x1000, 4, 1, off0, ELF32_R_INFO(sym, R_386_32), 0, 0x2000, sz1, 0};
-    size_t n = nf == 1 ? 8 * 4 : sizeof w;
-    memcpy(b, w, n);
-    return n;
+/* a RELC section is used only consistent as a whole (relc_valid): two CODE functions (0x1000, 4
+ * bytes; 0x2000, 8 bytes), records of both in CODE's order; a partial / damaged / other-version
+ * section is ignored (the legacy comparison). w: the words of the section, nw of them */
+static size_t relc_words(uint8_t *b, const uint32_t *w, size_t nw) {
+    memcpy(b, w, nw * 4);
+    return nw * 4;
 }
 static void test_relc_valid(void) {
-    uint8_t code[8 + 4 + 8 + 8], b[64];
+    uint8_t code[8 + 4 + 8 + 8 + 8], b[96];
     memset(code, 0x90, sizeof code);
     memcpy(code, (uint32_t[2]){0x1000, 4}, 8);
     memcpy(code + 12, (uint32_t[2]){0x2000, 8}, 8);
-    size_t n = relc_two(b, SS_RELC_VERSION, 2, 2, 0, 8);
-    CHECK_EQ(relc_valid(b, n, code, sizeof code, 3), 1, "RELC valid");
-    CHECK_EQ(relc_valid(b, n - 1, code, sizeof code, 3), 0, "RELC truncated in its last record");
-    CHECK_EQ(relc_valid(b, n + 4, code, sizeof code, 3), 0, "RELC with bytes after its last record");
-    CHECK_EQ(relc_valid(b, n, code, sizeof code - 1, 3), 0, "CODE truncated");
+    const size_t cn = 8 + 4 + 8 + 8;
+    const uint32_t V = SS_RELC_VERSION, R32 = ELF32_R_INFO(2u, R_386_32);
+#define W(...) relc_words(b, (const uint32_t[]){__VA_ARGS__}, sizeof((const uint32_t[]){__VA_ARGS__}) / 4)
+    size_t n = W(V, 2, 0x1000, 4, 1, 0, R32, 0, 0x2000, 8, 0);
+    CHECK_EQ(relc_valid(b, n, code, cn, 3), 1, "RELC valid");
+    CHECK_EQ(relc_valid(b, n - 1, code, cn, 3), 0, "RELC truncated in its last record");
+    CHECK_EQ(relc_valid(b, n + 4, code, cn, 3), 0, "RELC with bytes after its last record");
+    CHECK_EQ(relc_valid(b, n, code, cn - 1, 3), 0, "CODE truncated");
     CHECK_EQ(relc_valid(b, n, code, 12, 3), 0, "RELC of a function CODE does not have");
-    n = relc_two(b, SS_RELC_VERSION, 1, 2, 0, 8);
-    CHECK_EQ(relc_valid(b, n, code, sizeof code, 3), 0, "RELC of only the first CODE function (partial)");
-    n = relc_two(b, SS_RELC_VERSION, 2, 3, 0, 8);
-    CHECK_EQ(relc_valid(b, n, code, sizeof code, 3), 0, "RELC symbol index past the SYMS table");
-    n = relc_two(b, SS_RELC_VERSION, 2, 2, 4, 8);
-    CHECK_EQ(relc_valid(b, n, code, sizeof code, 3), 0, "RELC offset past its function");
-    n = relc_two(b, SS_RELC_VERSION, 2, 2, 0, 12);
-    CHECK_EQ(relc_valid(b, n, code, sizeof code, 3), 0, "RELC function size other than CODE's");
-    n = relc_two(b, 1, 2, 2, 0, 8);
-    CHECK_EQ(relc_valid(b, n, code, sizeof code, 3), 0, "RELC version 1 (PLT / GOT extents not recorded)");
-    n = relc_two(b, 2, 2, 2, 0, 8);
-    CHECK_EQ(relc_valid(b, n, code, sizeof code, 3), 0, "RELC version 2 (no jump-table label evidence)");
+    CHECK_EQ(relc_valid(b, n, code, cn + 5, 3), 0, "I2: CODE with a partial record header after its last record");
+    n = W(V, 1, 0x1000, 4, 1, 0, R32, 0);
+    CHECK_EQ(relc_valid(b, n, code, cn, 3), 0, "RELC of only the first CODE function (partial)");
+    n = W(V, 2, 0x1000, 4, 1, 0, R32, 0, 0x1000, 4, 0);
+    CHECK_EQ(relc_valid(b, n, code, cn, 3), 0, "I2: RELC records A twice, B missing");
+    n = W(V, 2, 0x2000, 8, 0, 0x1000, 4, 1, 0, R32, 0);
+    CHECK_EQ(relc_valid(b, n, code, cn, 3), 0, "RELC records in another order than CODE's");
+    n = W(V, 2, 0x1000, 4, 1, 0, ELF32_R_INFO(3u, R_386_32), 0, 0x2000, 8, 0);
+    CHECK_EQ(relc_valid(b, n, code, cn, 3), 0, "RELC symbol index past the SYMS table");
+    n = W(V, 2, 0x1000, 4, 1, 4, R32, 0, 0x2000, 8, 0);
+    CHECK_EQ(relc_valid(b, n, code, cn, 3), 0, "RELC offset past its function");
+    n = W(V, 2, 0x1000, 4, 0, 0x2000, 8, 1, 6, R32, 0);
+    CHECK_EQ(relc_valid(b, n, code, cn, 3), 0, "I2: a relocated field straddling its function's end");
+    n = W(V, 2, 0x1000, 4, 0, 0x2000, 8, 2, 0, R32, 0, 2, R32, 0);
+    CHECK_EQ(relc_valid(b, n, code, cn, 3), 0, "I2: overlapping relocated fields");
+    n = W(V, 2, 0x1000, 4, 0, 0x2000, 8, 2, 0, R32, 0, 4, R32, 0);
+    CHECK_EQ(relc_valid(b, n, code, cn, 3), 1, "adjacent relocated fields");
+    n = W(V, 2, 0x1000, 4, 1, 0, R32, 0, 0x2000, 12, 0);
+    CHECK_EQ(relc_valid(b, n, code, cn, 3), 0, "RELC function size other than CODE's");
+    n = W(1, 2, 0x1000, 4, 1, 0, R32, 0, 0x2000, 8, 0);
+    CHECK_EQ(relc_valid(b, n, code, cn, 3), 0, "RELC version 1 (PLT / GOT extents not recorded)");
+    n = W(2, 2, 0x1000, 4, 1, 0, R32, 0, 0x2000, 8, 0);
+    CHECK_EQ(relc_valid(b, n, code, cn, 3), 0, "RELC version 2 (no jump-table label evidence)");
+    /* CODE holding one function twice (the writer never does): refused whatever RELC says */
+    uint8_t dup[24];
+    memset(dup, 0x90, sizeof dup);
+    memcpy(dup, (uint32_t[2]){0x1000, 4}, 8);
+    memcpy(dup + 12, (uint32_t[2]){0x1000, 4}, 8);
+    n = W(V, 2, 0x1000, 4, 0, 0x1000, 4, 0);
+    CHECK_EQ(relc_valid(b, n, dup, sizeof dup, 3), 0, "I2: CODE with one function twice");
     CHECK_EQ(relc_valid(b, 8, NULL, 0, 3), 0, "RELC header claiming 2 functions, no CODE");
-    memcpy(b, (uint32_t[2]){SS_RELC_VERSION, 0}, 8);
-    CHECK_EQ(relc_valid(b, 8, NULL, 0, 3), 1, "empty RELC, no CODE");
+    n = W(V, 0);
+    CHECK_EQ(relc_valid(b, n, NULL, 0, 3), 1, "empty RELC, no CODE");
+#undef W
 }
 
 #if UINTPTR_MAX == 0xFFFFFFFFu
@@ -1293,6 +1314,25 @@ done:
     free_image(&cur);
 }
 
+/* I2: a RELC section whose length runs past the end of the state (a truncated file): parse_body
+ * refuses the state cleanly ("damaged state"), as it does for any truncated section and as master
+ * does for this one (an unknown tag there) - nothing is read past the buffer */
+static void test_parse_truncated_relc(void) {
+    static const Lay L = {1, 8, 0, 4, 8, 0, 4, 4};
+    uint8_t st[4 + 8 + 8 + 10];
+    memset(st, 0, sizeof st);
+    memcpy(st, "MAIN", 4);                            /* MainHdr: stack length 0 */
+    memcpy(st + 12, "RELC", 4);
+    memcpy(st + 16, &(uint32_t){100}, 4);             /* 100 bytes claimed, 10 there */
+    static Parse ps;
+    char why[80] = "";
+    CHECK_EQ(parse_body(st, sizeof st, &L, &ps, why, sizeof why), (uint32_t)-1, "I2: truncated RELC: refused");
+    CHECK(strstr(why, "damaged") != NULL);
+    memcpy(st + 16, &(uint32_t){10}, 4);
+    CHECK_EQ(parse_body(st, sizeof st, &L, &ps, why, sizeof why), 0u, "whole RELC: parsed");
+    CHECK(ps.relc == st + 20 && ps.relc_n == 10);
+}
+
 /* the state's RELC section is read only in a version this build knows (old_image) */
 static void test_relc_version(void) {
     Image tmp;
@@ -1361,6 +1401,7 @@ int main(void) {
     test_short_record();
     test_unaligned_syms();
     test_relc_version();
+    test_parse_truncated_relc();
     for (int relc = 0; relc < 2; relc++) {
         test_wrapped_decomp_return(WRAP_OK_SIZED, relc);
         test_wrapped_decomp_return(WRAP_OK_UNSIZED, relc);

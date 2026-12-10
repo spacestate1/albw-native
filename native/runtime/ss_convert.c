@@ -1222,35 +1222,41 @@ SS_UNUSED static size_t relc_build(const Image *im, size_t nfn, const uint32_t *
 }
 
 /* the state's RELC section consistent as a whole before any of it is used (old_image): this
- * version; every function record and its relocations inside the section, nothing after the last;
- * offsets ascending inside the function, symbol indices inside the SYMS table (nsym entries); one
- * record per CODE record (code / code_n: u32 addr, u32 size, bytes), at a CODE function of the same
- * size. Anything else (a damaged or partial section): ignored, the state compares the legacy way,
- * never part exactly and part not at all */
+ * version; the CODE section whole records (u32 addr, u32 size, bytes) to its last byte, no address
+ * twice; RELC one record per CODE record, in CODE's order (relc_build writes them so), each at that
+ * record's address and size, with its relocations inside the section; per function the relocated
+ * fields (offset + the type's width) inside it, ascending and not overlapping, symbol indices inside
+ * the SYMS table (nsym entries); nothing after the last record. Anything else (a damaged, partial or
+ * duplicated record set): ignored, the state compares the legacy way, never part exactly and part
+ * not at all */
 SS_UNUSED static int relc_valid(const uint8_t *p, size_t n, const uint8_t *code, size_t code_n, uint32_t nsym) {
     if (!p || n < 8 || rd32(p) != SS_RELC_VERSION) return 0;
-    const uint8_t *e = p + n, *ce = code ? code + code_n : NULL;
+    const uint8_t *e = p + n, *ce = code ? code + code_n : NULL, *q = code;
     size_t ncode = 0;
-    for (const uint8_t *q = code; q && (size_t)(ce - q) >= 8; ncode++) {
+    for (; q && (size_t)(ce - q) >= 8; ncode++) {
         uint32_t sz = rd32(q + 4);
         if ((size_t)sz > (size_t)(ce - q) - 8) return 0;
+        for (const uint8_t *r = code; r < q; r += 8 + (size_t)rd32(r + 4))
+            if (rd32(r) == rd32(q)) return 0;   /* one function twice */
         q += 8 + (size_t)sz;
     }
+    if (q != ce) return 0;   /* a partial record header at the end */
     uint32_t nf = rd32(p + 4);
     if (nf != ncode) return 0;
     p += 8;
+    q = code;
     for (uint32_t i = 0; i < nf; i++) {
         if ((size_t)(e - p) < 12) return 0;
         uint32_t a = rd32(p), sz = rd32(p + 4), k = rd32(p + 8);
         p += 12;
         if ((size_t)k > (size_t)(e - p) / 12) return 0;
-        int found = 0;
-        for (const uint8_t *q = code; q && !found && (size_t)(ce - q) >= 8; q += 8 + (size_t)rd32(q + 4))
-            found = rd32(q) == a && rd32(q + 4) == sz;
-        if (!found) return 0;
+        if (rd32(q) != a || rd32(q + 4) != sz) return 0;   /* the i-th CODE record */
+        q += 8 + (size_t)sz;
+        uint32_t end = 0;
         for (uint32_t j = 0; j < k; j++, p += 12) {
-            uint32_t off = rd32(p), info = rd32(p + 4);
-            if (off >= sz || (j && off <= rd32(p - 12)) || ELF32_R_SYM(info) >= nsym) return 0;
+            uint32_t off = rd32(p), info = rd32(p + 4), w = rel_width(ELF32_R_TYPE(info));
+            if (off < end || off > sz || sz - off < w || ELF32_R_SYM(info) >= nsym) return 0;
+            end = off + w;
         }
     }
     return p == e;
