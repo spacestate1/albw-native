@@ -942,8 +942,20 @@ static GLenum mk_ClientWaitSync(void *s, GLbitfield f, uint64_t t) {
 }
 static void mk_DeleteSync(void *s) { U(s); }
 static void mk_GenQueries(GLsizei n, GLuint *ids) { for (GLsizei i = 0; i < n; i++) ids[i] = new_name(); }
-static void mk_BeginQuery(GLenum t, GLuint q) { U(t); U(q); }
-static void mk_EndQuery(GLenum t) { U(t); }
+static GLuint g_active_tq;   /* the GL_TIME_ELAPSED query in progress (one per target) */
+static void mk_BeginQuery(GLenum t, GLuint q) {
+    if (t != 0x88BF) return;
+    if (g_active_tq || !q) { g_gl_error = 0x0502; return; }   /* GL_INVALID_OPERATION: one already active */
+    g_active_tq = q;
+}
+static void mk_EndQuery(GLenum t) {
+    if (t != 0x88BF) return;
+    if (!g_active_tq) { g_gl_error = 0x0502; return; }
+    g_active_tq = 0;
+}
+static void mk_GetQueryiv(GLenum t, GLenum p, GLint *v) {
+    if (v) *v = t == 0x88BF && p == 0x8865 /* GL_CURRENT_QUERY */ ? (GLint)g_active_tq : 0;
+}
 static void mk_GetQueryObjectuiv(GLuint q, GLenum p, GLuint *v) { U(q); U(p); if (v) *v = 1; }
 static void mk_GetQueryObjectui64v(GLuint q, GLenum p, uint64_t *v) { U(q); U(p); if (v) *v = 250000; }
 
@@ -962,7 +974,7 @@ VoidFn SDL_GL_GetProcAddress(const char *name) {
     PROC(DrawElementsBaseVertex) PROC(BindAttribLocation) PROC(BindFragDataLocation)
     PROC(DrawBuffers) PROC(GetBooleanv) PROC(GetFloatv) PROC(IsEnabled) PROC(DeleteVertexArrays)
     PROC(GenerateMipmap) PROC(FenceSync) PROC(ClientWaitSync) PROC(DeleteSync) PROC(GenQueries)
-    PROC(BeginQuery) PROC(EndQuery) PROC(GetQueryObjectuiv) PROC(GetQueryObjectui64v) PROC(ReadBuffer)
+    PROC(BeginQuery) PROC(EndQuery) PROC(GetQueryiv) PROC(GetQueryObjectuiv) PROC(GetQueryObjectui64v) PROC(ReadBuffer)
     PROC(DepthRangef) PROC(GenSamplers) PROC(BindSampler) PROC(SamplerParameteri) PROC(SamplerParameterf)
     PROC(SamplerParameterfv) PROC(GetTexParameteriv) PROC(MapBufferRange) PROC(UnmapBuffer)
     PROC(GetVertexAttribfv)
@@ -3522,6 +3534,24 @@ static void test_rc_generic_attribs(void) {
     render_frame_end();
 }
 
+/* closure re-check #2 (CRITICAL 3): another GL user's GL_TIME_ELAPSED query in progress across a replay. The replay
+   is not timed (its Begin would fail and its End would end theirs): replayed exactly, their query still active */
+static void test_rc2_foreign_timer(void) {
+    if (g_gl_es) return;   /* no GL_TIME_ELAPSED timing on GLES */
+    InterpFallback why;
+    GLuint fq = 0;
+    mk_GenQueries(1, &fq);
+    game_frame(0);   /* warm-up (not captured), as test_rc2_lut_samplers */
+    render_frame_end();
+    CHECK(captured_frame(460, 0) == 1);
+    mk_BeginQuery(0x88BF, fq);
+    CHECK(replay_exact(top_now(), &why) == INTERP_REPLAYED);
+    CHECK(g_active_tq == fq);
+    mk_EndQuery(0x88BF);
+    CHECK(g_gl_error == 0);
+    render_frame_end();
+}
+
 /* 7. telemetry */
 static void test_perf(void) {
     InterpPerf p;
@@ -3642,6 +3672,7 @@ static int run_suite(void) {
     test_rc_foreign_sampler();
     test_rc_generic_attribs();
     test_rc2_lut_samplers();
+    test_rc2_foreign_timer();
     test_perf();
 
     /* the strict profile held throughout */

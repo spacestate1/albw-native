@@ -41,6 +41,7 @@ static void (GLPCS *igl_begin_query)(GLenum, GLuint);
 static void (GLPCS *igl_end_query)(GLenum);
 static void (GLPCS *igl_get_query_objectuiv)(GLuint, GLenum, GLuint *);
 static void (GLPCS *igl_get_query_objectui64v)(GLuint, GLenum, uint64_t *);
+static void (GLPCS *igl_get_queryiv)(GLenum, GLenum, GLint *);
 static int g_igl_loaded;
 
 static void ip_gl_load(void) {
@@ -58,7 +59,9 @@ static void ip_gl_load(void) {
         igl_end_query = (void (GLPCS *)(GLenum))SDL_GL_GetProcAddress("glEndQuery");
         igl_get_query_objectuiv = (void (GLPCS *)(GLuint, GLenum, GLuint *))SDL_GL_GetProcAddress("glGetQueryObjectuiv");
         igl_get_query_objectui64v = (void (GLPCS *)(GLuint, GLenum, uint64_t *))SDL_GL_GetProcAddress("glGetQueryObjectui64v");
-        if (!igl_gen_queries || !igl_begin_query || !igl_end_query || !igl_get_query_objectuiv || !igl_get_query_objectui64v)
+        igl_get_queryiv = (void (GLPCS *)(GLenum, GLenum, GLint *))SDL_GL_GetProcAddress("glGetQueryiv");
+        if (!igl_gen_queries || !igl_begin_query || !igl_end_query || !igl_get_query_objectuiv || !igl_get_query_objectui64v ||
+            !igl_get_queryiv)
             igl_gen_queries = NULL;
     }
 }
@@ -873,7 +876,11 @@ __attribute__((noinline)) InterpStatus interp_replay_frame(float alpha, int out_
     ip_gl_load();
     ip_gpu_timer_poll();
     int tq = -1;
-    if (igl_gen_queries && !g_tq_pending[g_tq_next]) {
+    GLint tq_active = 0;   /* another GL user's GL_TIME_ELAPSED query in progress: this replay is not timed (a Begin
+                              would fail - an error the replay would be judged by - and the End would end theirs) */
+    if (igl_gen_queries && !g_tq_pending[g_tq_next])
+        igl_get_queryiv(IGL_TIME_ELAPSED, 0x8865 /* GL_CURRENT_QUERY */, &tq_active);
+    if (igl_gen_queries && !g_tq_pending[g_tq_next] && !tq_active) {
         if (!g_tq[g_tq_next]) igl_gen_queries(1, &g_tq[g_tq_next]);
         tq = g_tq_next;
         igl_begin_query(IGL_TIME_ELAPSED, g_tq[tq]);
