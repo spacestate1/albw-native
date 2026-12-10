@@ -301,6 +301,7 @@ static void mk_glClear(GLbitfield m) { U(m); }
 static void mk_glFlush(void) {}
 static void mk_glReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum t, void *p) {
     U(x); U(y); U(w); U(h); U(f); U(t); U(p);
+    if (!G.read_fbo) g_default_fb_touch++;   /* the window's framebuffer read */
 }
 static void mk_glClearColor(GLclampf r, GLclampf g, GLclampf b, GLclampf a) { U(r); U(g); U(b); U(a); }
 static void mk_glViewport(GLint x, GLint y, GLsizei w, GLsizei h) { G.vp[0] = x; G.vp[1] = y; G.vp[2] = w; G.vp[3] = h; }
@@ -3432,6 +3433,65 @@ static void test_rc2_incomplete_fbo(void) {
     render_frame_end();
 }
 
+/* closure re-check #2 (IMPORTANT 5): a display image whose framebuffer could not be made. The transfer copies nothing,
+   so it neither clears the source nor marks the display shown; the next transfer makes the image again */
+static uint8_t g_rc2_disp[TOP_W * TOP_H * 4], g_rc2_rtt[TOP_W * TOP_H * 4];
+static void test_rc2_display_no_fbo(void) {
+    render_display_register(g_rc2_disp, sizeof g_rc2_disp, TOP_W, TOP_H, RFMT_RGBA8);
+    draw_quad((uintptr_t)g_main, 0, 0, 0);
+    unsigned mt = 0, fb = 0;
+    render_debug_surface_fbo((uintptr_t)g_main, 0, &mt);
+    uint64_t c0 = tex_content(mt);
+    g_inject_fresh_fbo_bind = 0;   /* the display image's framebuffer */
+    render_transfer(g_main, TOP_W, TOP_H, RFMT_RGBA8, g_rc2_disp, TOP_W, TOP_H, RFMT_RGBA8, 0, 0);
+    CHECK(g_inject_fresh_fbo_bind == -1);
+    g_inject_fresh_fbo_bind = -1;
+    (void)mk_glGetError();
+    CHECK(tex_content(mt) == c0);   /* the source is not cleared: nothing was copied out of it */
+    CHECK(!render_display_shown(g_rc2_disp));
+    render_transfer(g_main, TOP_W, TOP_H, RFMT_RGBA8, g_rc2_disp, TOP_W, TOP_H, RFMT_RGBA8, 0, 0);
+    CHECK(render_debug_display_tex((uintptr_t)g_rc2_disp, &fb) != 0 && fb != 0);   /* made again */
+    CHECK(render_display_shown(g_rc2_disp));
+    render_frame_end();
+    render_display_unregister(g_rc2_disp);
+}
+
+/* closure re-check #2 (IMPORTANT 5): a render-to-texture surface whose texture could not be made, sampled: no sampler
+   parameter is written through texture 0 */
+static void test_rc2_rtt_no_tex(void) {
+    g_inject_fresh_bind_unit = 0 + 1;   /* g_rc2_rtt's texture (surface_alloc binds it on unit 0) */
+    draw_quad((uintptr_t)g_rc2_rtt, 0, 0, 0);
+    CHECK(g_inject_fresh_bind_unit == 0);
+    g_inject_fresh_bind_unit = 0;
+    (void)mk_glGetError();
+    unsigned w0 = g_tex0_writes;
+    RTexUnit u0 = tex_unit(g_rc2_rtt, TOP_W, TOP_H);
+    u0.wrap_s = u0.wrap_t = 2; u0.min = 1; u0.mag = 1;
+    draw_units_into(g_aux2, &u0, NULL);
+    CHECK(g_tex0_writes == w0);
+    render_frame_end();
+}
+
+/* closure re-check #2 (IMPORTANT 5): the ALBW_RENDER_DUMP debug readers around a draw whose colour surface has no
+   framebuffer of its own (its first bind rejected; the draw goes through the combined colour + depth one): they
+   never read framebuffer 0 (the window's) */
+static uint8_t g_rc2_dc[TOP_W * TOP_H * 4], g_rc2_dd[TOP_W * TOP_H * 4];
+static void test_rc2_dump_no_fbo(void) {
+    unsigned dfb = g_default_fb_touch;
+    g_inject_fresh_fbo_bind = 0;   /* g_rc2_dc's framebuffer (its texture is made) */
+    draw_quad((uintptr_t)g_rc2_dc, (uintptr_t)g_rc2_dd, 1, 1);
+    CHECK(g_inject_fresh_fbo_bind == -1);
+    g_inject_fresh_fbo_bind = -1;
+    (void)mk_glGetError();
+    unsigned d0 = g_draws;
+    render_debug_set_dump(0, 1L << 40);
+    draw_quad((uintptr_t)g_rc2_dc, (uintptr_t)g_rc2_dd, 1, 1);
+    render_debug_set_dump(-1, -1);
+    CHECK(g_draws > d0);   /* drawn (through the combined framebuffer), with the dump's probe */
+    CHECK(g_default_fb_touch == dfb);
+    render_frame_end();
+}
+
 /* (same class, canonical) a fresh combined colour + depth framebuffer whose first bind is rejected: nothing is attached
    through the framebuffer still bound (the previous target's), and it is never cached */
 static uint8_t g_rc_c[TOP_W * TOP_H * 4], g_rc_d[TOP_W * TOP_H * 4];
@@ -3754,6 +3814,9 @@ static int run_suite(void) {
     test_rc2_foreign_timer();
     test_rc2_attrib_snapshot();
     test_rc2_incomplete_fbo();
+    test_rc2_display_no_fbo();
+    test_rc2_rtt_no_tex();
+    test_rc2_dump_no_fbo();
     test_perf();
 
     /* the strict profile held throughout */

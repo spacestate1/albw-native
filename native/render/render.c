@@ -2383,6 +2383,7 @@ static GLuint fbo_for(Surface *c, Surface *d) {
         WARN_ONCE("colour %dx%d and depth %dx%d buffers differ in size: depth ignored", c->w, c->h, d->w, d->h);
         return c->fbo;
     }
+    if (!c->tex || !d->tex) return 0;   /* a surface without its texture (surface_alloc): nothing to attach, drawn nowhere */
     FboEnt e = {0, c, d};
     glGenFramebuffers(1, &e.fbo);
     if (!e.fbo) return 0;   /* draws dropped; asked for again next time */
@@ -2545,7 +2546,8 @@ void render_display_unregister(const void *mem) {
 }
 
 static Surface *display_image(Display *d, int w, int h, int fmt) {
-    if (d->img && (d->img->w != w || d->img->h != h)) { surface_free(d->img); free(d->img); d->img = NULL; }
+    /* a size change, or an image whose framebuffer could not be made (surface_alloc): allocated again, never kept */
+    if (d->img && (d->img->w != w || d->img->h != h || !d->img->fbo)) { surface_free(d->img); free(d->img); d->img = NULL; }
     if (!d->img) {
         d->img = calloc(1, sizeof *d->img);
         if (!d->img) abort();
@@ -2640,7 +2642,11 @@ int render_transfer(const void *src, int sw, int sh, int sfmt, void *dst, int dw
         }
         glDisable(GL_SCISSOR_TEST);
         rglColorMask(1, 1, 1, 1);
-        if (s->fbo && t->fbo) {   /* framebuffer 0 is the window's: never read from or written to here */
+        /* framebuffer 0 is the window's: never read from or written to here. Without both framebuffers nothing is
+           copied - so the source is not cleared and the display is not marked valid either (display_image makes a
+           display's image again next time) */
+        bool copied = s->fbo && t->fbo;
+        if (copied) {
             glBindFramebuffer(GL_READ_FRAMEBUFFER, s->fbo);
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, t->fbo);
             invalidate_fbo();
@@ -2658,7 +2664,7 @@ int render_transfer(const void *src, int sw, int sh, int sfmt, void *dst, int dw
          * it. ALBW_KEEP_AFTER_SCANOUT=1 turns this off. */
         static int keep_scanout = -1;
         if (keep_scanout < 0) keep_scanout = getenv("ALBW_KEEP_AFTER_SCANOUT") != NULL;
-        if (d && s->fbo && !keep_scanout) {
+        if (d && copied && !keep_scanout) {
             static const float black[4] = {0, 0, 0, 0};
             bind_fbo(s->fbo);
             glEnable(GL_SCISSOR_TEST);
@@ -2673,8 +2679,8 @@ int render_transfer(const void *src, int sw, int sh, int sfmt, void *dst, int dw
         bind_fbo(R.cur_fbo);
         invalidate_frag_gl();
         R.frag_dirty = true;
-        if (d) d->valid = true;
-        ok = 1;
+        if (d && copied) d->valid = true;
+        ok = copied;
         R.st.transfers++;
         if (g_trace || dumping()) rlog("transfer %#lx (+%d rows of %#lx) %dx%d -> %s %#lx %dx%d flip %d aa %d", (unsigned long)a,
                           off_rows, (unsigned long)s->addr, sw, sh, d ? "display" : "surface",
@@ -3503,6 +3509,11 @@ static void bind_unit(int i) {
         Surface *s = surface_at(u->addr, 0); /* render-to-texture */
         if (!s) s = surface_at(u->addr, 1);
         if (s && s->addr == u->addr) {
+            if (!s->tex) {   /* its texture could not be made (surface_alloc): no sampler parameter goes to texture 0 */
+                bind_tex2d(i, 0);
+                if (cu) interp_cap_fail(INTERP_FB_MISSING_RESOURCE);
+                return;
+            }
             if (cu) { cu->mode = INTERP_UNIT_RTT; cu->surf = rcap_surf(s, 0); cu->u = *u; rcap_last2d(i, INTERP_PAIR_RTT, s->tex, 0, cu->surf); }
             bind_tex2d(i, s->tex);
             if (glshadow_disabled()) {
@@ -4588,7 +4599,7 @@ static bool draw_setup(uint32_t vmin, uint32_t vmax) {
 static bool dumping(void) { return g_dump_frame >= 0 && (long)R.frame >= g_dump_frame && (long)R.frame <= g_dump_last; }
 static uint8_t *g_dump_px; static size_t g_dump_cap;
 static void dump_read(uint8_t **buf) {
-    if (!R.cur_c) { *buf = NULL; return; }
+    if (!R.cur_c || !R.cur_c->fbo) { *buf = NULL; return; }   /* framebuffer 0 is the window's: never read */
     size_t n = (size_t)R.cur_c->w * R.scale * sph(R.cur_c) * R.scale * 4;
     if (g_dump_cap < 2 * n) { g_dump_px = xrealloc(g_dump_px, 2 * n); g_dump_cap = 2 * n; }
     if (!*buf) *buf = g_dump_px; else *buf = g_dump_px + n;
@@ -4598,7 +4609,7 @@ static void dump_read(uint8_t **buf) {
     bind_fbo(R.cur_fbo);
 }
 static void dump_probe(const uint8_t *before) {
-    if (!before) return;
+    if (!before) return;   /* dump_read read nothing (no colour target, or no framebuffer of its own) */
     size_t n = (size_t)R.cur_c->w * R.scale * sph(R.cur_c) * R.scale * 4;
     uint8_t *after = g_dump_px + n;
     glBindFramebuffer(GL_READ_FRAMEBUFFER, R.cur_c->fbo);
@@ -6780,6 +6791,7 @@ int render_debug_trylock(void) {
     unlock();
     return 1;
 }
+void render_debug_set_dump(long first, long last) { g_dump_frame = first; g_dump_last = last; }
 #endif
 void render_debug_stream_offsets(size_t *vbo_off, size_t *ibo_off) {
     if (vbo_off) *vbo_off = R.vbo_off;

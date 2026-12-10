@@ -225,6 +225,8 @@ void interp_debug_set_cfg_hook(void (*fn)(void));
 void interp_debug_set_fences(int on);
 /* 1: the render lock was free (taken and released), 0: another thread holds it (render.c) */
 int render_debug_trylock(void);
+/* ALBW_RENDER_DUMP's frame range (-1: off), set after init (render.c) */
+void render_debug_set_dump(long first, long last);
 #endif
 
 /* ================================================================== renderer <-> interp contract
