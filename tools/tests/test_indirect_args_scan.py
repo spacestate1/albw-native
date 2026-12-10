@@ -578,6 +578,32 @@ class Switches(unittest.TestCase):
         self.assertEqual(cfg.tables[cfg.pos[0x6220]], [cfg.pos[0x6240]])
         self.assertEqual(scan(listing, 0x6200, 0x6254, ONE_ARG)[1], [(0x6248, 3, 2)])
 
+    def test_switch_target_bypasses_second_switch_compare(self):
+        # Sol round 3, finding 1: `ldrlo` lands directly on `addlo`, bypassing `cmp r3, #1`, so
+        # `addlo` is unbounded and takes case 1 into the three-argument call
+        _, cands = scan("""
+6300: push {r4, lr}
+6304: mov r4, r0
+6308: mov r2, #7
+630c: cmp r5, #1
+6310: ldrlo pc, [pc, r5, lsl #2]
+6314: b 0x6348
+6318: 00006320 andeq r6, r0, r0
+631c: cmp r3, #1
+6320: addlo pc, pc, r3, lsl #2
+6324: b 0x6348
+6328: b 0x6348
+632c: b 0x6334
+6330: pop {r4, pc}
+6334: ldr r0, [r4]
+6338: ldr r12, [r0, #0x10]
+633c: mov r1, #1
+6340: mov r0, r4
+6344: blx r12
+6348: pop {r4, pc}
+""", 0x6300, 0x634C, ONE_ARG)
+        self.assertEqual(cands, [(0x6344, 3, 2)])
+
 
 class Consumers(unittest.TestCase):
     """other readers of a write, on feasible paths only (Sol round 2, finding 3)"""
@@ -621,6 +647,36 @@ class Consumers(unittest.TestCase):
 7134: pop {r4, pc}
 """, 0x7100, 0x7138, ONE_ARG)
         self.assertEqual(cands, [(0x7128, 3, 2)])
+
+    def test_copy_tracking_respects_call_reaching_predicate(self):
+        # Sol round 3, finding 2: `mov r0, r3; strne r0, [r7]; bne exit; blx r12`: only EQ reaches
+        # the call, so the NE store through copy r0 does not consume r3
+        base = """
+7200: push {r4, lr}
+7204: mov r4, r0
+7208: cmp r1, #0
+720c: mov r3, #4
+7210: mov r0, r3
+7214: strne r0, [r7]
+7218: bne 0x7234
+721c: ldr r0, [r4]
+7220: ldr r12, [r0, #0x10]
+7224: mov r1, #1
+7228: mov r0, r4
+722c: blx r12
+7230: pop {r4, pc}
+7234: pop {r4, pc}
+"""
+        self.assertEqual(scan(base, 0x7200, 0x7238, ONE_ARG)[1], [(0x722C, 4, 2)])
+        # intervening flag setter keeps the exact call-reaching EQ constraint on `bne`
+        with_cmp = base.replace("7210: mov r0, r3", "7210: mov r0, r3\n7212: cmp r5, #0")
+        self.assertEqual(scan(with_cmp, 0x7200, 0x7238, ONE_ARG)[1], [(0x722C, 4, 2)])
+        # positive control: `streq` executes on the EQ path to the call
+        eq_store = base.replace("strne r0, [r7]", "streq r0, [r7]")
+        self.assertEqual(scan(eq_store, 0x7200, 0x7238, ONE_ARG)[1], [])
+        # positive control: copy read-and-overwrite (`ldr r0, [r0, #4]`) on the reaching path
+        read_over = base.replace("7214: strne r0, [r7]\n", "7214: ldr r0, [r0, #4]\n").replace("7218: bne 0x7234\n", "")
+        self.assertEqual(scan(read_over, 0x7200, 0x7238, ONE_ARG)[1], [])
 
 
 class Decoding(unittest.TestCase):
@@ -850,6 +906,17 @@ class SwitchAndParsing(unittest.TestCase):
                 "s = \"/* not a comment */\"; (**(code **)*q)(q);")
         g = ias.ghidra_sites(text)
         self.assertEqual([(n, o, c) for n, _, o, c in g], [(2, 0xAC, 4), (2, None, 0), (1, 0, None)])
+
+    def test_quoted_text_does_not_create_sites_or_split_args(self):
+        # Sol round 3, finding 3: literals stay opaque for call detection and argument splitting
+        self.assertEqual(ias.ghidra_sites('puts("(*(code *)0)()");'), [])
+        self.assertEqual(ias.ghidra_sites('s = "code *pcVar1; (*pcVar1)(a);";'), [])
+        g = ias.ghidra_sites('(**(code **)(*p + 0xac))(p,"a,b"); (**(code **)(*p + 0xac))(p,"a)b,c",\',\');')
+        self.assertEqual([(n, s, o, c) for n, s, o, c in g],
+                         [(2, '(**(code **)(*p + 0xac))(p,"a,b")', 0xAC, None),
+                          (3, '(**(code **)(*p + 0xac))(p,"a)b,c",\',\')', 0xAC, None)])
+        self.assertEqual(ias.split_args('p, "a,b", \'(\', "x\\"y,z"'),
+                         ["p", ' "a,b"', " '('", ' "x\\"y,z"'])
 
     def test_import_has_no_side_effects(self):
         self.assertTrue(callable(ias.main))

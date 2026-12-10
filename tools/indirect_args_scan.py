@@ -350,11 +350,17 @@ class Cfg:
         self.pos = {a: i for i, a in enumerate(self.addrs)}
         n = len(self.ops)
         targets = {self.pos[t] for t in (branch_target(*o) for o in self.ops) if t in self.pos}
-        self.tables = {}
-        for i in range(n):
-            jt = jump_table(self.ops, self.addrs, self.pos, i, lambda a: dis.word.get(a), targets)
-            if jt:
-                self.tables[i] = jt
+        while True:
+            prev = len(targets)
+            tables = {}
+            for i in range(n):
+                jt = jump_table(self.ops, self.addrs, self.pos, i, lambda a: dis.word.get(a), targets)
+                if jt:
+                    tables[i] = jt
+                    targets.update(jt)
+            if len(targets) == prev:
+                self.tables = tables
+                break
         self.out = [self._outcomes(j) for j in range(n)]
         self.preds = [[] for _ in range(n)]
         for j, outs in enumerate(self.out):
@@ -447,18 +453,18 @@ class Cfg:
                 stack += [s for _, succ in self.out[k] for s in succ]
         return False
 
-    def other_consumer(self, d, reg, target, within=None, depth=0):
+    def other_consumer(self, d, reg, target, within=None, depth=0, starts=None):
         """is the value the write at index d puts in `reg` read by something other than a call on a
-        feasible path from d to the call at `target` (within=None), or at an instruction of
-        `within` (a copy's reads, on the paths of the value it copies)? A `mov rA, reg` copy into
-        another argument register is followed through rA instead (`mov r2, #1; mov r1, r2`: both
-        arguments; `mov r3, #0; movlt r0, r3; str r0, [..]`: a data use)."""
+        feasible path from d to the call at `target` (within=None), or on paths reaching `target`
+        whose NZCV states are in `within` (a copy's reads)? A `mov rA, reg` copy into another
+        argument register is followed through rA instead (`mov r2, #1; mov r1, r2`: both arguments;
+        `mov r3, #0; movlt r0, r3; str r0, [..]`: a data use)."""
         if depth > 4:
             return True
         # the states (instruction, NZCV states before it) the value lives through; per state the
         # successors of its executed and skipped outcomes, and whether the executed one reads reg
         live = self.after(d, self.fin[d], True)
-        start = [(k, live) for ex, succ in self.out[d] if ex for k in succ]
+        start = list(starts) if starts is not None else [(k, live) for ex, succ in self.out[d] if ex for k in succ]
         succ_of, reading, hit = {}, set(), set()
         stack = list(start)
         while stack:
@@ -480,34 +486,43 @@ class Cfg:
                 if ex:
                     if is_call(op, args) or is_indirect(op, args):
                         continue                 # an argument consumer; r1..r3 dead after it
-                    if reads(op, args, reg):
-                        reading.add(s)
-                    if writes(op, args, reg):
+                    wrote = writes(op, args, reg)
+                    if reads(op, args, reg) and (within is not None or not wrote):
+                        reading.add((k, nst, tuple(succ)))
+                    if wrote:
                         continue                 # overwritten
                     succ_of[s] += [(x, nst, True) for x in succ]
                 else:
                     succ_of[s] += [(x, nst, False) for x in succ]
                 stack += [(x, nst) for x in succ]
         if within is None:
-            on = set(hit)
+            reach = {}
+            for _, st in hit:
+                reach[target] = reach.get(target, 0) | (st & cmask(cond_of(self.ops[target][0])))
             grew = True
             while grew:
                 grew = False
-                for s, ss in succ_of.items():
-                    if s not in on and any((x, st) in on for x, st, _ in ss):
-                        on.add(s)
-                        grew = True
-            consumers = [s for s in reading if any(e and (x, st) in on for x, st, e in succ_of[s])]
-            region = {k for k, _ in on}
+                for (k, st), ss in succ_of.items():
+                    op, args = self.ops[k]
+                    m = cmask(cond_of(op))
+                    for x, _, ex in ss:
+                        need = reach.get(x, 0)
+                        if not need:
+                            continue
+                        prev = (st & ~m & need) if not ex else (st & m & (ALL if sets_flags(op, args) else need))
+                        if prev & ~reach.get(k, 0):
+                            reach[k] = reach.get(k, 0) | prev
+                            grew = True
         else:
-            consumers = [s for s in reading if s[0] in within]
-            region = within
-        for k, _ in sorted(consumers):
+            reach = within
+        consumers = [(k, nst, succ) for k, nst, succ in reading if any(nst & reach.get(x, 0) for x in succ)]
+        for k, nst, succ in sorted(consumers):
             op, args = self.ops[k]
             m = re.fullmatch(r"r([0-3]),\s*(r\d+)", args)
-            if split_op(op)[0] == "mov" and m and m.group(2) == reg and m.group(1) != reg[1:] \
-                    and not self.other_consumer(k, "r" + m.group(1), target, region, depth + 1):
-                continue
+            if split_op(op)[0] == "mov" and m and m.group(2) == reg and m.group(1) != reg[1:]:
+                cstarts = [(x, nst & reach[x]) for x in succ if nst & reach.get(x, 0)]
+                if not self.other_consumer(k, "r" + m.group(1), target, reach, depth + 1, cstarts):
+                    continue
             return True
         return False
 
@@ -578,11 +593,22 @@ def arm_sites(dis, eu, end):
 
 # --- the Ghidra side
 def split_args(s):
-    depth, cur, outl = 0, "", []
+    depth, quote, esc, cur, outl = 0, "", False, "", []
     for ch in s:
-        if ch == "(":
+        if quote:
+            cur += ch
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == quote:
+                quote = ""
+            continue
+        if ch in "\"'":
+            quote = ch
+        elif ch == "(":
             depth += 1
-        if ch == ")":
+        elif ch == ")":
             depth -= 1
         if ch == "," and depth == 0:
             outl.append(cur)
@@ -608,6 +634,12 @@ def strip_comments(text):
                   lambda m: m.group(0) if m.group(0)[0] in "\"'" else " ", text, flags=re.S)
 
 
+def mask_literals(text):
+    """string and character literals replaced by same-length quoted spaces"""
+    return re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'',
+                  lambda m: m.group(0)[0] + " " * (len(m.group(0)) - 2) + m.group(0)[-1], text, flags=re.S)
+
+
 CALL = re.compile(r"\(\*+\(code\s*\*+\)\s*")
 
 
@@ -615,47 +647,48 @@ def ghidra_sites(text):
     """[(argument count, call text, table offset or None, second-argument literal or None)]: the
     `(**(code **)(..))(..)` / `(*(code *)..)(..)` calls, and calls through a variable declared
     `code *pcVarN` (`(*pcVar13)(piVar3,0)`: the member-function-pointer calls, EU 13A960; their
-    table offset is unknown). Comments are not code."""
+    table offset is unknown). Comments are not code, and literals are opaque."""
     text = strip_comments(text)
+    masked = mask_literals(text)
     res = []
-    fnvars = set(re.findall(r"\bcode\s*\*\s*(\w+)\s*;", text))
-    calls = list(CALL.finditer(text))
+    fnvars = set(re.findall(r"\bcode\s*\*\s*(\w+)\s*;", masked))
+    calls = list(CALL.finditer(masked))
     if fnvars:
-        calls += list(re.finditer(r"\(\*(?:%s)\)(?=\s*\()" % "|".join(map(re.escape, sorted(fnvars))), text))
+        calls += list(re.finditer(r"\(\*(?:%s)\)(?=\s*\()" % "|".join(map(re.escape, sorted(fnvars))), masked))
         calls.sort(key=lambda m: m.start())
     for mm in calls:
         # skip to the end of the callee expression: the matching ')' of the opening '('
         i = mm.start()
         depth = 0
-        while i < len(text):
-            if text[i] == "(":
+        while i < len(masked):
+            if masked[i] == "(":
                 depth += 1
-            elif text[i] == ")":
+            elif masked[i] == ")":
                 depth -= 1
                 if depth == 0:
                     break
             i += 1
         j = i + 1
-        while j < len(text) and text[j].isspace():
+        while j < len(masked) and masked[j].isspace():
             j += 1
-        if j >= len(text) or text[j] != "(":
+        if j >= len(masked) or masked[j] != "(":
             continue
         k = j
         depth = 0
-        while k < len(text):
-            if text[k] == "(":
+        while k < len(masked):
+            if masked[k] == "(":
                 depth += 1
-            elif text[k] == ")":
+            elif masked[k] == ")":
                 depth -= 1
                 if depth == 0:
                     break
             k += 1
-        callee = text[mm.end():i]
+        callee = masked[mm.end():i]
         mo = re.match(r"\(\*.*\+\s*(0x[0-9a-f]+|\d+)\)$", callee.strip(), re.S) or None
         off = int(mo.group(1), 0) if mo else (0 if re.match(r"\*\w+$", callee.strip()) else None)
         if mm.re is not CALL:
             off = None                           # (*pcVarN)(..): a function pointer variable
-        args = split_args(text[j + 1:k])
+        args = split_args(masked[j + 1:k])
         res.append((len(args), re.sub(r"\s+", " ", text[mm.start():k + 1])[:110], off,
                     literal(args[1]) if len(args) > 1 else None))
     return res
