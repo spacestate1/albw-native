@@ -741,6 +741,23 @@ static void test_onesided(void) {
     rimg_free(&rn);
 }
 
+/* TLS: a relocation type without an address compares by symbol name and field bytes; against a
+ * section symbol (or a nameless one) the bytes alone do not say which variable they reach */
+static void test_raw_refs(void) {
+    static RImg r;
+    uint32_t lab[LAB_N] = {0};
+    if (rimg(&r, &LAY_OLD, 0x10, lab, V_BASE, 0)) { fails++; return; }
+    uint8_t b[8] = {0xFC, 0xFF, 0xFF, 0xFF, 0xC3};
+    Fn f = {&r.im, LAY_OLD.fn, 5, b, NULL, 0};
+    RelE e = {0, ELF32_R_INFO(RS_OBJ, 17u /* R_386_TLS_LE */), 0};
+    Ref ref;
+    CHECK_EQ(rel_ref(&f, &e, &ref), 1, "TLS_LE against a named symbol: by name + bytes");
+    CHECK_EQ(ref.kind, REF_RAW, "TLS_LE: REF_RAW");
+    e.info = ELF32_R_INFO(RS_SEC_RO, 17u);
+    CHECK_EQ(rel_ref(&f, &e, &ref), 0, "TLS_LE against a section symbol: not provable");
+    rimg_free(&r);
+}
+
 /* C3: PLT / GOT ownership. rel_slot_ext: a slot named by its dynamic relocation is the symbol's only
  * when no other entry of the section has that name (versions are not in .dynsym names); a slot's
  * static contents name an owner only when no dynamic relocation names one */
@@ -1437,6 +1454,7 @@ int main(void) {
     test_callsite_flow();
     test_slot_owner();
     test_onesided();
+    test_raw_refs();
     test_slots_elf();
     test_relc_roundtrip();
     test_relc_valid();

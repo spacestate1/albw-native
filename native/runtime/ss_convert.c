@@ -635,7 +635,18 @@ SS_UNUSED static int rel_ref(const Fn *f, const RelE *e, Ref *r) {
     if (!im->rsym || idx >= im->rsym_n) return 0;
     SymIn rs = sym_in(im->rsym, idx, 0);
     const char *nm = raw_name(im, rs.name);
-    if (!rel_addressed(type)) { r->kind = REF_RAW; r->name = nm; r->aux = type; return 1; }
+    /* a type without an address (TLS offsets, 8 / 16-bit fields): by symbol name and the field's
+     * bytes. A section symbol or a nameless one says nothing about which variable the bytes reach
+     * (two TLS variables can sit at one offset in two builds): not provable. A TLS variable that
+     * moved inside the TLS block changes the bytes and refuses (a false refusal: comparing by the
+     * variable needs the PT_TLS layout, which the trailer does not record) */
+    if (!rel_addressed(type)) {
+        if (!*nm || ELF32_ST_TYPE(rs.info) == STT_SECTION) return 0;
+        r->kind = REF_RAW;
+        r->name = nm;
+        r->aux = type;
+        return 1;
+    }
     if (e->off > f->size || f->size - e->off < 4) return 0;
     if (!rel_xt(im, type, f->code + e->off, f->addr + e->off, 1, &x, &t)) return 0;
     r->t = t;
