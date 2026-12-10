@@ -65,7 +65,8 @@
  *      level range, border colour only with CLAMP_TO_BORDER), cube maps included.
  *  24. closure re-check: a rejected first bind of every fresh name the interpolation paths bind (scan-out texture /
  *      framebuffer, staging buffer, replay VAO or no VAO name, H3D index buffer, combined framebuffer) writes
- *      nothing through what stays bound. No FBO attachment is ever re-pointed (g_reattach).
+ *      nothing through what stays bound; a surface without a framebuffer never touches framebuffer 0 and is never
+ *      captured. No FBO attachment is ever re-pointed (g_reattach).
  */
 #define _GNU_SOURCE
 #include "../render.h"
@@ -805,6 +806,7 @@ static void mk_BlitFramebuffer(GLint a, GLint b, GLint c, GLint d, GLint e, GLin
     GLint r[8] = {a, b, c, d, e, f, g, h};
     if (g_inject_blit_err) { g_inject_blit_err = 0; g_gl_error = 0x0502; return; }
     GLuint rf = G.read_fbo, df = G.draw_fbo;
+    if (!rf || !df) g_default_fb_touch++;   /* the window's framebuffer read or written */
     if (!rf || !df || rf >= MAXN || df >= MAXN) return;
     if (m & 0x4000) blit_one(g_fbo[rf].color, g_fbo[df].color, r, fl);
     if (m & 0x0100) blit_one(g_fbo[rf].depth, g_fbo[df].depth, r, fl);
@@ -3343,6 +3345,33 @@ static void test_rc_combined_fbo_bind(void) {
     render_frame_end();
 }
 
+/* IMPORTANT: a surface whose framebuffer could not be made (first bind rejected: s->fbo == 0). Its creation clear,
+   later fills and transfers never touch framebuffer 0 (the window's); a capture touching it is not replayed (canonical
+   cleared / copied nothing, a replay twin would) */
+static uint8_t g_rc_nofbo[TOP_W * TOP_H * 4];
+static void test_rc_surface_no_fbo(void) {
+    InterpFrameInfo fi;
+    InterpFallback why;
+    unsigned dfb = g_default_fb_touch;
+    g_inject_fresh_fbo_bind = 0;
+    render_fill(g_rc_nofbo, sizeof g_rc_nofbo, 0x000000FFu, 32);
+    draw_quad((uintptr_t)g_rc_nofbo, 0, 0, 0);   /* surface_get: the rejected FBO, then its creation clear */
+    CHECK(g_inject_fresh_fbo_bind == -1);
+    g_inject_fresh_fbo_bind = -1;
+    (void)mk_glGetError();   /* the rejected bind's error (no capture open) */
+    CHECK(g_default_fb_touch == dfb);
+    render_frame_end();
+    interp_submission_begin(420);
+    render_fill(g_rc_nofbo, sizeof g_rc_nofbo, 0x336699FFu, 32);
+    draw_quad((uintptr_t)g_rc_nofbo, 0, 0, 0);
+    top_transfer_of(g_rc_nofbo);
+    CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 0);
+    CHECK(interp_debug_frame_info(0, &fi) && fi.why == INTERP_FB_MISSING_RESOURCE);
+    CHECK(replay_exact(top_now(), &why) != INTERP_REPLAYED);
+    CHECK(g_default_fb_touch == dfb);
+    render_frame_end();
+}
+
 
 /* 7. telemetry */
 static void test_perf(void) {
@@ -3459,6 +3488,7 @@ static int run_suite(void) {
     test_rc_scanout_bind();
     test_rc_staging_bind();
     test_rc_combined_fbo_bind();
+    test_rc_surface_no_fbo();
     test_perf();
 
     /* the strict profile held throughout */

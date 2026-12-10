@@ -2415,6 +2415,9 @@ static void clear_surface(Surface *s, uint32_t value, int bits) {
         InterpFill f = {rcap_touch(s, 0, INTERP_TOUCH_FULL), value, bits};
         interp_cap_fill(&f);
     }
+    /* no framebuffer (surface_alloc failed): framebuffer 0 is the window's - nothing is cleared (a capture touching
+       the surface already failed: rcap_touch) */
+    if (!s->fbo) { R.st.fills++; return; }
     bind_fbo(s->fbo);
     glDisable(GL_SCISSOR_TEST);
     g_frag_gl.scissor_en = false;
@@ -2630,11 +2633,13 @@ int render_transfer(const void *src, int sw, int sh, int sfmt, void *dst, int dw
         }
         glDisable(GL_SCISSOR_TEST);
         rglColorMask(1, 1, 1, 1);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, s->fbo);
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, t->fbo);
-        invalidate_fbo();
-        rglBlitFramebuffer(0, (int)(sy0f * S), bw * S, (int)(sy1f * S), 0, (int)(dy0f * S), ow * S, (int)(dy1f * S), GL_COLOR_BUFFER_BIT,
-                           (ax > 1 || ay > 1) ? GL_LINEAR : GL_NEAREST);
+        if (s->fbo && t->fbo) {   /* framebuffer 0 is the window's: never read from or written to here */
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, s->fbo);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, t->fbo);
+            invalidate_fbo();
+            rglBlitFramebuffer(0, (int)(sy0f * S), bw * S, (int)(sy1f * S), 0, (int)(dy0f * S), ow * S, (int)(dy1f * S),
+                               GL_COLOR_BUFFER_BIT, (ax > 1 || ay > 1) ? GL_LINEAR : GL_NEAREST);
+        }
         /* The colour buffer at 0x1F000080 is shared by the screens: each frame the top screen is
          * drawn into it and copied to its display (twice, one per eye), and every other frame the
          * bottom screen is drawn into rows 80-400 and copied to the bottom display. Once a region
@@ -2685,7 +2690,7 @@ void render_block_copy(const void *src, void *dst, uint32_t size) {
     if (s && s->addr == (uintptr_t)src && size >= s->bytes / 2) {
         Display *d = display_at((uintptr_t)dst);
         Surface *t = d ? display_image(d, s->w, s->h, s->fmt) : surface_get((uintptr_t)dst, s->w, s->h, s->fmt, false);
-        if (t && t != s) {
+        if (t && t != s && s->fbo && t->fbo) {   /* framebuffer 0 is the window's (surface_alloc failed) */
             if (interp_capturing()) {
                 InterpBlit b;
                 memset(&b, 0, sizeof b);
@@ -2766,7 +2771,7 @@ int render_read_surface(uintptr_t color_addr, uint8_t *rgba, int *w, int *h) {
     Display *d = s ? NULL : display_at(color_addr);
     if (!s && d && d->img) s = d->img;
     int ok = 0;
-    if (s) {
+    if (s && s->fbo) {   /* no framebuffer: never read framebuffer 0 (the window's) */
         *w = s->w * R.scale;
         *h = sph(s) * R.scale;
         if (rgba) {
@@ -3850,19 +3855,21 @@ static void surface_rescale(Surface *s, int old) {
     R.st.surfaces--;
     glDisable(GL_SCISSOR_TEST);
     rglColorMask(1, 1, 1, 1);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, ofbo);
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s->fbo);
-    invalidate_fbo();
-    if (s->depth) {
-        glDepthMask(GL_TRUE);
-        rglStencilMask(0xFF);
-        rglBlitFramebuffer(0, 0, s->w * old, oph * old, 0, 0, s->w * R.scale, sph(s) * R.scale,
-                           GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, GL_NEAREST);
-    } else {
-        rglBlitFramebuffer(0, 0, s->w * old, oph * old, 0, 0, s->w * R.scale, sph(s) * R.scale,
-                           GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    if (ofbo && s->fbo) {   /* framebuffer 0 is the window's: never read from or written to here */
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, ofbo);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s->fbo);
+        invalidate_fbo();
+        if (s->depth) {
+            glDepthMask(GL_TRUE);
+            rglStencilMask(0xFF);
+            rglBlitFramebuffer(0, 0, s->w * old, oph * old, 0, 0, s->w * R.scale, sph(s) * R.scale,
+                               GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, GL_NEAREST);
+        } else {
+            rglBlitFramebuffer(0, 0, s->w * old, oph * old, 0, 0, s->w * R.scale, sph(s) * R.scale,
+                               GL_COLOR_BUFFER_BIT, GL_LINEAR);
+        }
     }
-    rglDeleteFramebuffers(1, &ofbo);
+    if (ofbo) rglDeleteFramebuffers(1, &ofbo);
     rt_samp_forget(otex);
     invalidate_tex_id(otex);
     glDeleteTextures(1, &otex);
@@ -5799,6 +5806,9 @@ static bool rrp_blit_whole(Surface *src, Surface *dst);
    of a canonical frame: the physical GL state (bindings, masks, scissor...) and the renderer's shadows of it are put
    back exactly as they were, so the canonical commands that follow behave as without the capture */
 static int rcap_touch(Surface *s, int display, int how) {
+    /* a surface without a framebuffer / texture (surface_alloc failed): canonical never renders into, clears, copies
+       or samples it, while a replay (its own complete twin) would - never captured */
+    if (s && (!s->fbo || !s->tex)) interp_cap_fail(INTERP_FB_MISSING_RESOURCE);
     int id = rcap_surf(s, display);
     if (id >= 0 && interp_cap_first_touch(id, how)) {
         RGLPhys ph;
