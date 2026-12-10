@@ -92,6 +92,7 @@
 #include "../render/render.h"
 #include "../runtime/runtime.h"
 #include "../include/gptr.h" /* ALBW_GP: game pointer words (x86-64 low-4GB build) */
+#include "gfx_early.h"       /* render-then-present helpers (sdk/render_early.c) */
 
 #ifndef MAP_FIXED_NOREPLACE
 #define MAP_FIXED_NOREPLACE 0x100000
@@ -1762,4 +1763,65 @@ int albw_gfx_screens_shown(void) {
     const void *m0 = G.shown_mem[0], *m1 = G.shown_mem[1];
     unlock();
     return render_display_shown(m0) && render_display_shown(m1);
+}
+
+/* ================================================================== render-then-present (sdk/render_early.c)
+ * The func_0032259C wrapper runs the frame's bound command list before the vblank wait instead of
+ * after it (docs/specs/SPEC-frame-interpolation.md section 4). Its switch and telemetry are kept
+ * here, out of struct G (the "GFX1" section is sizeof G) and in this host-side object (not saved),
+ * since render_early.o is saved and must stay stateless. None of these block. */
+static int g_early_on = -1;              /* ALBW_RENDER_EARLY (default 1) */
+static int g_early_stats = -1;           /* ALBW_RENDER_EARLY_STATS=1 */
+static struct {
+    uint64_t seq;                        /* early submissions so far */
+    uint64_t last_ns, last_presents;
+    uint64_t sum_ns, max_ns, n;          /* intervals between submissions, this report window */
+    uint64_t off_cadence;                /* submissions not exactly one present after the previous */
+    uint32_t top, bot;                   /* display buffers of the last submission */
+} g_early;
+
+__attribute__((noinline)) int albw_gfx_render_early_enabled(void) {
+    if (g_early_on < 0) {
+        const char *e = getenv("ALBW_RENDER_EARLY");
+        g_early_on = !(e && e[0] == '0' && e[1] == 0);
+    }
+    return g_early_on;
+}
+
+__attribute__((noinline)) int albw_gfx_bound_has_pending(void) {
+    lock();
+    int r = G.bound && G.bound->req_run < G.bound->req_used;
+    unlock();
+    return r;
+}
+
+__attribute__((noinline)) void albw_gfx_mark_early_submission(uint32_t top_dbuf_id, uint32_t bot_dbuf_id) {
+    if (g_early_stats < 0) {
+        const char *e = getenv("ALBW_RENDER_EARLY_STATS");
+        g_early_stats = e && e[0] == '1';
+    }
+    uint64_t t = now_ns();
+    lock();
+    uint64_t presents = G.presents;
+    unlock();
+    g_early.seq++;
+    g_early.top = top_dbuf_id;
+    g_early.bot = bot_dbuf_id;
+    if (g_early_stats > 0 && g_early.last_ns) {
+        uint64_t d = t - g_early.last_ns;
+        g_early.sum_ns += d;
+        if (d > g_early.max_ns) g_early.max_ns = d;
+        g_early.n++;
+        if (presents - g_early.last_presents != 1) g_early.off_cadence++;
+        if (g_early.n >= 600) {
+            fprintf(stderr, "gfx: render-early: %llu submissions, interval avg %.3f ms max %.3f ms, "
+                            "%llu of the last %llu not one present apart (top %#x bottom %#x)\n",
+                    (unsigned long long)g_early.seq, (double)g_early.sum_ns / (double)g_early.n / 1e6,
+                    (double)g_early.max_ns / 1e6, (unsigned long long)g_early.off_cadence,
+                    (unsigned long long)g_early.n, (unsigned)top_dbuf_id, (unsigned)bot_dbuf_id);
+            g_early.sum_ns = g_early.max_ns = g_early.n = g_early.off_cadence = 0;
+        }
+    }
+    g_early.last_ns = t;
+    g_early.last_presents = presents;
 }

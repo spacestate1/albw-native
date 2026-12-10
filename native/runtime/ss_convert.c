@@ -971,6 +971,14 @@ static uint32_t map_word(Conv *c, const uint8_t *at, uint32_t v, int pol) {
                                                     "aud_out_set_volume", "aud_out_set_mute",
                                                     "aud_out_list_devices", "aud_out_set_device",
                                                     "ss_file_sync", "ss_open_tmp", "ss_commit_tmp",
+                                                    /* render-then-present (sdk/render_early.c, sdk/gfx.c):
+                                                     * the frame's vtbl+0x78 wrapper and its helpers run
+                                                     * between the record and the vblank wait; the HOME /
+                                                     * sleep paths it reaches (00322944 / 0032274C) never
+                                                     * fire natively (sdk/services.c: no home menu, no sleep) */
+                                                    "func_0032259C", "func_0032259C__decomp",
+                                                    "albw_gfx_render_early_enabled", "albw_gfx_bound_has_pending",
+                                                    "albw_gfx_mark_early_submission",
                                                     NULL };
         for (int i = 0; never_blocks[i]; i++)
             if (!strcmp(s->name, never_blocks[i])) return v;
