@@ -85,6 +85,7 @@
 #include "../prog_cache.h"
 #include "../../platform/gl.h"
 
+#include <limits.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -3491,7 +3492,7 @@ static void test_rc2_dump_no_fbo(void) {
     g_inject_fresh_fbo_bind = -1;
     (void)mk_glGetError();
     unsigned d0 = g_draws;
-    render_debug_set_dump(0, 1L << 40);
+    render_debug_set_dump(0, LONG_MAX);
     draw_quad((uintptr_t)g_rc2_dc, (uintptr_t)g_rc2_dd, 1, 1);
     render_debug_set_dump(-1, -1);
     CHECK(g_draws > d0);   /* drawn (through the combined framebuffer), with the dump's probe */
