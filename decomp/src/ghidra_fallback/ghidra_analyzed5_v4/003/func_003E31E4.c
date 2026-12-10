@@ -7,12 +7,12 @@ extern int func_0010AE3C(uint *param_1,undefined4 param_2,undefined1 param_3);
 extern int func_0010C0C0(int *param_1);
 extern int func_0010C160(int *param_1);
 extern int func_003E376C(int *param_1);
-extern int *DAT_003e32b4;
-extern char *DAT_003e32b8;
-extern undefined4 *DAT_003e32bc;
-extern undefined4 *DAT_003e32c0;
-extern uint *DAT_003e32c4;
-extern int *DAT_003e32c8;
+extern int * ALBW_GP DAT_003e32b4;
+extern char * ALBW_GP DAT_003e32b8;
+extern undefined4 * ALBW_GP DAT_003e32bc;
+extern undefined4 * ALBW_GP DAT_003e32c0;
+extern uint * ALBW_GP DAT_003e32c4;
+extern int * ALBW_GP DAT_003e32c8;
 
 // USA 003E31E4 <- EU 003E31C4 (Ghidra, non-matching)
 // GLOBAL DAT_003e32b4 int *
@@ -40,7 +40,7 @@ undefined4 func_003E31E4(undefined4 param_1)
     func_00104800();
     pcVar1[3] = '\x01';
   }
-  pcVar3 = *(char **)(pcVar1 + 4);
+  pcVar3 = *(char * ALBW_GP *)(pcVar1 + 4);
   iVar4 = func_00103CBC(pcVar3);
   func_00104868(DAT_003e32bc,(undefined4 *)pcVar3,iVar4,0);
   *(undefined4 *)(pcVar1 + 0x14) = *(undefined4 *)(pcVar1 + 0x10);
@@ -65,7 +65,7 @@ undefined4 func_003E31E4(undefined4 param_1)
   piVar2[0x1a] = 0;
   piVar2[0x1b] = 0;
   *(undefined1 *)(piVar2 + 0x1c) = 1;
-  *(int **)(pcVar1 + 0x1c) = piVar2;
+  *(int * ALBW_GP *)(pcVar1 + 0x1c) = piVar2;
   func_003E376C(piVar2);
   return func_0010C160(DAT_003e32b4);
 }

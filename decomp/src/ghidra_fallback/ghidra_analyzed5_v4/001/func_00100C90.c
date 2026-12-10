@@ -22,8 +22,8 @@ extern int func_0010585C(void);
 extern int func_00108010(void);
 extern undefined4 DAT_00100d74;
 extern undefined4 DAT_00100d78;
-extern undefined4 *DAT_00100d7c;
-extern int *DAT_00100d80;
+extern undefined4 * ALBW_GP DAT_00100d7c;
+extern int * ALBW_GP DAT_00100d80;
 
 // USA 00100C90 <- EU 00100C90 (Ghidra, non-matching)
 // GLOBAL DAT_00100d74 undefined4

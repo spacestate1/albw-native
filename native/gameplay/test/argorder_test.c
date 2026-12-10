@@ -18,12 +18,12 @@ static int found = 1, ready = 1, n917, n128;
 static uint32_t k_obj, k_key; static int k_arg;
 static uint32_t p_player; static float *p_pos; static int p_flag; static float p_power;
 static uint32_t s_p; static int s_v;
-int func_0034C8F0(uint32_t obj, uint32_t key, int arg) { k_obj = obj; k_key = key; k_arg = arg; return found; }
+int func_0034C8F0(uint32_t obj, uint32_t key, uint32_t arg) { k_obj = obj; k_key = key; k_arg = (int)arg; return found; }
 int func_002917A4(uint32_t player_w, float *pos, uint8_t flag, float power) {
     n917++; p_player = player_w; p_pos = pos; p_flag = flag; p_power = power; return 0;
 }
-int func_002A405C(uint32_t self) { return ready; }
-void func_00662128(uint32_t p, int v) { n128++; s_p = p; s_v = v; }
+unsigned func_002A405C(unsigned self) { return (unsigned)ready; }
+void func_00662128(char *sm, uint32_t v) { n128++; s_p = gp_u32(sm); s_v = (int)v; }   /* linked types */
 
 /* 00109D78's callees */
 char ro_006D68A0[4];

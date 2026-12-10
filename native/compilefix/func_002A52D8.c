@@ -12,23 +12,25 @@
 #include <stdint.h>
 
 extern uint32_t data_0070FB60;                                   /* EU pool word 002A5328 */
-int func_0034C8F0(uint32_t obj, uint32_t key, int arg);
+/* the linked definitions' types: native/hot/func_0034C8F0.c, native/gameplay/func_002917A4.c,
+ * the matched 002A405C, native/robust/func_00662128.c (a char * state machine: a full pointer) */
+int func_0034C8F0(uint32_t self_w, uint32_t model, uint32_t hit_w);
 int func_002917A4(uint32_t player_w, float *pos, uint8_t flag, float power);
-int func_002A405C(uint32_t self);
-void func_00662128(uint32_t p, int v);
+unsigned func_002A405C(unsigned a0);
+void func_00662128(char *sm, uint32_t newState);
 
 #define CF2A5_W(p, o) (*(uint32_t *)(uintptr_t)((uint32_t)(p) + (o)))
 #define CF2A5_B(p, o) (*(uint8_t *)(uintptr_t)((uint32_t)(p) + (o)))
 
 int func_002A52D8(uint32_t self, int a1)
 {
-    if (func_0034C8F0(CF2A5_W(self, 0x43C), CF2A5_W(self, 0xBF4), a1) == 0)
+    if (func_0034C8F0(CF2A5_W(self, 0x43C), CF2A5_W(self, 0xBF4), (uint32_t)a1) == 0)
         return 0;
     func_002917A4(data_0070FB60, (float *)(uintptr_t)(CF2A5_W(self, 0x43C) + 0x14), 0, 0.5f);
     if (func_002A405C(self) != 0) {
         CF2A5_B(self, 0xB98) = 1;
         CF2A5_B(self, 0xB91) = 0;
-        func_00662128(self + 0x9E0, 4);
+        func_00662128((char *)(uintptr_t)(self + 0x9E0), 4);
     }
     return 1;
 }

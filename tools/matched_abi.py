@@ -38,7 +38,8 @@ statically resolved here.
 
   python3 tools/matched_abi.py [--report build/matched_abi.json]   (report only; ~3-5 min)
   python3 tools/matched_abi.py --snapshot decomp [--fail]          (the snapshot's matched objects
-      against its own Ghidra prototypes, as the refresh gate checks them; after build_decomp --snapshot)
+      against its own Ghidra prototypes, as the refresh gate checks them; ROM-free: no build needed,
+      a build_decomp --snapshot tree and build/native_overrides.txt are cross-checked when present)
 
 build_decomp.py imports check() when ALBW_MATCHED_ARGCHECK=1 (args) and/or
 ALBW_MATCHED_ABICHECK=1 (layout + sret) and builds the flagged addresses from their Ghidra
@@ -60,20 +61,12 @@ DEC = os.path.join(os.path.dirname(ROOT), "albw-decomp-ai")
 COMPAT = os.path.join(ROOT, "native", "albw_native.h")
 LIVEIN2 = os.path.join(ROOT, "native", "robust", "tools", "livein2.json")
 INT_ARGS = ("r0", "r1", "r2", "r3")
+# Audited waivers for other flags: address -> [(reason prefix, why)]. A waiver must hold on every
+# target the snapshot builds (i386 and x86-64): equal i386 slot bits are not enough, since x86-64
+# passes an int and a float in different registers (0020CE20 / 00229FE0 were fixed, not waived).
+ALLOW_FLAGS = {}
 # Audited exceptions to the own-live-in definition check (address -> why the EU code's entry
 # read is not a parameter the i386 definition needs). Each entry cites the ARM that proves it.
-# Audited waivers for other flags: address -> [(reason prefix, why)]. The bits in every i386 slot
-# are what the ARM passes; the gate's type-based comparison is what disagrees.
-ALLOW_FLAGS = {
-    "0020CE20": [("layout: call _Z13func_001E8500", "EU 0020CE20: func_001E8500(o, &c, r2 = 200, s0 = 15.0f); "
-                  "Ghidra types the integer r2 as `float param_3` and forwards it float-to-float to "
-                  "0034D74C, so slot 3 carries the bits 200 either way; slot 4 is the s0 float")],
-    "00229FE0": [("layout: call func_001E8440", "EU 00229FE0: func_001E8440(o, sp, r2 = 1); Ghidra types "
-                  "r2 as `float param_3` (bits forwarded float-to-float to 0034D718); the extra "
-                  "trailing float slots are never read")],
-    "0036174C": [("layout: by-value aggregate", "EU 0036174C: the by-value FloatBits29 union is one 32-bit "
-                  "word: one i386 stack slot like the Ghidra callers' int, INTEGER class on x86-64")],
-}
 ALLOW_DEF_LIVEIN = {
     # predication: livein.py treats a conditional write as no kill, so a read under the same
     # condition (or behind a branch on the same flags) still counts as an entry read
@@ -105,10 +98,10 @@ ALLOW_DEF_LIVEIN = {
 }
 
 # ------------------------------------------------------------------ IR
-def ir_cmd(src, out_dir, cpp):
+def ir_cmd(src, inc_dir, cpp):
     cmd = ["clang", "--target=i686-linux-gnu", "-S", "-emit-llvm", "-O0", "-g0", "-w", "-fno-common",
            "-fno-exceptions", "-ferror-limit=3", "-include", COMPAT,
-           "-I", os.path.join(out_dir, "shared", "include"), "-I", os.path.dirname(src),
+           "-I", inc_dir, "-I", os.path.dirname(src),
            "-Xclang", "-disable-O0-optnone"]
     if cpp:
         cmd += ["-x", "c++", "-std=gnu++11", "-fno-threadsafe-statics"]
@@ -119,13 +112,16 @@ def ir_cmd(src, out_dir, cpp):
     return cmd
 
 
-def make_ir(path, out_dir, ir_dir):
+def make_ir(path, out_dir, ir_dir, inc_dir=None):
+    """IR of <out_dir>/<path> (headers: inc_dir, default <out_dir>/shared/include as
+    tools/build_decomp.py stages them; a snapshot's own <snap>/src + <snap>/include work too)."""
     src = os.path.join(out_dir, path)
     ll = os.path.join(ir_dir, path + ".ll")
     if os.path.exists(ll) and os.path.getmtime(ll) >= os.path.getmtime(src):
         return ll
     os.makedirs(os.path.dirname(ll), exist_ok=True)
-    r = subprocess.run(ir_cmd(src, out_dir, path.endswith((".cpp", ".cc"))) + ["-o", ll, src],
+    r = subprocess.run(ir_cmd(src, inc_dir or os.path.join(out_dir, "shared", "include"),
+                              path.endswith((".cpp", ".cc"))) + ["-o", ll, src],
                        capture_output=True, text=True)
     return ll if r.returncode == 0 else None
 
@@ -313,6 +309,29 @@ def regs_passed(kinds):
     return {l for locs in a for l in locs if not l.startswith("stk")}
 
 
+def ghidra_regs(sig):
+    """ARM argument registers a Ghidra prototype names: param_N is the core register r(N-1)
+    (N <= 4; Ghidra keeps the name when it types an integer register as float), fparam_K is sK;
+    None when a parameter has another name."""
+    m = re.search(r"\((.*)\)\s*$", sig)
+    if not m:
+        return None
+    out = set()
+    for p in split_top(m.group(1)):
+        p = p.strip()
+        if p in ("", "void", "..."):
+            continue
+        n = re.search(r"\b(f?)param_(\d+)$", p)
+        if not n:
+            return None
+        k = int(n.group(2))
+        if n.group(1):
+            out.add("s%d" % k)
+        elif k <= 4:
+            out.add("r%d" % (k - 1))
+    return out
+
+
 # Ghidra prototypes (build_decomp's sigs: 'ret func_X(type name, ...)') -> kinds
 def ghidra_kinds(sig):
     m = re.search(r"\((.*)\)\s*$", sig)
@@ -362,8 +381,24 @@ def default_resolver():
     return resolve, BD.pick_primary
 
 
+def canon_ref(name):
+    """build_decomp.canon_ref (its pick_primary's "direct" names), imported on first use."""
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import build_decomp
+    return build_decomp.canon_ref(name)
+
+
+def same_function(defs, x, y):
+    """x and y name one function: a C1 constructor is an alias of its C2 (the IR defines only
+    one of them when they are equal)."""
+    if x == y:
+        return True
+    cx, cy = (re.sub(r"C[12](E[^E]*)$", r"C\1", n) for n in (x, y))
+    return cx == cy and cx != x
+
+
 def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein=None, log=print,
-          bound=None, detail=None):
+          bound=None, detail=None, inc_dir=None):
     """matched: {addr: path} of the matched sources the build would use; sigs: {func_X: Ghidra
     prototype}; livein: {USA: entry live-in registers} (default livein2.json "final"); bound:
     {addr: symbol} the built objects bind func_<addr> to (bound_symbols(); default: IR
@@ -376,7 +411,7 @@ def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein
     lv = livein
     paths = sorted(set(matched.values()))
     with cf.ThreadPoolExecutor(jobs or albw_jobs()) as ex:
-        lls = dict(zip(paths, ex.map(lambda p: make_ir(p, out_dir, ir_dir), paths)))
+        lls = dict(zip(paths, ex.map(lambda p: make_ir(p, out_dir, ir_dir, inc_dir), paths)))
     by_path = collections.defaultdict(list)
     for a, p in matched.items():
         by_path[p].append(a)
@@ -391,6 +426,9 @@ def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein
     # the definition of each matched address
     mdef = {}
     mdef_cands = {}
+    bindings = {}
+    ambiguous = {}   # addr -> the definitions that tie
+    mismatch = {}    # addr -> (IR choice, built object's choice)
     for p, (defs, calls) in info.items():
         for a in by_path[p]:
             ext = {n: d for n, d in defs.items() if not d["internal"]}
@@ -406,18 +444,59 @@ def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein
                 roots = [x for x in outl if x not in called]
                 if len(roots) == 1:
                     cand = roots
-            if bound and bound.get(a) in defs:
-                cand = [bound[a]]  # the build's own choice (its object's func_<addr> alias)
-                ext = dict(ext, **{bound[a]: defs[bound[a]]})
+            if not cand:
+                # a static constructor (build_decomp: CTORS, from the ROM's init table): func_<A>
+                # is the source's _GLOBAL__sub_I_* (0059B17C = _GLOBAL__sub_I_func_0059B17C.cpp)
+                sinit = [n for n in defs if n.startswith("_GLOBAL__sub_I_")]
+                if len(sinit) == 1:
+                    cand = sinit
+                    ext = dict(ext, **{sinit[0]: defs[sinit[0]]})
+            named = [n for n in cand if a.upper() in n.upper() and not ext[n].get("inline")]
+            if not exact and len(named) > 1:
+                # several out-of-line definitions carry the address: pick_primary takes the one
+                # canonical name if there is one, else the single -O1 call root, else the shortest
+                # name among the roots. -O1 inlining only adds roots, so the choice is fixed only
+                # when the unique shortest candidate is already a root in the -O0 IR; otherwise it
+                # depends on the optimiser (0057EA74: Node::set inlined into the recursive
+                # Node::setAll, both roots, the build took set; the ARM function is setAll)
+                direct = [n for n in named if canon_ref(n) == "func_" + a]
+                pool = direct if direct else named
+                if len(pool) > 1:
+                    called_in = {ce for cr, ce, _, _ in calls if cr in pool and ce != cr}
+                    short = min(len(n) for n in pool)
+                    shortest = [n for n in pool if len(n) == short]
+                    if len(shortest) != 1 or shortest[0] in called_in:
+                        ambiguous[a] = sorted(pool)
+            heur = None
             if cand:
                 # like build_decomp.pick_primary: an out-of-line definition over an inline one,
                 # then a root (not called by another candidate: Container_00270B6C::create calls
                 # its own inline add(), both named after the address) before the shortest name
                 called = {ce for cr, ce, _, _ in calls if cr in cand and ce != cr}
+                heur = sorted(cand, key=lambda n: (ext[n].get("inline", False), n in called, len(n), n))[0]
+            if bound and a in bound and bound[a] not in defs:
+                # a C1 constructor is an alias of its C2: the IR defines the C2 only
+                twin = [n for n in defs if same_function(defs, n, bound[a])]
+                if len(twin) == 1:
+                    bound = dict(bound, **{a: twin[0]})
+            if bound and bound.get(a) in defs:
+                if heur is not None and bound[a] != heur and not same_function(defs, heur, bound[a]):
+                    mismatch[a] = (heur, bound[a])
+                elif heur is None:
+                    mismatch[a] = (None, bound[a])
+                cand = [bound[a]]  # the build's own choice (its object's func_<addr> alias)
+                ext = dict(ext, **{bound[a]: defs[bound[a]]})
+            if cand:
+                called = {ce for cr, ce, _, _ in calls if cr in cand and ce != cr}
                 possible = sorted(cand, key=lambda n: (ext[n].get("inline", False), n in called, len(n), n))
                 mdef[a] = ext[possible[0]]
                 mdef_cands[a] = [ext[n] for n in possible]
+                bindings[a] = possible[0]
     flagged = collections.defaultdict(list)
+    for a, names in ambiguous.items():
+        stats["binding_ambiguous"] += 1
+        flagged[a].append("binding: %d out-of-line definitions carry the address (%s); the build's "
+                          "choice depends on -O1 inlining (call roots, then the shortest name)" % (len(names), ", ".join(names)))
     # 1. definitions vs the Ghidra prototype (what Ghidra callers pass) + sret
     if abi:
         for a, cands in mdef_cands.items():
@@ -489,6 +568,13 @@ def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein
                         continue
                     if args and x in lv:
                         passed = regs_passed(kinds)
+                        g = sigs.get("func_" + x) if x not in mdef else None
+                        if g and ghidra_kinds(g) == list(kinds):
+                            # the call matches the linked Ghidra definition's own prototype, so it is
+                            # right natively whatever the C types say: that text reads its param_N
+                            # from r(N-1) on ARM even where Ghidra typed it float (001E8500's
+                            # `float param_3` is r2), so the registers come from the names
+                            passed = ghidra_regs(g) or passed
                         if passed is not None:
                             need = set(lv[x])
                             miss = sorted(need - passed, key=lambda r: (r[0], int(r[1:])))
@@ -577,6 +663,8 @@ def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein
         detail["unbound"] = unbound
         detail["ir_failed"] = sorted(p for p, ll in lls.items() if not ll or p not in info)
         detail["waived"] = {a: sorted(set(v)) for a, v in waived.items()}
+        detail["bindings"] = bindings
+        detail["binding_mismatch"] = mismatch
     stats["flagged"] = len(flagged)
     stats["flagged_args"] = sum(1 for v in flagged.values() if any(r.startswith("args") for r in v))
     stats["flagged_layout_or_sret"] = sum(1 for v in flagged.values() if any(not r.startswith("args") for r in v))
@@ -615,11 +703,20 @@ def bound_symbols(matched, out_dir, jobs=None):
                 at[(f[6], f[1])].append(f[7])
         res = {}
         for a in by_path[p]:
-            want = "func_" + a
-            for names in at.values():
-                if want in names:
-                    other = sorted(n for n in names if not re.fullmatch(r"func_[0-9A-F]{8}", n))
-                    res[a] = other[0] if other else want
+            # func_<A>, or func_<A>__impl for a void matched source of a returns-this function
+            # (build_decomp exports the impl; tools/link.sh adds the func_<A> thunk)
+            for want in ("func_" + a, "func_%s__impl" % a):
+                for names in at.values():
+                    if want in names:
+                        # the source's name for it: a non-func_ name (a C++ method), else another
+                        # func_ name the source defines it under (v_0027BF18_from_00138DC0.cpp
+                        # defines func_00138DC0), else func_<A> itself
+                        own = {"func_" + a, "func_%s__impl" % a}
+                        other = sorted(n for n in names if n not in own and not re.fullmatch(r"func_[0-9A-F]{8}(?:__impl)?", n))
+                        alias = sorted(n for n in names if n not in own and n not in other)
+                        res[a] = (other or alias or ["func_" + a])[0]
+                if a in res:
+                    break
         return res
     out = {}
     with cf.ThreadPoolExecutor(jobs or albw_jobs()) as ex:
@@ -629,14 +726,79 @@ def bound_symbols(matched, out_dir, jobs=None):
 
 
 def native_overrides(path):
-    """Addresses a strong native/ definition owns in the link (func_<A> or func_<A>__impl in
-    build/native_defs.txt, written by tools/link.sh)."""
+    """Addresses a native/ definition owns in the link (func_<A> or func_<A>__impl) from a symbol
+    list: build/native_overrides.txt (tools/link.sh: the native/ objects only, before the
+    generated boolret.o / thunks.o adapters, which wrap the matched body rather than replace it)."""
     out = set()
     if os.path.exists(path):
-        for l in open(path):
-            m = re.fullmatch(r"func_([0-9A-F]{8})(?:__impl)?", l.strip())
-            if m:
-                out.add(m.group(1))
+        with open(path) as fh:
+            for l in fh:
+                m = re.fullmatch(r"func_([0-9A-F]{8})(?:__impl)?", l.strip())
+                if m:
+                    out.add(m.group(1))
+    return out
+
+
+# the native/ C sources tools/link.sh compiles into the game link (its NATIVE objects; route/
+# top level only, so native/route/alt/ is out; native/hot: tracked top-level files)
+NATIVE_SRC_GLOBS = ("native/runtime/*.c", "native/audio/mixer.c", "native/audio/fx.c", "native/audio/output.c",
+                    "native/assets/romfs.c", "native/assets/yaz0.c", "native/assets/sarc.c", "native/assets/bch.c",
+                    "native/assets/texture.c", "native/render/*.c", "native/sdk/*.c", "native/game/*.c",
+                    "native/robust/*.c", "native/gameplay/*.c", "native/compilefix/*.c", "native/framework/*.c",
+                    "native/core/*.c", "native/route/*.c", "native/hot/*.c", "native/platform/platform.c")
+RE_C_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
+RE_NATIVE_DEF = re.compile(r"(?:^|[;}])\s*((?:[A-Za-z_][\w]*[\s*]+)+?)(func_[0-9A-F]{8}(?:__impl)?)\s*\(([^;{}()]*(?:\([^;{}()]*\)[^;{}()]*)*)\)\s*"
+                            r"(?:__attribute__\s*\(\([^;{}]*?\)\)\s*)*\{", re.M)
+# an alias definition (`void *func_00100118(...) __attribute__((alias("...")));`, runtime/cxxabi.c)
+RE_NATIVE_ALIAS = re.compile(r"(?:^|[;}])\s*((?:[A-Za-z_][\w]*[\s*]+)+?)(func_[0-9A-F]{8}(?:__impl)?)\s*\([^;{}]*\)\s*"
+                             r"__attribute__\s*\(\(\s*alias\s*\(", re.M)
+
+
+def strip_if0(text):
+    """Drop `#if 0` ... `#else`/`#endif` blocks (nesting-aware)."""
+    out, skip, depth = [], 0, 0
+    for line in text.split("\n"):
+        t = line.strip()
+        if skip:
+            if re.match(r"#\s*if", t):
+                depth += 1
+            elif re.match(r"#\s*endif", t):
+                if depth == 0:
+                    skip = 0
+                else:
+                    depth -= 1
+            elif re.match(r"#\s*(else|elif)", t) and depth == 0:
+                skip = 0
+            continue
+        if re.match(r"#\s*if\s+0\b", t):
+            skip, depth = 1, 0
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
+def native_source_overrides(root=ROOT):
+    """Addresses whose func_<A> / func_<A>__impl a native/ C source of the game link defines
+    (non-static, outside `#if 0`), read from the sources: no build, no ROM. tools/link.sh's
+    build/native_overrides.txt is the same set from the compiled objects (the unit tests compare)."""
+    import glob
+    out = {}
+    tracked = None
+    for g in NATIVE_SRC_GLOBS:
+        for f in sorted(glob.glob(os.path.join(root, g))):
+            rel = os.path.relpath(f, root).replace(os.sep, "/")
+            if rel.startswith("native/hot/"):
+                if tracked is None:
+                    r = subprocess.run(["git", "-C", root, "ls-files", "native/hot"], capture_output=True, text=True)
+                    tracked = set(r.stdout.split()) if r.returncode == 0 else None
+                if tracked is not None and rel not in tracked:
+                    continue
+            text = strip_if0(RE_C_COMMENT.sub(" ", open(f, encoding="utf-8", errors="replace").read()))
+            for m in list(RE_NATIVE_DEF.finditer(text)) + list(RE_NATIVE_ALIAS.finditer(text)):
+                head = m.group(1).split()
+                if "static" in head or "extern" in head or "typedef" in head or "return" in head:
+                    continue
+                out.setdefault(m.group(2)[5:13], rel)
     return out
 
 
@@ -680,16 +842,30 @@ def main():
     ap.add_argument("--decomp-out", default=os.path.join(ROOT, "build", "decomp"))
     ap.add_argument("--ghidra-dir", default=os.environ.get("ALBW_GHIDRA_DIR", os.path.join(ROOT, "build", "ghidra_analyzed3")))
     ap.add_argument("--snapshot", help="check the snapshot's matched objects (e.g. decomp) against its own Ghidra "
-                    "prototypes; sources are read from --decomp-out (run tools/build_decomp.py --snapshot first)")
+                    "prototypes, ROM-free: IR from the snapshot's sources; when --decomp-out holds a build "
+                    "(tools/build_decomp.py --snapshot) its objects' bindings must agree")
     ap.add_argument("--fail", action="store_true", help="exit 1 when a matched address is flagged, has no "
                     "definition (unbound) or no IR (ir_failed); native-overridden and ALLOW_FLAGS-waived "
                     "ones are listed, not failed")
     a = ap.parse_args()
+    src_root, inc_dir, native_note = a.decomp_out, None, None
     if a.snapshot:
+        # ROM-free: IR straight from the snapshot's own texts (<snap>/src, headers <snap>/include)
+        # and native overrides from the native/ sources; a built tree (build_decomp --snapshot
+        # objects, tools/link.sh's native_overrides.txt) is only cross-checked when present
         m = snapshot_sources(a.snapshot)
         sigs = snapshot_sigs(a.snapshot)
-        bound = bound_symbols(m, a.decomp_out)
-        native = native_overrides(os.path.join(ROOT, "build", "native_defs.txt"))
+        src_root, inc_dir = os.path.join(a.snapshot, "src"), os.path.join(a.snapshot, "include")
+        have_objs = os.path.isdir(os.path.join(a.decomp_out, "obj"))
+        bound = bound_symbols(m, a.decomp_out) if have_objs else None
+        native = set(native_source_overrides())
+        built = os.path.join(ROOT, "build", "native_overrides.txt")
+        if os.path.exists(built):
+            nb = native_overrides(built)
+            native_note = (sorted(nb - native), sorted(native - nb))
+        print("snapshot %s: IR from its sources; built objects %s; native overrides from native/ sources%s"
+              % (a.snapshot, "cross-checked (%s)" % a.decomp_out if have_objs else "absent (IR bindings only)",
+                 ", cross-checked with build/native_overrides.txt" if native_note else ""))
     else:
         sys.path.insert(0, os.path.join(DEC, "tools"))
         import import_ghidra
@@ -697,7 +873,7 @@ def main():
         m = matched_sources()
         bound, native = None, set()
     detail = {}
-    flagged, stats = check(m, a.decomp_out, a.ir_dir, sigs, bound=bound, detail=detail)
+    flagged, stats = check(m, src_root, a.ir_dir, sigs, bound=bound, detail=detail, inc_dir=inc_dir)
     # every matched address gets exactly one disposition
     failed_paths = set(detail["ir_failed"])
     disp = {}
@@ -718,8 +894,10 @@ def main():
     fam = collections.Counter()
     for x, rs in flagged.items():
         fam["/".join(m[x].split("/")[1:3])] += 1
+    os.makedirs(os.path.dirname(os.path.abspath(a.report)), exist_ok=True)
     json.dump({"stats": stats, "families": fam.most_common(), "flagged": flagged, "dispositions": counts,
                "waived": detail["waived"], "unbound": detail["unbound"], "ir_failed": detail["ir_failed"],
+               "binding_mismatch": detail["binding_mismatch"],
                "native_override_flags": {x: flagged[x] for x in flagged if disp[x] == "native_override"}},
               open(a.report, "w"), indent=1, sort_keys=True)
     print(json.dumps(stats, indent=1, sort_keys=True))
@@ -730,8 +908,14 @@ def main():
         print("WAIVED %s: %s" % (x, "; ".join(detail["waived"][x])))
     for x in sorted(x for x in flagged if disp[x] == "native_override"):
         print("NATIVE %s (flags moot, native/ owns it): %s" % (x, "; ".join(flagged[x])))
+    mm = detail["binding_mismatch"]
+    for x in sorted(mm):
+        print("BINDING_MISMATCH %s %s: IR binds %s, the built object %s" % (x, m[x], mm[x][0], mm[x][1]))
+    if native_note and (native_note[0] or native_note[1]):
+        print("NATIVE_OVERRIDES_MISMATCH: only in build/native_overrides.txt %s; only in the sources %s"
+              % (native_note[0][:20], native_note[1][:20]))
     bad = sorted(x for x, d in disp.items() if d in ("ir_failed", "flagged", "unbound"))
-    if a.fail and bad:
+    if a.fail and (bad or mm or (native_note and (native_note[0] or native_note[1]))):
         for x in bad:
             print("%s %s %s: %s" % (disp[x].upper(), x, m[x], "; ".join(flagged.get(x, []))))
         sys.exit(1)

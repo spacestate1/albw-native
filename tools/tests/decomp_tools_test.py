@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -545,17 +546,71 @@ class MatchedAbiOwnLivein(unittest.TestCase):
     def test_allow_flags_waives_only_the_audited_address(self):
         src = "union FB { float f; unsigned u; };\nint func_%s(char *p, union FB v) { return p[0] + (int)v.u; }\n"
         sig = lambda a: {"func_" + a: "int func_%s(int param_1,int param_2)" % a}
-        write(os.path.join(self.out, "src", "w.c"), src % "0036174C")
+        rule = {"00400080": [("layout: by-value aggregate", "EU 00400080: test")]}
+        write(os.path.join(self.out, "src", "w.c"), src % "00400080")
         detail = {}
-        flagged, st = matched_abi.check({"0036174C": "src/w.c"}, self.out, self.ir, sig("0036174C"), args=False,
-                                        abi=True, jobs=1, livein={}, log=lambda *_: None, detail=detail)
-        self.assertNotIn("0036174C", flagged)
-        self.assertEqual(st["waived"], 1)
-        self.assertTrue(detail["waived"]["0036174C"][0].startswith("layout: by-value aggregate"))
-        write(os.path.join(self.out, "src", "w2.c"), src % "00361750")
-        flagged, st = self.run_check({"00361750": "src/w2.c"}, {}, sigs=sig("00361750"), args=False, abi=True)
-        self.assertTrue(any(r.startswith("layout: by-value aggregate") for r in flagged.get("00361750", [])), flagged)
-        self.assertEqual(st["waived"], 0)
+        with mock.patch.dict(matched_abi.ALLOW_FLAGS, rule, clear=True):
+            flagged, st = matched_abi.check({"00400080": "src/w.c"}, self.out, self.ir, sig("00400080"), args=False,
+                                            abi=True, jobs=1, livein={}, log=lambda *_: None, detail=detail)
+            self.assertNotIn("00400080", flagged)
+            self.assertEqual(st["waived"], 1)
+            self.assertTrue(detail["waived"]["00400080"][0].startswith("layout: by-value aggregate"))
+            write(os.path.join(self.out, "src", "w2.c"), src % "00400084")
+            flagged, st = self.run_check({"00400084": "src/w2.c"}, {}, sigs=sig("00400084"), args=False, abi=True)
+            self.assertTrue(any(r.startswith("layout: by-value aggregate") for r in flagged.get("00400084", [])), flagged)
+            self.assertEqual(st["waived"], 0)
+
+    def test_call_typed_like_the_linked_ghidra_prototype(self):
+        # 0020CE20 -> 001E8500: Ghidra types the integer r2 as `float param_3`. Passing the bits as a
+        # float matches the linked text on i386 and x86-64 (no flag); passing an int is the x86-64
+        # %edx-vs-%xmm0 defect (layout flag), even though i386 slot bits agree
+        sig = {"func_00400300": "void func_00400300(int param_1,float *param_2,float param_3,float fparam_0)"}
+        lv = {"00400300": ["r0", "r1", "r2", "s0"]}
+        write(os.path.join(self.out, "src", "fb.c"),
+              "extern void func_00400300(int, float *, float, float);\n"
+              "void func_00400304(int o, float *c) { union { int i; float f; } r2 = { 200 }; func_00400300(o, c, r2.f, 15.0f); }\n")
+        flagged, st = self.run_check({"00400304": "src/fb.c"}, lv, sigs=sig, args=True, abi=True)
+        self.assertNotIn("00400304", flagged)
+        write(os.path.join(self.out, "src", "fi.c"),
+              "extern void func_00400300(int, float *, int, float);\n"
+              "void func_00400308(int o, float *c) { func_00400300(o, c, 200, 15.0f); }\n")
+        flagged, st = self.run_check({"00400308": "src/fi.c"}, lv, sigs=sig, args=True, abi=True)
+        self.assertTrue(any(r.startswith("layout: call func_00400300") for r in flagged.get("00400308", [])), flagged)
+
+    def test_static_constructor_binds_the_sub_i_function(self):
+        # 0059B17C-style: the file's only function is the compiler's _GLOBAL__sub_I_* (internal in
+        # the IR); the build aliases func_<A> to it (CTORS, from the ROM): IR-only must too
+        write(os.path.join(self.out, "src", "func_00400090.cpp"),
+              "struct G { G(); int x; };\nG g_00400090;\n")
+        detail = {}
+        flagged, st = matched_abi.check({"00400090": "src/func_00400090.cpp"}, self.out, self.ir, {}, jobs=1,
+                                        livein={"00400090": []}, log=lambda *_: None, detail=detail)
+        self.assertEqual(detail["unbound"], [])
+        self.assertTrue(detail["bindings"]["00400090"].startswith("_GLOBAL__sub_I_"), detail["bindings"])
+
+    def test_tied_definitions_carrying_the_address_flagged(self):
+        # 0057EA74: Node::set and the recursive Node::setAll both carry the address; at -O1 set is
+        # inlined, both are call roots and the build took the shorter name (the wrong function)
+        write(os.path.join(self.out, "src", "n.cpp"),
+              "struct Node_00400094 { Node_00400094 *a; unsigned v; void set(unsigned x); void setAll(unsigned x); };\n"
+              "void Node_00400094::set(unsigned x) { v = x; }\n"
+              "void Node_00400094::setAll(unsigned x) { set(x); if (a) a->setAll(x); }\n")
+        flagged, st = self.run_check({"00400094": "src/n.cpp"}, {"00400094": ["r0", "r1"]})
+        self.assertTrue(any(r.startswith("binding: 2 out-of-line definitions") for r in flagged.get("00400094", [])), flagged)
+        self.assertEqual(st["binding_ambiguous"], 1)
+
+    def test_binding_mismatch_with_the_built_object_reported(self):
+        write(os.path.join(self.out, "src", "r.cpp"), self.ROOTS)
+        detail = {}
+        matched_abi.check({"00400000": "src/r.cpp"}, self.out, self.ir, {}, jobs=1,
+                          livein={"00400000": ["r0", "r1", "r2", "r3"]}, log=lambda *_: None,
+                          bound={"00400000": "_ZN1S6helperEi"}, detail=detail)
+        self.assertEqual(detail["binding_mismatch"], {"00400000": ("_ZN1S3runEiii", "_ZN1S6helperEi")})
+        detail = {}
+        matched_abi.check({"00400000": "src/r.cpp"}, self.out, self.ir, {}, jobs=1,
+                          livein={"00400000": ["r0", "r1", "r2", "r3"]}, log=lambda *_: None,
+                          bound={"00400000": "_ZN1S3runEiii"}, detail=detail)
+        self.assertEqual(detail["binding_mismatch"], {})
 
     def test_bound_symbols_reads_the_alias_location(self):
         if not shutil.which("llvm-readelf"):
@@ -572,14 +627,90 @@ class MatchedAbiOwnLivein(unittest.TestCase):
                                         self.out, jobs=1)
         self.assertEqual(got, {"00400030": "setStateName", "00400040": "func_00400040"})
 
+    def test_bound_symbols_reads_impl_exports_and_func_aliases(self):
+        # returns-this functions are exported as func_<A>__impl (946 in the snapshot), and a
+        # variant source defines its function under another func_ name (v_0027BF18_from_00138DC0)
+        if not shutil.which("llvm-readelf"):
+            self.skipTest("no llvm-readelf")
+        src = os.path.join(self.tmp.name, "i.c")
+        write(src, "void reset(int a, int b) { (void)a; (void)b; }\n"
+                   "void func_004000A0__impl(int, int) __attribute__((weak, alias(\"reset\")));\n"
+                   "void func_004000B0__impl(int a) { (void)a; }\n"
+                   "int func_00138DC0(int a) { return a + 1; }\n"
+                   "int func_004000C0(int) __attribute__((weak, alias(\"func_00138DC0\")));\n")
+        obj = os.path.join(self.out, "obj", "src", "i.c.final.o")
+        os.makedirs(os.path.dirname(obj), exist_ok=True)
+        if subprocess.run(["clang", "--target=i686-linux-gnu", "-c", src, "-o", obj]).returncode:
+            self.skipTest("clang cannot build an i686 object here")
+        got = matched_abi.bound_symbols({"004000A0": "src/i.c", "004000B0": "src/i.c", "004000C0": "src/i.c"},
+                                        self.out, jobs=1)
+        self.assertEqual(got, {"004000A0": "reset", "004000B0": "func_004000B0", "004000C0": "func_00138DC0"})
+
 
 class MatchedAbiNativeOverrides(unittest.TestCase):
+    def test_sources_definitions_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(os.path.join(d, "native", "compilefix", "a.c"),
+                  "/* uint func_00400100(uint a) { */\n"
+                  "#include <stdint.h>\n#define X(p) (*(uint32_t *)(p))\n"
+                  "uint32_t func_00400104(uint32_t a)\n{\n    return a;\n}\n"
+                  "static int func_00400108(void) { return 0; }\n"
+                  "extern int func_0040010C(int a);\nint func_00400110(int a);\n"
+                  "#if 0\nint func_00400114(void) { return 1; }\n#else\nint func_00400118(void) { return 2; }\n#endif\n"
+                  "void *func_0040011C(void *, int) __attribute__((alias(\"helper\")));\n"
+                  "void func_00400120__impl(char *self) { (void)self; }\n"
+                  "int caller(void) { return func_0040010C(1); }\n")
+            write(os.path.join(d, "native", "route", "alt", "b.c"), "int func_00400124(void) { return 0; }\n")
+            write(os.path.join(d, "native", "game", "test", "c.c"), "int func_00400128(void) { return 0; }\n")
+            got = matched_abi.native_source_overrides(d)
+            self.assertEqual(sorted(got), ["00400104", "00400118", "0040011C", "00400120"])
+
+    def test_boolret_adapters_are_not_overrides(self):
+        # 701 matched bodies (0010179C: func_0010179C wraps the matched func_0010179C__bool) were
+        # exempted when build/native_defs.txt, written after boolret.o joined the link, was read
+        got = matched_abi.native_source_overrides()
+        self.assertNotIn("0010179C", got)
+        self.assertIn("00383DF8", got)
+        self.assertIn("00109D78", got)
+        built = os.path.join(ROOT, "build", "native_overrides.txt")
+        if os.path.exists(built):   # a linked tree: the objects' set equals the sources' set
+            self.assertEqual(matched_abi.native_overrides(built), set(got))
+
     def test_parses_native_defs(self):
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "native_defs.txt")
             write(p, "func_00383DF8\nfunc_00109D78__impl\nfunc_00109d78\ndata_0070FB60\nfunc_0010C864_x\n")
             self.assertEqual(matched_abi.native_overrides(p), {"00383DF8", "00109D78"})
             self.assertEqual(matched_abi.native_overrides(os.path.join(d, "missing")), set())
+
+
+class MatchedAbiRomFreeSnapshot(unittest.TestCase):
+    """--snapshot needs no ROM and no build: IR from <snap>/src (headers <snap>/include)."""
+
+    def test_clean_snapshot_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            snap = os.path.join(d, "snap")
+            write(os.path.join(snap, "include", "t.h"), "typedef unsigned int u32;\n")
+            write(os.path.join(snap, "src", "src", "m", "func_00400200.c"),
+                  '#include "t.h"\nu32 func_00400200(u32 a) { return a + 1; }\n')
+            write(os.path.join(snap, "src", "src", "m", "c.cpp"), "struct G { G(); int x; };\nG g_00400204;\n")
+            write(os.path.join(snap, "src", "ghidra_fallback", "g", "004", "func_00400208.c"),
+                  "extern uint func_00400200(uint param_1);\nuint func_00400208(uint param_1)\n{\n"
+                  "  return func_00400200(param_1);\n}\n")
+            write(os.path.join(snap, "jobs.json"), json.dumps([["src/m/func_00400200.c", ["00400200"]],
+                                                              ["src/m/c.cpp", ["00400204"]],
+                                                              ["ghidra_fallback/g/004/func_00400208.c", ["00400208"]]]))
+            r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "matched_abi.py"), "--snapshot", snap,
+                                "--decomp-out", os.path.join(d, "does_not_exist"), "--ir-dir", os.path.join(d, "ir"),
+                                "--report", os.path.join(d, "out", "abi.json"), "--fail"],
+                               capture_output=True, text=True, cwd=d)
+            if r.returncode and "unable to" in r.stderr and "target" in r.stderr:
+                self.skipTest("clang cannot emit i686 IR here")
+            self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+            self.assertIn("absent (IR bindings only)", r.stdout)
+            rep = json.load(open(os.path.join(d, "out", "abi.json")))
+            self.assertEqual(rep["dispositions"], {"checked": 2})
+            self.assertEqual((rep["unbound"], rep["ir_failed"], rep["flagged"]), ([], [], {}))
 
 
 class MatchedAbiAllowlist(unittest.TestCase):
