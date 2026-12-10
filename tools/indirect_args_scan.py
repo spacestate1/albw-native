@@ -7,47 +7,53 @@ usage: tools/indirect_args_scan.py <EU disassembly (llvm-objdump of eu_code.bin 
   IAS_ALL=1  also scan functions a native/ file overrides (to prove a fix is detected without it)
 
 For every linked stage-2 Ghidra text (not overridden by a native file): the indirect calls
-`(**(code **)(...))(a, b, ...)` / `(*(code *)...)(...)` with their argument counts. In the EU
-function (range from the EU/USA map) every `blx rN` / tail `bx rN` (N != lr) in a block reachable
-from the entry, with the argument registers r0..r3 the ARM sets up for it, found on the
-function's control-flow graph:
+`(**(code **)(...))(a, b, ...)` / `(*(code *)...)(...)` and calls through `code *pcVarN`
+variables, with their argument counts (comments stripped). In the EU function (range from the
+EU/USA map) every `blx rN` / tail `bx rN` (N != lr) that executes on some feasible path, with
+the argument registers r0..r3 the ARM sets up for it, found on the function's instruction graph:
 
-- reaching definitions: walking backwards from the call through every predecessor block (branch
-  targets and fall-through), a register counts only when every path reaches a write of it before
-  a call (bl / blx clobber r1..r3) or the function entry. So a write before a conditional branch
-  (EU 3104C4 `mov r2, #0`, shared by the two calls after `beq`) and writes in both predecessors
-  of a call at a merge point (EU 625808 `mvnge r2, #0` / 625818 `mvn r2, #0`) are seen;
-- condition codes: a predicated instruction (`moveq r2, #7`, `blne`) executes on a path only when
-  the condition facts known there imply its condition; otherwise the walk takes both outcomes (a
-  predicated write is one reaching write and the walk goes on past it). Facts come from the
-  edge taken into a block (`bge` taken: GE; its fall-through: LT; also `bxne` / `popeq {pc}`
-  fall-through) and hold until a flag-setting instruction (cmp / cmn / tst / teq, an S-suffixed
-  ALU op, vmrs APSR_nzcv, any call: AAPCS does not preserve NZCV across calls). So EU 625808
-  `mvnge r2, #0; movge r0, r4; bge` is a definite write on the `bge`-taken edge, and a `blne`
-  entered on an EQ edge is no clobber;
-- register writes: every core destination, including both registers of `vmov rA, rB, dN`,
-  `ldrd`, `umull` and the written-back base of `ldm rN!`, `ldr rT, [rN, #k]!` / `[rN], #k`;
+- the graph: every instruction has an executed outcome (branch / switch targets, and the
+  fall-through unless it jumps away: b, bx, a pop / ldm / mov / ldr / add of pc) and, when
+  predicated, a skipped outcome (the fall-through). So `bxeq lr` or `popeq {.., pc}` continues
+  only on NE, and switch tables (`addls pc, pc, rX, lsl #2` + `b` slots, `ldrls pc, [pc, rX,
+  lsl #2]` + address words) are followed as far as a `cmp rX, #K` that every path to the table
+  passes allows (lo / lt: K cases, ls / le: K + 1; an address word outside the function is skipped);
+- condition flags: a set of possible NZCV states is a 16-bit mask over the 16 (N, Z, C, V) tuples,
+  each condition code a fixed mask (so GE & NE == GT). A forward pass gives the states possible
+  before every instruction (an executed flag setter - cmp / cmn / tst / teq, an S-suffixed ALU op,
+  vmrs / mrc to APSR_nzcv, any call (AAPCS does not preserve NZCV) - makes them all possible; a
+  skipped one keeps them); a call no feasible state executes is no site;
+- reaching definitions: walking backwards from the call over the executed / skipped outcomes with
+  the states the path needs, a register counts only when every feasible path reaches a write of
+  it before a call (bl / blx clobber r1..r3) or the function entry. So a write before a
+  conditional branch (EU 3104C4 `mov r2, #0`, shared by the two calls after `beq`), writes in
+  both predecessors of a call at a merge point (EU 625808 `mvnge r2, #0; movge r0, r4; bge` on
+  GE, 625818 `mvn r2, #0`) and a `moveq` after `bne exit` are definite, while `moveq r2, #7`
+  before an unconditional call is not, and a `blne` that only NE paths reach, or `blne; bne`
+  (the flags after an executed call are the callee's), is a possible clobber;
+- register effects: every core destination and source (both registers of `vmov rA, rB, dN`,
+  `ldrd`, `umull`, `mrrc`; written-back bases of `ldm rN!`, `[rN, #k]!`, `[rN], #k`; `strex Rd`
+  is written, `mrc` Rt written, not read);
 - a write is not an argument when it belongs to the call target's load chain (`ldr r0, [r4]`;
-  `ldr r3, [r0, #0xac]`) or when its value is read by something other than a call on a path from
-  the write to this call (scratch: `ldrsb r1, [..]; cmp r1, #4`; a store on a branch that never
-  reaches the call does not count); `mov rA, rX` into another argument register is a copy whose
-  own reads on those paths are followed (`mov r2, #1; mov r1, r2`: both arguments; `mov r3, #0;
-  movlt r0, r3; str r0, [..]`: a data use); the result of a flag-setting logical op (`orrs r3,
-  r3, r6` / `ands` / `eors` / `bics` before `beq`) is a test, not an argument (an arithmetic
-  `adds` / `subs` result is a value);
+  `ldr r3, [r0, #0xac]`) or when its value is read by something other than a call on a feasible
+  path from the write to this call (scratch: `ldrsb r1, [..]; cmp r1, #4`; a store on a branch
+  that never reaches the call, or a `streq` no path to the call executes, does not count);
+  `mov rA, rX` into another argument register is a copy whose own reads on those paths are
+  followed (`mov r2, #1; mov r1, r2`: both arguments; `mov r3, #0; movlt r0, r3; str r0, [..]`:
+  a data use); the result of a flag-setting logical op whose flags are read (`orrs r3, r3, r6;
+  beq` / `ands` / `eors` / `bics`) is a test, not an argument (`ands r2, r4, #7` right before
+  the call, or an arithmetic `adds` / `subs`, is a value);
 - a call through r1..r3 takes fewer register arguments than the target register's index.
-Blocks not reachable from the entry (literal-pool words, dead code) are no predecessors and their
-calls are not sites; switch tables (`addls pc, pc, rX, lsl #2` + `b` run, `ldrls pc, [pc, rX,
-lsl #2]` + words) are followed, as many cases as the `cmp rX, #K` before them allows.
 
 Sites are grouped by the call target's table offset (last `ldr rT, [rX, #o]`; Ghidra:
 `*OBJ + o`). Within a group, sites whose r1 is the same constant on the ARM side (every reaching
-write `mov`/`mvn r1, #imm`) and as Ghidra's second argument are paired first, whatever their
-order (Ghidra prints the `beq` target of EU 3104D4 before its fall-through); the rest are
-paired in order when the counts are equal, otherwise (a group whose ARM and Ghidra site counts
-differ) every remaining ARM site setting more registers than the group's widest Ghidra call is
-reported. A pair where the ARM sets r(k) with k >= the Ghidra argument count is a candidate (the
-callee may still ignore it: check the callee). Float arguments (s0..) are not checked."""
+write `mov`/`mvn r1, #imm`, as a signed 32-bit value) and as Ghidra's second argument are paired
+first, whatever their order (Ghidra prints the `beq` target of EU 3104D4 before its
+fall-through); the rest are paired in order when the counts are equal, otherwise (a group whose
+ARM and Ghidra site counts differ; one-sided groups count too) every remaining ARM site setting
+more registers than the group's widest Ghidra call is reported. A pair where the ARM sets r(k)
+with k >= the Ghidra argument count is a candidate (the callee may still ignore it: check the
+callee). Float arguments (s0..) are not checked."""
 import bisect
 import json
 import os
@@ -56,28 +62,51 @@ import sys
 
 ARGS = ("r0", "r1", "r2", "r3")
 CLOBBER = ARGS + ("r12", "lr")
-CCS = ("eq", "ne", "cs", "hs", "cc", "lo", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le")
-COND = r"(?:eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le|al)?"
 LINE = re.compile(r"^\s*([0-9a-f]+):\s+([0-9a-f]{8})\s+(\S+)\s*(.*)$")
 REG = r"(?:r\d+|sp|lr|pc)"
-NEG = {"eq": "ne", "ne": "eq", "cs": "cc", "cc": "cs", "mi": "pl", "pl": "mi", "vs": "vc", "vc": "vs",
-       "hi": "ls", "ls": "hi", "ge": "lt", "lt": "ge", "gt": "le", "le": "gt"}
-# c -> conditions it implies (EQ: Z; HI: C & !Z; GT: !Z & N == V; ...)
-IMPLIES = {"eq": ("ls", "le"), "hi": ("cs", "ne"), "gt": ("ge", "ne"), "cc": ("ls",), "lt": ("le",)}
+REGS = re.compile(r"\b(r\d+|sp|lr|pc)\b")
+
+# --- condition flags: a set of NZCV states is a 16-bit mask over the tuples t = N<<3 | Z<<2 | C<<1 | V
+ALL = 0xFFFF
+_N, _Z, _C, _V = (lambda t: t >> 3 & 1), (lambda t: t >> 2 & 1), (lambda t: t >> 1 & 1), (lambda t: t & 1)
+_HOLDS = {"eq": lambda t: _Z(t), "ne": lambda t: not _Z(t), "cs": lambda t: _C(t), "cc": lambda t: not _C(t),
+          "mi": lambda t: _N(t), "pl": lambda t: not _N(t), "vs": lambda t: _V(t), "vc": lambda t: not _V(t),
+          "hi": lambda t: _C(t) and not _Z(t), "ls": lambda t: not _C(t) or _Z(t),
+          "ge": lambda t: _N(t) == _V(t), "lt": lambda t: _N(t) != _V(t),
+          "gt": lambda t: not _Z(t) and _N(t) == _V(t), "le": lambda t: _Z(t) or _N(t) != _V(t)}
+MASK = {c: sum(1 << t for t in range(16) if f(t)) for c, f in _HOLDS.items()}
+
+
+def cmask(c):
+    """the NZCV states in which condition c (None: always) holds"""
+    return ALL if c is None else MASK[c]
+
+
+def executes(c, states):
+    """True / False when every / no state of the (non-empty) mask satisfies condition c, else None"""
+    m = cmask(c)
+    if states & ~m == 0:
+        return True
+    if states & m == 0:
+        return False
+    return None
+
+
+# --- mnemonics
 # data-processing / multiply bases that take an S suffix (flag setting)
 DP = r"mov|mvn|add|adc|sub|sbc|rsb|rsc|and|orr|eor|bic|mul|mla|lsl|lsr|asr|ror|rrx|umull|smull|umlal|smlal"
 OP = re.compile(
     r"((?:%s)s?|mls|cmp|cmn|tst|teq|bl|blx|bx|b|(?:ldr|str)(?:ex)?(?:b|h|sb|sh|d)?t?|"
     r"(?:ldm|stm)(?:ia|ib|da|db|fd|ed|fa|ea)?|push|pop|clz|movw|movt|umaal|[su]xta?[bh]|[su]bfx|bf[ic]|"
-    r"svc|mrs|msr|mrc|mcr|ldcl?|stcl?|cdp|pld|"
+    r"svc|mrs|msr|mrrc|mcrr|mrc|mcr|ldcl?|stcl?|cdp|pld|"
     r"v(?:ldr|str|ldm(?:ia|db)?|stm(?:ia|db)?|push|pop|mov|mrs|msr|cmpe?|add|sub|mul|div|neg|abs|sqrt|"
     r"n?mla|n?mls|nmul|fn?m[as]|cvtr?|sel))"
     r"(eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le|al)?(\.[\w.]+)?" % DP)
-
 # a mnemonic outside the table above (coprocessor / media / saturating ops, mostly data words
 # decoded as code): a trailing condition code; UNCOND lists the ones whose name only ends like one
 GENERIC = re.compile(r"([a-z][a-z0-9]*?)(eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le|al)(\.[\w.]+)?")
 UNCOND = {"smmls", "smmlsr", "vcge", "vcgt", "vcle", "vclt", "vceq", "vtst", "vbsl", "vmlsl"}
+FLAG_READERS = ("adc", "sbc", "rsc", "rrx", "mrs")   # read C / the APSR without a condition
 
 
 def split_op(op):
@@ -95,23 +124,12 @@ def cond_of(op):
     return split_op(op)[1]
 
 
-def executes(c, facts):
-    """True / False when the condition facts decide whether condition c holds, else None"""
-    if c is None:
-        return True
-    for f in facts:
-        if f == c or c in IMPLIES.get(f, ()):
-            return True
-        n = NEG[c]
-        if f == n or n in IMPLIES.get(f, ()):
-            return False
-    return None
+def s32(v):
+    """an ARM word as a signed 32-bit value"""
+    return ((v & 0xFFFFFFFF) ^ 0x80000000) - 0x80000000
 
 
-def consistent(facts, more):
-    return all(executes(g, facts) is not False for g in more)
-
-
+# --- register effects
 def operands(args):
     """top-level comma-separated operands (a {reglist} / [address] stays one operand)"""
     out, cur, depth = [], "", 0
@@ -134,6 +152,10 @@ def is_reg(s):
     return re.fullmatch(REG, s) is not None
 
 
+def regs(ops):
+    return {r for o in ops for r in REGS.findall(o)}
+
+
 def writeback(args):
     """the base register a load / store writes back: `rN!, {..}`, `[rN, #k]!`, `[rN], #k`"""
     m = re.match(r"(%s)!" % REG, args) or re.search(r"\[(%s)[^\]]*\]!" % REG, args) \
@@ -141,44 +163,52 @@ def writeback(args):
     return {m.group(1)} if m else set()
 
 
-def dests(op, args):
-    """every core register the instruction writes (r0..r12, sp, lr, pc)"""
+def effects(op, args):
+    """(core registers written, core registers read) by one instruction"""
     b, _ = split_op(op)
     ops = operands(args)
+    lead = lambda n: {o for o in ops[:n] if is_reg(o)}   # noqa: E731
     if b.startswith(("ldm", "pop")):
-        regs = re.search(r"\{([^}]*)\}", args)
-        out = set(re.findall(REG, regs.group(1))) if regs else set()
-        return out | writeback(args)
-    if b.startswith("strex"):
-        return ({ops[0]} if ops and is_reg(ops[0]) else set()) | writeback(args)
-    if b.startswith(("str", "stm", "push", "vstr", "vstm", "vpush", "vldr", "vldm", "vpop", "pld")):
-        return writeback(args) if b not in ("push", "vpush", "vpop") else set()
-    if b in ("cmp", "cmn", "tst", "teq", "b", "bl", "blx", "bx", "svc", "mcr", "cdp", "msr") \
-            or b.startswith(("stc", "ldc")):
-        return set()
-    if b == "vmov":
-        out = set()
-        for o in ops:                      # vmov rA, rB, dN / vmov rA, sN: the leading core registers
+        lst = re.search(r"\{([^}]*)\}", args)
+        return (regs([lst.group(1)]) if lst else set()) | writeback(args), regs(ops[:1]) if b != "pop" else set()
+    if b.startswith(("stm", "push")):
+        return writeback(args), regs(ops)
+    if b.startswith("strex"):                       # strex Rd, Rt, [Rn]: Rd is the status result
+        return lead(1), regs(ops[1:])
+    if b.startswith("ldr"):
+        n = 2 if b.startswith(("ldrd", "ldrexd")) else 1
+        return lead(n) | writeback(args), regs(ops[n:])
+    if b.startswith(("str", "vldr", "vldm", "vpop", "vstr", "vstm", "vpush", "pld")):
+        return (writeback(args) if b not in ("vpop", "vpush") else set()), regs(ops)
+    if b == "vmov":                                 # vmov rA, rB, dN / vmov rA, sN: leading core registers
+        d = set()
+        for o in ops:
             if not is_reg(o):
                 break
-            out.add(o)
-        return out if len(out) < len(ops) else set()
-    if b == "vmrs":
-        return {ops[0]} if ops and is_reg(ops[0]) else set()
-    if b.startswith("v"):
-        return set()
-    if b == "mrc":
-        return {ops[2]} if len(ops) > 2 and is_reg(ops[2]) else set()
-    if b.startswith("ldr"):
-        out = {ops[0]} if ops and is_reg(ops[0]) else set()
-        if b.startswith(("ldrd", "ldrexd")) and len(ops) > 1 and is_reg(ops[1]):
-            out.add(ops[1])
-        return out | writeback(args)
-    out = {ops[0]} if ops and is_reg(ops[0]) else set()
-    if b.rstrip("s") in ("umull", "smull", "umlal", "smlal") or b == "umaal":
-        if len(ops) > 1 and is_reg(ops[1]):
-            out.add(ops[1])
-    return out
+            d.add(o)
+        d = d if len(d) < len(ops) else set()
+        return d, regs(ops[len(d):])
+    if b in ("vmrs", "mrc"):                        # vmrs Rt, fpscr / mrc p15, #0, Rt, c13, c0, #3
+        k = 0 if b == "vmrs" else 2
+        return ({ops[k]} if len(ops) > k and is_reg(ops[k]) else set()), set()
+    if b == "mrrc":                                 # mrrc p15, #0, Rt, Rt2, c2
+        return {o for o in ops[2:4] if is_reg(o)}, set()
+    if b in ("mcr", "mcrr", "msr", "cmp", "cmn", "tst", "teq", "bx", "blx") or b.startswith("v"):
+        return set(), regs(ops)
+    if b in ("b", "bl", "svc", "cdp") or b.startswith(("ldc", "stc")):
+        return set(), set()
+    if b.rstrip("s") in ("umull", "smull"):
+        return lead(2), regs(ops[2:])
+    if b.rstrip("s") in ("umlal", "smlal") or b == "umaal":
+        return lead(2), regs(ops)
+    if b in ("movt", "bfi", "bfc"):                 # keep the destination's other bits: read it too
+        return lead(1), regs(ops)
+    return lead(1), regs(ops[1:])
+
+
+def dests(op, args):
+    """every core register the instruction writes (r0..r12, sp, lr, pc)"""
+    return effects(op, args)[0]
 
 
 def written(op, args):
@@ -193,42 +223,32 @@ def writes(op, args, reg):
 
 def reads(op, args, reg):
     """does the instruction read `reg` (e.g. "r2")"""
-    def has(s):
-        return re.search(r"\b%s\b" % reg, s) is not None
-    b, _ = split_op(op)
-    ops = operands(args)
-    if b.startswith(("pop", "ldm", "vldm", "vpop")):
-        return re.match(r"%s!?," % reg, args) is not None          # the base register only
-    if b.startswith(("push", "stm", "str", "vstr", "vstm", "vpush", "cmp", "cmn", "tst", "teq", "movt",
-                     "umlal", "smlal", "umaal")):
-        return has(args)                                             # every operand is a source
-    if b == "vmov":
-        d = dests(op, args)
-        return any(has(o) for o in ops[len(d):])                    # after the core destinations
-    if b.startswith("v") and re.match(r"[sd]\d", args):
-        return has(args)                                             # VFP destination: core registers are sources
-    if b.startswith(("umull", "smull", "ldrd", "ldrexd")):
-        return any(has(o) for o in ops[2:])                          # two destinations
-    return any(has(o) for o in ops[1:])                              # destination, sources
+    return reg in effects(op, args)[1]
 
 
 def sets_flags(op, args):
     """the instruction (when it executes) changes the condition flags: compares, S-suffixed ALU
-    ops, vmrs APSR_nzcv, msr of the flags, and calls (AAPCS: NZCV not preserved)"""
+    ops, vmrs / mrc to APSR_nzcv, msr, and calls (AAPCS: NZCV not preserved)"""
     b, _ = split_op(op)
-    if b in ("cmp", "cmn", "tst", "teq", "bl", "blx"):
+    if b in ("cmp", "cmn", "tst", "teq", "bl", "blx", "msr"):
         return True
     if re.fullmatch(r"(?:%s)s" % DP, b):
         return True
-    if b == "vmrs" and args.lower().startswith("apsr"):
-        return True
-    return b == "msr"
+    if b == "vmrs":
+        return args.lower().startswith("apsr")
+    return b == "mrc" and "apsr" in args.lower()
+
+
+def reads_flags(op, args):
+    """the instruction reads the flags: a condition, or a carry / APSR reader (adc, mrs, ..)"""
+    b, c = split_op(op)
+    return c is not None or b in FLAG_READERS or (b.endswith("s") and b[:-1] in FLAG_READERS)
 
 
 def flag_only(op, args):
-    """a flag-setting logical op (`orrs r3, r3, r6` / `ands` / `eors` / `bics` before `beq`): a test
-    whose register result is incidental. Arithmetic S ops (`adds`, `subs`, `muls`, shifts) keep
-    their value (`adds r2, r2, #1` passed as an argument); `movs` / `mvns` copies stay too."""
+    """a flag-setting logical op (`orrs r3, r3, r6` / `ands` / `eors` / `bics`): computed as a test
+    when its flags are read (Cfg.flags_read); arithmetic S ops (`adds`, `subs`, `muls`, shifts)
+    keep their value, and so do `movs` / `mvns` copies"""
     return re.fullmatch(r"(?:and|orr|eor|bic)s", split_op(op)[0]) is not None
 
 
@@ -266,234 +286,227 @@ def ends_flow(op, args):
     return jumps_away(op, args) and cond_of(op) is None
 
 
-def jump_table(cfg_ops, addrs, pos, i, word):
-    """indices of the targets of a switch at instruction i: `addls pc, pc, rX, lsl #2` followed by
-    a run of `b` instructions (the default first), or `ldrls pc, [pc, rX, lsl #2]` followed by
-    address words; a `cmp rX, #K` just before bounds it to K + 1 cases"""
-    op, args = cfg_ops[i]
-    m = (re.fullmatch(r"add" + COND, op) and re.match(r"pc,\s*pc,\s*(r\d+),\s*lsl #2$", args)) \
-        or (re.fullmatch(r"ldr" + COND, op) and re.match(r"pc,\s*\[pc,\s*(r\d+),\s*lsl #2\]$", args))
-    if not m:
+# --- switch tables
+TABLE = re.compile(r"pc,\s*pc,\s*(r\d+),\s*lsl #2$|pc,\s*\[pc,\s*(r\d+),\s*lsl #2\]$")
+CASES = {"cc": 0, "lt": 0, "ls": 1, "le": 1}   # cases for `cmp rX, #K` + condition: K + this
+
+
+def table_bound(ops, i, idx, targets):
+    """the number of cases of the switch at instruction i (index register idx) when a
+    `cmp idx, #K` that every path to it passes bounds it: walking back over instructions that
+    neither write idx nor set flags, none of them (nor the table) a branch target; else None"""
+    c = cond_of(ops[i][0])
+    if c not in CASES:
+        return None
+    for j in range(i - 1, max(-1, i - 17), -1):
+        if j + 1 in targets:
+            return None                          # entered from elsewhere: the cmp may be bypassed
+        op, args = ops[j]
+        m = re.fullmatch(r"(r\d+),\s*#(0x[0-9a-f]+|\d+)", args) if split_op(op) == ("cmp", None) else None
+        if m and m.group(1) == idx:
+            return int(m.group(2), 0) + CASES[c]
+        if ends_flow(op, args) or writes(op, args, idx) or sets_flags(op, args):
+            return None
+    return None
+
+
+def jump_table(ops, addrs, pos, i, word, targets=frozenset()):
+    """indices of the case targets of a switch at instruction i (pc + 8 is case 0; the default
+    is the fall-through): `addCC pc, pc, rX, lsl #2` + `b` slots, `ldrCC pc, [pc, rX, lsl #2]` +
+    address words. With a bound every slot is checked (an address outside the function is
+    skipped); without one the run of `b` slots / function-internal words is followed."""
+    op, args = ops[i]
+    b = split_op(op)[0]
+    m = TABLE.match(args) if b in ("add", "ldr") else None
+    if not m or (b == "add") != (m.group(1) is not None):
         return []
-    idx, bound = m.group(1), None
-    for j in range(i - 1, max(-1, i - 5), -1):
-        o, a = cfg_ops[j]
-        mc = re.fullmatch(r"(r\d+),\s*#(0x[0-9a-f]+|\d+)", a) if split_op(o) == ("cmp", None) else None
-        if mc and mc.group(1) == idx:
-            bound = int(mc.group(2), 0) + 1
-            break
-        if writes(o, a, idx) or sets_flags(o, a):
-            break
-    out = []
-    if op.startswith("add"):
-        j = i + 1
-        while j < len(cfg_ops) and cfg_ops[j][0] == "b" and (bound is None or j - i <= bound + 1):
+    idx = m.group(1) or m.group(2)
+    n = table_bound(ops, i, idx, targets)
+    slots = range(i + 2, min(len(ops), i + 2 + n)) if n is not None else None
+    if b == "add":
+        if slots is not None:
+            return list(slots)
+        out, j = [], i + 2
+        while j < len(ops) and ops[j][0] == "b":
             out.append(j)
             j += 1
-    else:
-        j = i + 2
-        while j < len(cfg_ops) and word(addrs[j]) in pos and (bound is None or j - i - 2 < bound):
-            out.append(pos[word(addrs[j])])
-            j += 1
+        return out
+    if slots is not None:
+        return [pos[word(addrs[j])] for j in slots if word(addrs[j]) in pos]
+    out, j = [], i + 2
+    while j < len(ops) and word(addrs[j]) in pos:
+        out.append(pos[word(addrs[j])])
+        j += 1
     return out
 
 
 class Cfg:
-    """basic blocks of one function: instructions in address order, with predecessor and
-    successor indices (calls do not end blocks; they are handled by the walks). Blocks not
-    reachable from the entry (literal-pool words decoded as instructions, dead code) are in no
-    predecessor list and not in `live`."""
+    """the instruction graph of one function. outcomes(j): [(executed?, successors)]; fin[j]: the
+    NZCV states possible before instruction j on some path from the entry (0: unreachable)."""
 
     def __init__(self, dis, start, end):
         self.addrs = dis.range(start, end)
         self.ops = [dis.ins[a] for a in self.addrs]
         self.pos = {a: i for i, a in enumerate(self.addrs)}
-        n = len(self.addrs)
-        lead = {0}
-        self.tables = tables = {}
-        for i, (op, args) in enumerate(self.ops):
-            t = branch_target(op, args)
-            if t is not None and t in self.pos:
-                lead.add(self.pos[t])
-            jt = jump_table(self.ops, self.addrs, self.pos, i, lambda a: dis.word.get(a))
+        n = len(self.ops)
+        targets = {self.pos[t] for t in (branch_target(*o) for o in self.ops) if t in self.pos}
+        self.tables = {}
+        for i in range(n):
+            jt = jump_table(self.ops, self.addrs, self.pos, i, lambda a: dis.word.get(a), targets)
             if jt:
                 self.tables[i] = jt
-                lead.update(jt)
-            if (t is not None or jt or ends_flow(op, args) or is_indirect(op, args)) and i + 1 < n:
-                lead.add(i + 1)
-        self.lead = sorted(lead)
-        self.block_of = [0] * n
-        for b, s in enumerate(self.lead):
-            e = self.lead[b + 1] if b + 1 < len(self.lead) else n
-            for i in range(s, e):
-                self.block_of[i] = b
-        self.succ = [[] for _ in self.lead]
-        self.pred = [[] for _ in self.lead]
-        for b, s in enumerate(self.lead):
-            e = (self.lead[b + 1] if b + 1 < len(self.lead) else n) - 1
-            op, args = self.ops[e]
-            t = branch_target(op, args)
-            if t is not None and t in self.pos:
-                self.succ[b].append(self.block_of[self.pos[t]])
-            if not ends_flow(op, args) and e + 1 < n:
-                self.succ[b].append(b + 1)
-            for j in tables.get(e, ()):
-                self.succ[b].append(self.block_of[j])
-        self.live = live = {0}
-        todo = [0]
-        while todo:
-            for x in self.succ[todo.pop()]:
-                if x not in live:
-                    live.add(x)
-                    todo.append(x)
-        for b, ss in enumerate(self.succ):
-            if b in live:
-                for x in ss:
-                    self.pred[x].append(b)
-        # the entry segment of a block: up to and including its first flag-setting instruction,
-        # where the facts of the edge taken into the block still hold
-        self.first_setter = []
-        for b in range(len(self.lead)):
-            s, e = self.block_range(b)
-            self.first_setter.append(next((k for k in range(s, e) if sets_flags(*self.ops[k])), e))
+        self.out = [self._outcomes(j) for j in range(n)]
+        self.preds = [[] for _ in range(n)]
+        for j, outs in enumerate(self.out):
+            for ex, succ in outs:
+                for k in succ:
+                    self.preds[k].append((j, ex))
+        self.fin = [0] * n
+        if n:
+            self.fin[0] = ALL
+            work = [0]
+            while work:
+                j = work.pop()
+                for ex, succ in self.out[j]:
+                    m = self.after(j, self.fin[j], ex)
+                    for k in succ if m else ():
+                        if m & ~self.fin[k]:
+                            self.fin[k] |= m
+                            work.append(k)
 
-    def block_range(self, b):
-        s = self.lead[b]
-        e = self.lead[b + 1] if b + 1 < len(self.lead) else len(self.addrs)
-        return s, e
-
-    def edge_cond(self, p, b):
-        """the condition known to hold on the edge p -> b (a conditional branch taken, or the
-        fall-through of a conditional jump), or None"""
-        e = self.block_range(p)[1] - 1
-        op, args = self.ops[e]
-        c = cond_of(op)
-        if c is None or e in self.tables:
-            return None
+    def _outcomes(self, j):
+        op, args = self.ops[j]
         t = branch_target(op, args)
-        taken = t is not None and t in self.pos and self.block_of[self.pos[t]] == b
-        fall = e + 1 < len(self.ops) and self.block_of[e + 1] == b
-        if taken and not fall:
-            return c
-        if fall and not taken and jumps_away(op, args):
-            return NEG[c]
-        return None
-
-    def succs(self, k):
-        op, args = self.ops[k]
-        out = []
-        t = branch_target(op, args)
-        if t is not None and t in self.pos:
-            out.append(self.pos[t])
-        out += self.tables.get(k, [])
-        if not ends_flow(op, args) and k + 1 < len(self.ops):
-            out.append(k + 1)
+        jump = ([self.pos[t]] if t in self.pos else []) + self.tables.get(j, [])
+        fall = [j + 1] if j + 1 < len(self.ops) else []
+        out = [(True, jump + ([] if jumps_away(op, args) else fall))]
+        if cond_of(op) is not None:
+            out.append((False, fall))
         return out
+
+    def after(self, j, states, executed):
+        """the states after instruction j from `states` before it, on one outcome"""
+        op, args = self.ops[j]
+        m = cmask(cond_of(op))
+        if not executed:
+            return states & ~m
+        return ALL if states & m and sets_flags(op, args) else states & m
+
+    def before(self, j, need, executed):
+        """the states before instruction j that lead to the states `need` after it on one outcome"""
+        op, args = self.ops[j]
+        m = cmask(cond_of(op))
+        if not executed:
+            return self.fin[j] & ~m & need
+        return self.fin[j] & m & (ALL if sets_flags(op, args) else need)
+
+    def feasible(self, i):
+        """instruction i executes on some path from the entry"""
+        return self.fin[i] & cmask(cond_of(self.ops[i][0])) != 0
 
     def reaching(self, i, reg):
-        """the writes of `reg` reaching instruction i: a set of instruction indices, plus None when a
-        path reaches a call (r1..r3 clobbered) or the function entry without a write. Path state:
-        `after` = condition facts holding after instruction k, `entry` = the facts of the chosen
-        edge into the block (valid up to its first flag setter), `via` = that predecessor."""
-        out, seen = set(), set()
-        c0 = cond_of(self.ops[i][0])
-        stack = [(self.block_of[i], i - 1, frozenset([c0] if c0 else ()), None, None)]
+        """the writes of `reg` reaching instruction i (executed): a set of instruction indices, plus
+        None when a feasible path reaches a call (r1..r3 clobbered) or the function entry without
+        a write"""
+        out = set()
+        start = (i, self.fin[i] & cmask(cond_of(self.ops[i][0])))
+        if not start[1]:
+            return out
+        seen, stack = {start}, [start]
         while stack:
-            b, k, after, entry, via = stack.pop()
-            s, e = self.block_range(b)
-            fs = self.first_setter[b]
-            if via is None and k <= fs:
-                # the entry segment (up to the first flag setter): choose the edge into the block;
-                # its facts hold before every instruction up to fs, the facts after k as well when
-                # k < fs (no setter between), so an edge contradicting them is not a path
-                if s == 0 or not self.pred[b]:
-                    stack.append((b, k, after, frozenset(), -1))
-                for p in self.pred[b]:
-                    ec = self.edge_cond(p, b)
-                    en = frozenset([ec] if ec else ())
-                    if k >= fs or consistent(after, en):
-                        stack.append((b, k, after, en, p))
-                continue
-            done = False
-            while k >= s:
-                op, args = self.ops[k]
-                c = cond_of(op)
-                setter = sets_flags(op, args)
-                before = (entry if entry is not None and k <= fs else frozenset()) | (after if not setter else frozenset())
-                ex = executes(c, before)
-                if ex is False:
-                    k -= 1
+            k, need = stack.pop()
+            if k == 0:
+                out.add(None)                    # the function entry: incoming registers
+            for j, ex in self.preds[k]:
+                st = self.before(j, need, ex)
+                if not st:
                     continue
-                call = is_call(op, args)
-                if (call and reg in CLOBBER) or writes(op, args, reg):
-                    out.add(None if call and reg != "r0" else k)
-                    if ex:
-                        done = True
-                        break
-                    after = after | {NEG[c]}             # the path on which it did not execute
-                elif jumps_away(op, args) and k != e - 1:   # (the block's own last branch is the edge taken)
-                    if ex:
-                        done = True                      # a block-internal exit taken: not on a path to i
-                        break
-                    after = after | {NEG[c]}
-                elif setter:
-                    after = frozenset()
-                k -= 1
-                if via is None and k <= fs:
-                    stack.append((b, k, after, entry, via))
-                    done = True
-                    break
-            if done:
-                continue
-            if via == -1:
-                out.add(None)                            # the function entry (incoming registers) / unknown predecessor
-            elif via is not None:
-                nf = after | (entry or frozenset())
-                key = (via, nf)
-                if key not in seen:
-                    seen.add(key)
-                    stack.append((via, self.block_range(via)[1] - 1, nf, None, None))
+                op, args = self.ops[j]
+                if ex:
+                    call = is_call(op, args)
+                    if (call and reg in CLOBBER) or writes(op, args, reg):
+                        out.add(None if call and reg != "r0" else j)
+                        continue
+                if (j, st) not in seen:
+                    seen.add((j, st))
+                    stack.append((j, st))
         return out
+
+    def flags_read(self, d):
+        """are the flags the (executed) instruction d sets read before being set again?"""
+        seen, stack = set(), [k for ex, succ in self.out[d] if ex for k in succ]
+        while stack:
+            k = stack.pop()
+            if k in seen:
+                continue
+            seen.add(k)
+            op, args = self.ops[k]
+            if reads_flags(op, args):
+                return True
+            if not sets_flags(op, args):
+                stack += [s for _, succ in self.out[k] for s in succ]
+        return False
 
     def other_consumer(self, d, reg, target, within=None, depth=0):
         """is the value the write at index d puts in `reg` read by something other than a call on a
-        path from d to the call at `target` (within=None), or within the region `within` (a copy's
-        reads, on the paths of the value it copies)? A `mov rA, reg` copy into another argument
-        register is followed through rA instead (`mov r2, #1; mov r1, r2`: both arguments; `mov r3,
-        #0; movlt r0, r3; str r0, [..]`: a data use)."""
+        feasible path from d to the call at `target` (within=None), or at an instruction of
+        `within` (a copy's reads, on the paths of the value it copies)? A `mov rA, reg` copy into
+        another argument register is followed through rA instead (`mov r2, #1; mov r1, r2`: both
+        arguments; `mov r3, #0; movlt r0, r3; str r0, [..]`: a data use)."""
         if depth > 4:
             return True
-        region, edges, stack = set(), {}, list(self.succs(d))
+        # the states (instruction, NZCV states before it) the value lives through; per state the
+        # successors of its executed and skipped outcomes, and whether the executed one reads reg
+        live = self.after(d, self.fin[d], True)
+        start = [(k, live) for ex, succ in self.out[d] if ex for k in succ]
+        succ_of, reading, hit = {}, set(), set()
+        stack = list(start)
         while stack:
-            k = stack.pop()
-            if k in region:
+            s = stack.pop()
+            if s in succ_of:
                 continue
-            region.add(k)
+            k, st = s
+            succ_of[s] = []
             op, args = self.ops[k]
-            if k == target or is_call(op, args) or is_indirect(op, args) \
-                    or (writes(op, args, reg) and cond_of(op) is None):
-                edges[k] = []                    # consumed by a call / overwritten: the value ends here
-                continue
-            edges[k] = self.succs(k)
-            stack.extend(edges[k])
+            if k == target:
+                if self.after(k, st, True):
+                    hit.add(s)                   # the call executes with the value
+                if cond_of(op) is None:
+                    continue
+            for ex, succ in self.out[k]:
+                nst = self.after(k, st, ex)
+                if not nst or (ex and k == target):
+                    continue
+                if ex:
+                    if is_call(op, args) or is_indirect(op, args):
+                        continue                 # an argument consumer; r1..r3 dead after it
+                    if reads(op, args, reg):
+                        reading.add(s)
+                    if writes(op, args, reg):
+                        continue                 # overwritten
+                    succ_of[s] += [(x, nst, True) for x in succ]
+                else:
+                    succ_of[s] += [(x, nst, False) for x in succ]
+                stack += [(x, nst) for x in succ]
         if within is None:
-            on = {target} if target in region else set()
+            on = set(hit)
             grew = True
             while grew:
                 grew = False
-                for k in region:
-                    if k not in on and any(x in on for x in edges[k]):
-                        on.add(k)
+                for s, ss in succ_of.items():
+                    if s not in on and any((x, st) in on for x, st, _ in ss):
+                        on.add(s)
                         grew = True
+            consumers = [s for s in reading if any(e and (x, st) in on for x, st, e in succ_of[s])]
+            region = {k for k, _ in on}
         else:
-            on = region & within
-        for k in sorted(on):
+            consumers = [s for s in reading if s[0] in within]
+            region = within
+        for k, _ in sorted(consumers):
             op, args = self.ops[k]
-            if k == target or is_call(op, args) or is_indirect(op, args) or not reads(op, args, reg):
-                continue
             m = re.fullmatch(r"r([0-3]),\s*(r\d+)", args)
-            if re.fullmatch(r"mov" + COND, op) and m and m.group(2) == reg and m.group(1) != reg[1:] \
-                    and not self.other_consumer(k, "r" + m.group(1), target, within if within is not None else on, depth + 1):
+            if split_op(op)[0] == "mov" and m and m.group(2) == reg and m.group(1) != reg[1:] \
+                    and not self.other_consumer(k, "r" + m.group(1), target, region, depth + 1):
                 continue
             return True
         return False
@@ -514,26 +527,28 @@ class Cfg:
         return out
 
     def const(self, i, reg):
+        """the signed 32-bit constant every reaching write (`mov` / `mvn reg, #imm`) gives reg"""
         vals = set()
         for d in self.reaching(i, reg):
             if d is None:
                 return None
             op, args = self.ops[d]
-            m = split_op(op)[0] in ("mov", "mvn") and re.fullmatch(r"r\d+,\s*#(-?(?:0x[0-9a-f]+|\d+))", args)
+            b = split_op(op)[0]
+            m = b in ("mov", "mvn") and re.fullmatch(r"r\d+,\s*#(-?(?:0x[0-9a-f]+|\d+))", args)
             if not m:
                 return None
             v = int(m.group(1), 0)
-            vals.add(~v if op.startswith("mvn") else v)
+            vals.add(s32(~v if b == "mvn" else v))
         return vals.pop() if len(vals) == 1 else None
 
 
 def arm_sites(dis, eu, end):
     """[(addr, number of argument registers set up, target table offset or None, r1 constant or None)]
-    for every indirect call in a reachable block of EU eu..end"""
+    for every feasible indirect call in EU eu..end"""
     cfg = Cfg(dis, eu, end)
     sites = []
     for i, (op, args) in enumerate(cfg.ops):
-        if not is_indirect(op, args) or cfg.block_of[i] not in cfg.live:
+        if not is_indirect(op, args) or not cfg.feasible(i):
             continue
         chain = cfg.chain(i, args)
         live = set()
@@ -543,7 +558,8 @@ def arm_sites(dis, eu, end):
             defs = cfg.reaching(i, r)
             if not defs or None in defs:
                 continue
-            if any(d in chain or flag_only(*cfg.ops[d]) or cfg.other_consumer(d, r, i) for d in defs):
+            if any(d in chain or (flag_only(*cfg.ops[d]) and cfg.flags_read(d)) or cfg.other_consumer(d, r, i)
+                   for d in defs):
                 continue
             live.add(int(r[1]))
         if args in ARGS[1:]:
@@ -560,6 +576,7 @@ def arm_sites(dis, eu, end):
     return sites
 
 
+# --- the Ghidra side
 def split_args(s):
     depth, cur, outl = 0, "", []
     for ch in s:
@@ -582,18 +599,24 @@ def literal(s):
     m = re.fullmatch(r"(-?)(0x[0-9a-fA-F]+|\d+)[uUlL]*", s)
     if not m:
         return None
-    v = int(m.group(2), 0) * (-1 if m.group(1) else 1)
-    return v - (1 << 32) if v >= 1 << 31 else v
+    return s32(int(m.group(2), 0) * (-1 if m.group(1) else 1))
 
 
-CALL = re.compile(r"\(\*+\(code \*+\)\s*")
+def strip_comments(text):
+    """C comments replaced by a space; string and character literals kept"""
+    return re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*.*?\*/|//[^\n]*',
+                  lambda m: m.group(0) if m.group(0)[0] in "\"'" else " ", text, flags=re.S)
+
+
+CALL = re.compile(r"\(\*+\(code\s*\*+\)\s*")
 
 
 def ghidra_sites(text):
     """[(argument count, call text, table offset or None, second-argument literal or None)]: the
     `(**(code **)(..))(..)` / `(*(code *)..)(..)` calls, and calls through a variable declared
     `code *pcVarN` (`(*pcVar13)(piVar3,0)`: the member-function-pointer calls, EU 13A960; their
-    table offset is unknown)"""
+    table offset is unknown). Comments are not code."""
+    text = strip_comments(text)
     res = []
     fnvars = set(re.findall(r"\bcode\s*\*\s*(\w+)\s*;", text))
     calls = list(CALL.finditer(text))
@@ -613,7 +636,7 @@ def ghidra_sites(text):
                     break
             i += 1
         j = i + 1
-        while j < len(text) and text[j] in " \n":
+        while j < len(text) and text[j].isspace():
             j += 1
         if j >= len(text) or text[j] != "(":
             continue
@@ -628,7 +651,7 @@ def ghidra_sites(text):
                     break
             k += 1
         callee = text[mm.end():i]
-        mo = re.match(r"\(\*.*\+ (0x[0-9a-f]+|\d+)\)$", callee.strip()) or None
+        mo = re.match(r"\(\*.*\+\s*(0x[0-9a-f]+|\d+)\)$", callee.strip(), re.S) or None
         off = int(mo.group(1), 0) if mo else (0 if re.match(r"\*\w+$", callee.strip()) else None)
         if mm.re is not CALL:
             off = None                           # (*pcVarN)(..): a function pointer variable
@@ -640,16 +663,17 @@ def ghidra_sites(text):
 
 def match_sites(arm, ghidra):
     """[(arm site, ghidra site)] candidate pairs: the ARM sets more argument registers than the
-    Ghidra call passes. Returns (candidates, number of offset groups with unequal site counts)."""
+    Ghidra call passes. Returns (candidates, number of offset groups with unequal site counts,
+    one-sided groups included)."""
     cands, n_len = [], 0
     for o in sorted({x[2] for x in arm} | {x[2] for x in ghidra}, key=lambda v: (v is None, v or 0)):
         ao = [x for x in arm if x[2] == o]
         go = [x for x in ghidra if x[2] == o]
+        unequal = len(ao) != len(go)
+        n_len += unequal
         if not ao or not go:
             continue
-        unequal = len(ao) != len(go)
         widest = max(go, key=lambda y: y[0])    # the group's widest Ghidra call, before any pairing
-        n_len += unequal
         pairs = []
         # 1. the same r1 constant on both sides, unique within the group on both sides
         for a in list(ao):

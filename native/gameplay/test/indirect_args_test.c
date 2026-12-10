@@ -38,9 +38,12 @@ static __attribute__((noinline)) struct poison2 poison(void) {
     return r;
 }
 
-/* the vtable +0xAC receiver, +0x98 tail target */
+/* the vtable +0xAC receivers, each with its caller's function type (003103B4: albw_anim_fn, the
+ * walk template: albw_npc_anim_fn), and the +0x98 tail target */
 static int n_anim; static uint32_t a_self; static int32_t a_anim, a_arg;
-static void anim_stub(char *self, int32_t anim, int32_t arg) { n_anim++; a_self = W(self); a_anim = anim; a_arg = arg; }
+static void anim_record(uint32_t self, int32_t anim, int32_t arg) { n_anim++; a_self = self; a_anim = anim; a_arg = arg; }
+static void anim_stub_shop(int *self, int32_t anim, int32_t arg) { anim_record(W(self), anim, arg); }
+static void anim_stub_npc(char *self, int32_t anim, int32_t arg) { anim_record(W(self), anim, arg); }
 static int n_step; static uint32_t s_self;
 static uint32_t step_stub(char *self) { n_step++; s_self = W(self); return 0x5A5A0098u; }
 
@@ -103,10 +106,11 @@ static void walk(uint32_t (*fn)(char *), char *o, uint8_t k857, int8_t s85c, uin
 }
 
 int main(void) {
-    char *vt = lowalloc(0x100);
-    for (int off = 0; off < 0x100; off += 4) FLD(vt, off, uint32_t) = SENT;
-    FLD(vt, 0xAC, uint32_t) = W(anim_stub);
-    FLD(vt, 0x98, uint32_t) = W(step_stub);
+    char *vt = lowalloc(0x100), *npc_vt = lowalloc(0x100);
+    for (int off = 0; off < 0x100; off += 4) FLD(vt, off, uint32_t) = FLD(npc_vt, off, uint32_t) = SENT;
+    FLD(vt, 0xAC, uint32_t) = W(anim_stub_shop);
+    FLD(npc_vt, 0xAC, uint32_t) = W(anim_stub_npc);
+    FLD(npc_vt, 0x98, uint32_t) = W(step_stub);
 
     /* Mother Maiamai: the actor list [*DAT_003105b0 + 0x3DBC0, + 0x3DBC8) holds an accepted actor,
      * a null entry, a rejected actor and a second accepted actor */
@@ -147,7 +151,7 @@ int main(void) {
 
     /* NPC walk-enter template */
     char *n = lowalloc(0x1000), *single = lowalloc(0x1000);
-    FLD(n, 0, uint32_t) = W(vt); FLD(n, 4, uint32_t) = SENT;
+    FLD(n, 0, uint32_t) = W(npc_vt); FLD(n, 4, uint32_t) = SENT;
     data_007124F0[0] = W(single);
     FLD(n, 0x3E8, uint32_t) = 0xE3E8E3E8u; FLD(n, 0x8B4, float) = 1.25f; FLD(n, 0x8B8, float) = 2.5f;
     rnd_val = 0x80000000u;                                          /* timer 150 + 75 */

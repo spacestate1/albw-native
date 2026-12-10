@@ -393,9 +393,234 @@ class Predicates(unittest.TestCase):
                          [("mvn", "ge"), ("teq", None), ("b", "ls"), ("bl", None), ("bl", "ls"),
                           ("vcmpe", "ls"), ("ldrsh", "eq"), ("stmdb", "vs"), ("mls", None), ("smlal", None),
                           ("mov", "cs"), ("usub16", "mi")])
-        self.assertIs(ias.executes("ge", {"gt"}), True)
-        self.assertIs(ias.executes("lt", {"gt"}), False)
-        self.assertIsNone(ias.executes("ge", {"eq"}))
+        self.assertIs(ias.executes("ge", ias.MASK["gt"]), True)
+        self.assertIs(ias.executes("lt", ias.MASK["gt"]), False)
+        self.assertIsNone(ias.executes("ge", ias.MASK["eq"]))
+
+
+class FlagStates(unittest.TestCase):
+    """the possible NZCV states as an exact mask (Sol round 2, finding 1)"""
+
+    def test_condition_masks(self):
+        m = ias.MASK
+        self.assertEqual(m["ge"] & m["ne"], m["gt"])
+        self.assertEqual(m["lt"] | m["eq"], m["le"])
+        self.assertEqual(m["cs"] & m["ne"], m["hi"])
+        for a, b in (("eq", "ne"), ("cs", "cc"), ("mi", "pl"), ("vs", "vc"), ("hi", "ls"), ("ge", "lt"), ("gt", "le")):
+            self.assertEqual(m[a] ^ m[b], ias.ALL, a)
+
+    def test_skipped_flag_setter_keeps_the_states(self):
+        # on the EQ fall-through of `bne` the `cmnne` never runs: the flags are still EQ, so moveq
+        # always writes r2
+        _, cands = scan("""
+5000: push {r4, lr}
+5004: mov r4, r0
+5008: cmp r1, #0
+500c: bne 0x5030
+5010: cmnne r1, #1
+5014: moveq r2, #7
+5018: ldr r0, [r4]
+501c: ldr r3, [r0, #0x10]
+5020: mov r1, #1
+5024: mov r0, r4
+5028: blx r3
+502c: pop {r4, pc}
+5030: pop {r4, pc}
+""", 0x5000, 0x5034, ONE_ARG)
+        self.assertEqual(cands, [(0x5028, 3, 2)])
+
+    def test_constant_survives_a_skipped_flag_setter(self):
+        # EQ path: `cmpne` is skipped, so `movne r1, #6` never runs and r1 is 4
+        arm, _ = scan("""
+5100: push {r4, lr}
+5104: mov r4, r0
+5108: ldr r0, [r4]
+510c: ldr r3, [r0, #0xac]
+5110: cmp r2, #0
+5114: bne 0x5134
+5118: mov r1, #4
+511c: cmpne r2, #3
+5120: movne r1, #6
+5124: mov r2, #0
+5128: mov r0, r4
+512c: blx r3
+5130: pop {r4, pc}
+5134: pop {r4, pc}
+""", 0x5100, 0x5138, ONE_ARG)
+        self.assertEqual(arm, [(0x512C, 3, 0xAC, 4)])
+
+    def test_ge_and_ne_give_gt(self):
+        # after `blt exit; beq exit` the flags are GE and NE, i.e. GT: movgt always writes r2
+        _, cands = scan("""
+5200: push {r4, lr}
+5204: mov r4, r0
+5208: cmp r1, #0
+520c: blt 0x5234
+5210: beq 0x5234
+5214: movgt r2, #0
+5218: ldr r0, [r4]
+521c: ldr r3, [r0, #0x10]
+5220: mov r1, #1
+5224: mov r0, r4
+5228: blx r3
+522c: pop {r4, pc}
+5230: pop {r4, pc}
+5234: pop {r4, pc}
+""", 0x5200, 0x5238, ONE_ARG)
+        self.assertEqual(cands, [(0x5228, 3, 2)])
+
+    def test_predicated_return_ends_the_path(self):
+        # finding 4: on the EQ path `bxeq lr` always returns, so the call after it never runs
+        arm, cands = scan("""
+5300: push {r4, lr}
+5304: mov r4, r0
+5308: cmp r1, #0
+530c: bne 0x5330
+5310: bxeq lr
+5314: ldr r0, [r4]
+5318: ldr r3, [r0, #0x10]
+531c: mov r2, #0
+5320: mov r1, #1
+5324: mov r0, r4
+5328: blx r3
+532c: pop {r4, pc}
+5330: pop {r4, pc}
+""", 0x5300, 0x5334, ONE_ARG)
+        self.assertEqual(arm, [])
+        self.assertEqual(cands, [])
+
+
+class Switches(unittest.TestCase):
+    """switch bounds from a dominating compare (Sol round 2, finding 2)"""
+
+    def test_lo_bound_of_zero_has_no_cases(self):
+        # `cmp r1, #0; addlo`: r1 < 0 unsigned never holds, so no case runs and the call is dead
+        arm, _ = scan("""
+6000: push {r4, lr}
+6004: mov r4, r0
+6008: mov r2, #7
+600c: cmp r1, #0
+6010: addlo pc, pc, r1, lsl #2
+6014: b 0x6040
+6018: b 0x6024
+601c: b 0x6040
+6020: 00000000 andeq r0, r0, r0
+6024: ldr r0, [r4]
+6028: ldr r3, [r0, #0x10]
+602c: mov r1, #1
+6030: mov r0, r4
+6034: blx r3
+6038: pop {r4, pc}
+603c: 00000000 andeq r0, r0, r0
+6040: pop {r4, pc}
+""", 0x6000, 0x6044, ONE_ARG)
+        self.assertEqual(arm, [])
+
+    def test_bypassed_compare_does_not_bound(self):
+        # `beq` enters the table without the `cmp r1, #0`: r1 is unbounded there, case 1 runs
+        _, cands = scan("""
+6100: push {r4, lr}
+6104: mov r4, r0
+6108: mov r2, #7
+610c: cmp r0, #5
+6110: beq 0x6118
+6114: cmp r1, #0
+6118: addls pc, pc, r1, lsl #2
+611c: b 0x6144
+6120: b 0x6144
+6124: b 0x612c
+6128: 00000000 andeq r0, r0, r0
+612c: ldr r0, [r4]
+6130: ldr r3, [r0, #0x10]
+6134: mov r1, #1
+6138: mov r0, r4
+613c: blx r3
+6140: pop {r4, pc}
+6144: pop {r4, pc}
+""", 0x6100, 0x6148, ONE_ARG)
+        self.assertEqual(cands, [(0x613C, 3, 2)])
+
+    LDR_TABLE = """
+6200: push {r4, lr}
+6204: mov r4, r0
+6208: mov r2, #7
+620c: cmp r1, #2
+6210: ldr r0, [r4]
+6214: ldr r3, [r0, #0x10]
+6218: mov r12, #1
+621c: str r12, [r4, #4]
+6220: ldrlo pc, [pc, r1, lsl #2]
+6224: b 0x6250
+6228: 00006234 andeq r6, r0, r4, lsr r2
+622c: 00006234 andeq r6, r0, r4, lsr r2
+6230: 00006240 andeq r6, r0, r0, asr #4
+6234: mov r1, #1
+6238: mov r0, r4
+623c: pop {r4, pc}
+6240: mov r1, #1
+6244: mov r0, r4
+6248: blx r3
+624c: pop {r4, pc}
+6250: pop {r4, pc}
+"""
+
+    def test_compare_five_instructions_before_the_table(self):
+        # EU 112D88 shape: `cmp r3, #16` five instructions before `ldrlo pc, [..]`; with K = 2 the
+        # address-like word at 6230 (code after the table) is no third case, so 6240 is dead
+        cfg = ias.Cfg(dis(self.LDR_TABLE), 0x6200, 0x6254)
+        self.assertEqual(cfg.tables[cfg.pos[0x6220]], [cfg.pos[0x6234], cfg.pos[0x6234]])
+        self.assertEqual(scan(self.LDR_TABLE, 0x6200, 0x6254, ONE_ARG)[0], [])
+
+    def test_bounded_table_skips_an_external_word(self):
+        # case 0 jumps out of the function (a word outside it), case 1 into it
+        listing = self.LDR_TABLE.replace("6228: 00006234", "6228: 00009000").replace("622c: 00006234", "622c: 00006240")
+        cfg = ias.Cfg(dis(listing), 0x6200, 0x6254)
+        self.assertEqual(cfg.tables[cfg.pos[0x6220]], [cfg.pos[0x6240]])
+        self.assertEqual(scan(listing, 0x6200, 0x6254, ONE_ARG)[1], [(0x6248, 3, 2)])
+
+
+class Consumers(unittest.TestCase):
+    """other readers of a write, on feasible paths only (Sol round 2, finding 3)"""
+
+    def test_store_after_a_skipped_conditional_call_is_a_consumer(self):
+        # EQ path: `blne` never runs, so the `str r2` after it reads the value on the way to the call
+        _, cands = scan("""
+7000: push {r4, lr}
+7004: mov r4, r0
+7008: ldr r0, [r4]
+700c: ldr r3, [r0, #0x10]
+7010: cmp r1, #0
+7014: mov r2, #0
+7018: bne 0x7034
+701c: blne 0x9000
+7020: str r2, [r4, #0x20]
+7024: mov r1, #1
+7028: mov r0, r4
+702c: blx r3
+7030: pop {r4, pc}
+7034: pop {r4, pc}
+""", 0x7000, 0x7038, ONE_ARG)
+        self.assertEqual(cands, [])
+
+    def test_never_executed_store_is_no_consumer(self):
+        # NE path: `streq` never runs, so r2 = 0 reaches the call unread
+        _, cands = scan("""
+7100: push {r4, lr}
+7104: mov r4, r0
+7108: ldr r0, [r4]
+710c: ldr r3, [r0, #0x10]
+7110: cmp r1, #0
+7114: mov r2, #0
+7118: beq 0x7134
+711c: streq r2, [r4, #0x20]
+7120: mov r1, #1
+7124: mov r0, r4
+7128: blx r3
+712c: pop {r4, pc}
+7130: pop {r4, pc}
+7134: pop {r4, pc}
+""", 0x7100, 0x7138, ONE_ARG)
+        self.assertEqual(cands, [(0x7128, 3, 2)])
 
 
 class Decoding(unittest.TestCase):
@@ -412,6 +637,32 @@ class Decoding(unittest.TestCase):
             self.assertEqual(ias.dests(op, args), want, (op, args))
         self.assertFalse(ias.reads("vmov", "r1, r2, d0", "r2"))
         self.assertTrue(ias.reads("vmov", "d0, r1, r2", "r2"))
+
+    def test_coprocessor_and_exclusive_effects(self):
+        # finding 5: mrrc writes both core registers, mrc its Rt (or the flags), strex its status
+        self.assertEqual(ias.dests("mrrc", "p15, #0x0, r0, r1, c2"), {"r0", "r1"})
+        self.assertEqual(ias.dests("mrc", "p15, #0x0, r2, c13, c0, #0x3"), {"r2"})
+        self.assertFalse(ias.reads("mrc", "p15, #0x0, r2, c13, c0, #0x3", "r2"))
+        self.assertEqual(ias.dests("mrc", "p14, #0x0, apsr_nzcv, c0, c1, #0x0"), set())
+        self.assertTrue(ias.sets_flags("mrc", "p14, #0x0, apsr_nzcv, c0, c1, #0x0"))
+        self.assertFalse(ias.sets_flags("mrc", "p15, #0x0, r2, c13, c0, #0x3"))
+        self.assertEqual(ias.dests("strex", "r0, r1, [r2]"), {"r0"})
+        self.assertEqual([ias.reads("strex", "r0, r1, [r2]", r) for r in ("r0", "r1", "r2")], [False, True, True])
+
+    def test_logical_s_op_with_unread_flags_is_a_value(self):
+        # finding 5: `ands r2, r4, #7` right before the call: nothing reads its flags (the call
+        # sets them), so r2 is the value it computes
+        _, cands = scan("""
+3f00: push {r4, lr}
+3f04: ldr r0, [r4]
+3f08: ldr r12, [r0, #0x10]
+3f0c: ands r2, r4, #7
+3f10: mov r1, #1
+3f14: mov r0, r4
+3f18: blx r12
+3f1c: pop {r4, pc}
+""", 0x3F00, 0x3F20, ONE_ARG)
+        self.assertEqual(cands, [(0x3F18, 3, 2)])
 
     def test_vmov_pair_sets_r2(self):
         _, cands = scan("""
@@ -569,6 +820,36 @@ class SwitchAndParsing(unittest.TestCase):
         self.assertEqual([(n, o, c) for n, _, o, c in g], [(1, None, None), (2, None, 0), (2, 0xAC, 4)])
         cands, _ = ias.match_sites([(0x13A960, 2, None, 0)], g)
         self.assertEqual(cands, [])
+
+    def test_signed_constants(self):
+        # finding 6: `mvn r1, #0x80000000` is 0x7fffffff; both sides as signed 32-bit values
+        arm, cands = scan("""
+8000: push {r4, lr}
+8004: ldr r0, [r4]
+8008: ldr r3, [r0, #0xac]
+800c: mvn r1, #0x80000000
+8010: mov r2, #0
+8014: mov r0, r4
+8018: blx r3
+801c: pop {r4, pc}
+""", 0x8000, 0x8020, "void f(int *p) { (**(code **)(*p + 0xac))(p,0x7fffffff,0); }")
+        self.assertEqual(arm, [(0x8018, 3, 0xAC, 0x7FFFFFFF)])
+        self.assertEqual(cands, [])
+        self.assertEqual([ias.literal(x) for x in ("0xffffffff", "-1", "0x80000000", "2147483647U")],
+                         [-1, -1, -0x80000000, 0x7FFFFFFF])
+
+    def test_one_sided_groups_count_as_unequal(self):
+        # finding 8: an ARM-only and a Ghidra-only offset group are two groups with unequal counts
+        _, n_len = ias.match_sites([(0x10, 3, 0xAC, None)], [(1, "(**(code **)(*p + 0x98))(p)", 0x98, None)])
+        self.assertEqual(n_len, 2)
+
+    def test_comments_and_whitespace(self):
+        # finding 8: a commented-out call is no site; tabs / newlines inside a call are whitespace
+        text = ("/* (**(code **)(*p + 0xac))(p,4,0); */\n// (**(code **)(*p + 0x98))(p);\n"
+                "code\t*pcVar1;\n(**(code\t**)(*p +\t0xac))\t(p,\n4);\n(*pcVar1)\t(p,0);\n"
+                "s = \"/* not a comment */\"; (**(code **)*q)(q);")
+        g = ias.ghidra_sites(text)
+        self.assertEqual([(n, o, c) for n, _, o, c in g], [(2, 0xAC, 4), (2, None, 0), (1, 0, None)])
 
     def test_import_has_no_side_effects(self):
         self.assertTrue(callable(ias.main))
