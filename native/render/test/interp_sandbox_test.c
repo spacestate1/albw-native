@@ -66,7 +66,7 @@
  *  24. closure re-check: a rejected first bind of every fresh name the interpolation paths bind (scan-out texture /
  *      framebuffer, staging buffer, replay VAO or no VAO name, H3D index buffer, combined framebuffer) writes
  *      nothing through what stays bound; a surface without a framebuffer never touches framebuffer 0 and is never
- *      captured. No FBO attachment is ever re-pointed (g_reattach).
+ *      captured; a foreign sampler bound at capture open or inside the capture: not captured. No FBO attachment is ever re-pointed (g_reattach).
  */
 #define _GNU_SOURCE
 #include "../render.h"
@@ -3372,6 +3372,46 @@ static void test_rc_surface_no_fbo(void) {
     render_frame_end();
 }
 
+/* IMPORTANT: a sampler object another GL user left bound on a unit the canonical draws sample overrides the parameters
+   canonical wrote; the replay would bind its own: never captured. Bound when the capture opens (and gone again before
+   the seal: render_cap_entry's check), or bound inside it (render_cap_end's) */
+static void rc_sampler_frame(uint32_t id, int bind_inside, GLuint fs) {
+    RTexUnit p0 = tex_unit(g_tex1, 16, 16), p1 = tex_unit(g_tex2, 32, 32);
+    p1.wrap_s = p1.wrap_t = 2; p1.min = 1; p1.mag = 1;   /* REPEAT, LINEAR */
+    interp_submission_begin(id);
+    render_fill(g_aux2, sizeof g_aux2, 0x000000FFu, 32);
+    if (bind_inside) mk_BindSampler(1, fs);
+    draw_units_into(g_aux2, &p0, &p1);
+    top_transfer_of(g_aux2);
+}
+static void test_rc_foreign_sampler(void) {
+    InterpFrameInfo fi;
+    InterpFallback why;
+    GLuint fs = 0;
+    mk_GenSamplers(1, &fs);
+    mk_SamplerParameteri(fs, 0x2801 /* MIN */, 0x2600);
+    mk_SamplerParameteri(fs, 0x2800 /* MAG */, 0x2600);
+    mk_SamplerParameteri(fs, 0x2802 /* WRAP_S */, 0x812F);
+    mk_SamplerParameteri(fs, 0x2803 /* WRAP_T */, 0x812F);
+    for (int inside = 0; inside < 2; inside++) {
+        if (!inside) mk_BindSampler(1, fs);   /* before the capture */
+        rc_sampler_frame(430 + (uint32_t)inside, inside, fs);
+        CHECK(G.samp[1] == fs);   /* another GL user's binding: never changed */
+        if (!inside) mk_BindSampler(1, 0);   /* unbound again before the seal: only the entry check sees it */
+        CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 0);
+        CHECK(interp_debug_frame_info(0, &fi) && fi.why == INTERP_FB_UNCAPTURED_DRAW);
+        CHECK(replay_exact(top_now(), &why) != INTERP_REPLAYED);
+        mk_BindSampler(1, 0);
+        render_set_texconfig(0, 0);
+        render_frame_end();
+    }
+    rc_sampler_frame(432, 0, fs);   /* nothing bound: captured and replayed exactly */
+    CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 1);
+    CHECK(replay_exact(top_now(), &why) == INTERP_REPLAYED);
+    render_set_texconfig(0, 0);
+    render_frame_end();
+}
+
 
 /* 7. telemetry */
 static void test_perf(void) {
@@ -3489,6 +3529,7 @@ static int run_suite(void) {
     test_rc_staging_bind();
     test_rc_combined_fbo_bind();
     test_rc_surface_no_fbo();
+    test_rc_foreign_sampler();
     test_perf();
 
     /* the strict profile held throughout */

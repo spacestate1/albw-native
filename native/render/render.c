@@ -6074,11 +6074,35 @@ typedef struct {
    thread holding it (a display registration) makes this submission ineligible instead (never_blocks[]). The capture
    window opens here: from now on every GL error taken - pending ones from before included, they are not discarded
    here - fails the capture (gl.h g_gl_err_seen, render_cap_end) */
+/* A sampler object bound on a unit the canonical draws sample (0-3) overrides the texture parameters bind_unit writes:
+   canonical samples with it, the replay with its own (R.replay_samp) - such a frame is never captured. The canonical
+   path binds no sampler and the Qt frontend restores its own binding, so only another GL user leaving one bound
+   (between frames) does this: checked when the capture window opens and again when it closes - 4 binding queries
+   each, with the physical active unit put back and the renderer's shadows untouched */
+static __attribute__((noinline)) bool rcap_foreign_sampler(void) {
+    if (!rgl_bind_sampler) return false;   /* no sampler objects at all */
+    GLint act = 0;
+    glGetIntegerv(0x84E0 /* GL_ACTIVE_TEXTURE */, &act);
+    bool any = false;
+    for (int u = 0; u < 4 && !any; u++) {
+        GLint sm = 0;
+        glActiveTexture(GL_TEXTURE0 + (GLenum)u);
+        glGetIntegerv(0x8919 /* GL_SAMPLER_BINDING */, &sm);
+        any = sm != 0;
+    }
+    glActiveTexture((GLenum)act);
+    return any;
+}
+
 __attribute__((noinline)) void render_cap_entry(void) {
     g_gl_err_seen = 0;
     g_gl_err_window = 1;
     if (!R.ready) { interp_cap_fail(INTERP_FB_NO_GL); return; }
     if (!lock_try()) { interp_cap_fail(INTERP_FB_REENTRANT); return; }
+    if (rcap_foreign_sampler()) {
+        WARN_ONCE("interp: a sampler object another GL user left bound: frames are not captured while it stays");
+        interp_cap_fail(INTERP_FB_UNCAPTURED_DRAW);
+    }
     static RREntry e;
     memset(&e, 0, sizeof e);
     e.version = 1;
@@ -6115,6 +6139,7 @@ __attribute__((noinline)) void render_cap_entry(void) {
    gl_fault_note) fails the capture - GL rejected a command whose effect the capture recorded. Touches only the GL
    error queue and GL-thread state: no lock, never waits (never_blocks[]) */
 __attribute__((noinline)) void render_cap_end(void) {
+    if (R.ready && rcap_foreign_sampler()) interp_cap_fail(INTERP_FB_UNCAPTURED_DRAW);   /* bound inside the window */
     if (R.ready) (void)gl_err_drain();
     g_gl_err_window = 0;
     if (g_gl_err_seen) {
