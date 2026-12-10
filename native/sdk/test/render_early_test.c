@@ -426,15 +426,13 @@ static void test_loader_append_stopped(void) {
     func_0032259C(g_self, 0x11, 0x22);
     CHECK(g_sim.main_cbs == 2);
 
-    /* save-state restore while stopped mid-wait (G.bound == G.running, !G.run_enabled, req_run > 0):
-     * reconstructing early_cb_fired prevents a duplicate callback if loader DMA queues after load */
+    /* save-state restore while stopped mid-wait: the flag is a CmdList field (sdk/gfx.c), restored
+     * with the list as recorded by the early run, so loader DMA queued after load fires no duplicate */
     g_sim.running = 1;
     g_sim.run_enabled = 0;
     g_sim.list.req_used = 2;
     g_sim.list.req_run = 2;
-    g_sim.early_cb_fired = (g_sim.running && !g_sim.run_enabled &&
-                            g_sim.list.req_run > 0 && g_sim.list.irq_on_done);
-    CHECK(g_sim.early_cb_fired == 1);
+    g_sim.early_cb_fired = 1;   /* as saved */
     g_sim.cur_thread = 2;
     idx = g_sim.list.req_used++;
     g_sim.list.req_is_dma[idx] = 1;
@@ -446,24 +444,22 @@ static void test_loader_append_stopped(void) {
     CHECK(g_sim.main_dma_exec == 2);
     CHECK(g_sim.main_cbs == 2);
 
-    /* restoring a non-early / legacy state (req_run == 0) leaves early_cb_fired == 0 */
+    /* a non-early / legacy state: the zeroed padding byte reads 0 */
     g_sim.list.req_used = 1;
     g_sim.list.req_run = 0;
     g_sim.list.req_is_dma[0] = 0;
     g_sim.running = 1;
     g_sim.run_enabled = 0;
-    g_sim.early_cb_fired = (g_sim.running && !g_sim.run_enabled &&
-                            g_sim.list.req_run > 0 && g_sim.list.irq_on_done);
-    CHECK(g_sim.early_cb_fired == 0);
+    g_sim.early_cb_fired = 0;
     func_00601390();
     CHECK(g_sim.main_cbs == 3);
 }
 
 /* irq_on_done off during the early run, enabled during the unlocked wait: the early run fired no
- * completion callback, so the post-wait run must fire it once - live and after a save-state
- * restore of the same mid-wait state alike. */
+ * completion callback, so the post-wait run must fire it once - live, and after restoring a state
+ * saved before or after the enable (the recorded flag travels with the list). */
 static void test_irq_enabled_during_wait(void) {
-    for (int restored = 0; restored < 2; restored++) {
+    for (int restored = 0; restored < 3; restored++) {
         reset();
         g_sim.active = 1;
         g_sim.sim_decomp = 1;
@@ -479,10 +475,10 @@ static void test_irq_enabled_during_wait(void) {
         CHECK(g_sim.list.req_run == 2);
         CHECK(g_sim.main_cbs == 0);
         CHECK(g_sim.early_cb_fired == 0);
-        if (restored)   /* state saved mid-wait before the enable; early_reset_window() predicate */
-            g_sim.early_cb_fired = (g_sim.running && !g_sim.run_enabled &&
-                                    g_sim.list.req_run > 0 && g_sim.list.irq_on_done);
+        int saved = g_sim.early_cb_fired;
+        if (restored == 1) g_sim.early_cb_fired = saved;   /* saved before the enable */
         g_sim.list.irq_on_done = 1;
+        if (restored == 2) g_sim.early_cb_fired = saved;   /* saved after the enable */
         g_sim.cur_thread = 2;
         uint32_t idx = g_sim.list.req_used++;
         g_sim.list.req_is_dma[idx] = 1;

@@ -679,61 +679,57 @@ static uint32_t x86_step(const uint8_t *code, uint32_t len, uint32_t pos, uint32
     return p + (uint32_t)imm;
 }
 
-/* does the decoded instruction [pos, next) write %esp other than by push / pop / call / ret?
- * (sub/add/and/... $imm or %reg into %esp, mov/lea into %esp, mov $imm32, %esp) */
-static int writes_esp(const uint8_t *code, uint32_t pos, uint32_t next) {
+static int is_prefix(uint8_t b) {
+    return b == 0x66 || b == 0x67 || b == 0xF0 || b == 0xF2 || b == 0xF3 || b == 0x26 || b == 0x2E ||
+           b == 0x36 || b == 0x3E || b == 0x64 || b == 0x65;
+}
+
+/* does the decoded instruction [pos, next) allocate stack by writing %esp (sub/or/adc/sbb/xor $imm
+ * or %reg into %esp, mov/lea into %esp, mov $imm32, %esp, xchg with %esp)? Not push/pop/call/ret,
+ * not stack alignment (`and $-n, %esp`) and not cdecl cleanup (`add $n, %esp`). */
+static int allocates_esp(const uint8_t *code, uint32_t pos, uint32_t next) {
     uint32_t p = pos;
-    while (p < next && (code[p] == 0x66 || code[p] == 0x67 || code[p] == 0xF0 || code[p] == 0xF2 ||
-                        code[p] == 0xF3 || code[p] == 0x26 || code[p] == 0x2E || code[p] == 0x36 ||
-                        code[p] == 0x3E || code[p] == 0x64 || code[p] == 0x65)) p++;
+    while (p < next && is_prefix(code[p])) p++;
     if (p >= next) return 0;
     uint8_t op = code[p];
-    if (op == 0xBC) return 1;
+    if (op == 0xBC || op == 0x94) return 1;   /* mov $imm32, %esp; xchg %eax, %esp */
     if (p + 1 >= next) return 0;
     uint8_t m = code[p + 1], mod = m >> 6, reg = (m >> 3) & 7u, rm = m & 7u;
     switch (op) {
-    case 0x81: case 0x83: return mod == 3 && rm == 4 && reg != 7;   /* not cmp */
-    case 0x01: case 0x09: case 0x11: case 0x19: case 0x21: case 0x29: case 0x31: case 0x89: case 0xC7:
+    case 0x81: case 0x83: return mod == 3 && rm == 4 && reg != 0 && reg != 4 && reg != 7;   /* not add/and/cmp */
+    case 0x09: case 0x11: case 0x19: case 0x29: case 0x31: case 0x89: case 0xC7:
         return mod == 3 && rm == 4;
-    case 0x03: case 0x0B: case 0x13: case 0x1B: case 0x23: case 0x2B: case 0x33: case 0x8B: case 0x8D:
+    case 0x0B: case 0x13: case 0x1B: case 0x2B: case 0x33: case 0x8B: case 0x8D:
         return reg == 4;
+    case 0x87: return reg == 4 || (mod == 3 && rm == 4);
     }
     return 0;
 }
 
-/* frame setup: the bytes up to the end of the first instruction in the first 64 that writes %esp
- * other than push/pop/call and stack alignment (`and $-n, %esp`), before any ret: `sub $n, %esp`,
- * a register-sized frame (`mov $n, %eax; [call ___chkstk_ms;] sub %eax, %esp`), `lea`/`mov` into
- * %esp. 0 = none. */
+/* frame setup: the bytes up to the end of the later of (a) the first instruction in the first 64
+ * that allocates stack through %esp (allocates_esp) and (b) the first `sub $imm, %esp` (83 EC ib /
+ * 81 EC id) in the first 32, both before any ret. Covers `sub $n, %esp`, `lea -n(%esp), %esp;
+ * sub $m, %esp`, and register-sized frames (`mov $n, %eax; [call ___chkstk_ms;] sub %eax, %esp`).
+ * 0 = none. */
 static uint32_t prologue_len(const uint8_t *code, uint32_t sz) {
-    uint32_t pos = 0, reloc[2];
+    uint32_t pos = 0, alloc = 0, sub = 0, reloc[2];
     int nreloc;
-    while (pos < 64 && pos < sz) {
+    while (pos < 64 && pos < sz && !(alloc && sub)) {
         uint32_t next = x86_step(code, sz, pos, reloc, &nreloc);
-        if (!next || code[pos] == 0xC3 || code[pos] == 0xC2) return 0;
-        int is_and = (code[pos] == 0x81 || code[pos] == 0x83) && next - pos >= 2 && code[pos + 1] == 0xE4;
-        if (!is_and && writes_esp(code, pos, next)) return next;
+        if (!next || code[pos] == 0xC3 || code[pos] == 0xC2) break;
+        if (!alloc && allocates_esp(code, pos, next)) alloc = next;
+        if (!sub && pos < 32 && ((next - pos == 3 && code[pos] == 0x83 && code[pos + 1] == 0xEC) ||
+                                 (next - pos == 6 && code[pos] == 0x81 && code[pos + 1] == 0xEC))) sub = next;
         pos = next;
     }
-    return 0;
+    return alloc > sub ? alloc : sub;
 }
 
-/* the current build's bytes at a are an i386 -fPIC get-pc thunk `mov (%esp), %reg; ret`
- * (8B 04|r<<3 24 C3), inside an executable section of the current image */
-static int is_pc_thunk(const Conv *c, uint32_t a) {
-    for (int i = 0; i < c->cur->nsec; i++) {
-        const Sec *s = &c->cur->sec[i];
-        if (!(s->flags & SHF_EXECINSTR) || s->size < 4 || a < s->addr || a - s->addr > s->size - 4) continue;
-        const uint8_t *p = (const uint8_t *)(uintptr_t)a;
-        return p[0] == 0x8B && (p[1] & 0xC7u) == 0x04u && ((p[1] >> 3) & 7u) != 4u && p[2] == 0x24 && p[3] == 0xC3;
-    }
-    return 0;
-}
-
-/* a call in the frame setup still reaches an equivalent callee: the same symbol (by key) in the
- * current build, or a get-pc thunk (which returns at once leaving the stack depth unchanged) */
+/* a call in the frame setup reaches the same callee: the old target is a symbol's start whose key
+ * names, in the current build, a symbol starting at the new target (an i386 get-pc thunk is a
+ * symbol like any other; an unsymbolized or different callee - a thunk standing in for a function
+ * that pops its arguments, `ret $n` - is refused) */
 static int same_callee(const Conv *c, uint32_t otgt, uint32_t ntgt) {
-    if (is_pc_thunk(c, ntgt)) return 1;
     int f, k = sym_at(&c->old, otgt, &f);
     for (int i = 0; i < k; i++) {
         const Sym *os = &c->old.sym[f + i];
@@ -744,13 +740,25 @@ static int same_callee(const Conv *c, uint32_t otgt, uint32_t ntgt) {
     return 0;
 }
 
+/* the GOT base of an image (.got.plt, else .got); 0 = none */
+static uint32_t got_base(const Image *im) {
+    uint32_t got = 0;
+    for (int i = 0; i < im->nsec; i++) {
+        if (!strcmp(im->sec[i].name, ".got.plt")) return im->sec[i].addr;
+        if (!strcmp(im->sec[i].name, ".got")) got = im->sec[i].addr;
+    }
+    return got;
+}
+
 /* the frame setups (prologue_len bytes) of an old function at oaddr and a new one at naddr the
- * same: pushes, %esp arithmetic and every register immediate (mov $imm32, %reg: B8+r, C7 /0 mod=3 -
- * it can size the frame through `sub %reg, %esp`) byte for byte; a `call rel32` only to an
- * equivalent callee (never to / from `call .+0`, which leaves a word on the stack); other 32-bit
- * relocatable fields (GOT `add $imm32, %ebx`, absolute addresses) within +-16 MiB. */
+ * same. Byte for byte but for:
+ *  - `call rel32` to the same callee (same_callee; never to / from `call .+0`);
+ *  - the -fPIC GOT offset `add $imm32, %reg` (81 C0+r, r != esp), only when it moved by exactly
+ *    what the GOT moved relative to the function, so a changed constant cannot pass;
+ *  - absolute memory addresses (disp32 / moffs32) and `push $imm32`, which never size the frame.
+ * Register immediates (mov/add/sub/... $imm32, %reg) stay exact: `sub %reg, %esp` can use them. */
 static int same_prologue(const Conv *c, uint32_t oaddr, const uint8_t *o, uint32_t naddr, const uint8_t *n, uint32_t len) {
-    uint32_t pos = 0;
+    uint32_t pos = 0, got_o = got_base(&c->old), got_n = got_base(c->cur);
     while (pos < len) {
         uint32_t reloc[2];
         int nreloc = 0;
@@ -761,20 +769,26 @@ static int same_prologue(const Conv *c, uint32_t oaddr, const uint8_t *o, uint32
             continue;
         }
         uint32_t opi = pos;
-        while (opi + 1 < next && (o[opi] == 0x66 || o[opi] == 0x67 || o[opi] == 0xF0 || o[opi] == 0xF2 ||
-                                  o[opi] == 0xF3 || o[opi] == 0x26 || o[opi] == 0x2E || o[opi] == 0x36 ||
-                                  o[opi] == 0x3E || o[opi] == 0x64 || o[opi] == 0x65)) opi++;
-        int reg_imm = (o[opi] >= 0xB8 && o[opi] <= 0xBF) || (o[opi] == 0xC7 && opi + 1 < next && (o[opi + 1] >> 6) == 3);
-        int is_call = (next - pos == 5 && o[pos] == 0xE8);
+        while (opi + 1 < next && is_prefix(o[opi])) opi++;
+        uint8_t op = o[opi], m = opi + 1 < next ? o[opi + 1] : 0;
+        int is_call = (op == 0xE8 && next - opi == 5);
+        int is_got = (op == 0x81 && next - opi == 6 && (m & 0xF8u) == 0xC0u && (m & 7u) != 4u);
+        int reg_imm = !is_got && ((op >= 0xB8 && op <= 0xBF) || (op < 0x40 && (op & 7u) == 5u) ||
+                                  (op == 0x81 && (m >> 6) == 3) || (op == 0xC7 && (m >> 6) == 3) ||
+                                  op == 0x69);
         for (uint32_t k = pos; k < next;) {
             int is_rel = !reg_imm && ((nreloc > 0 && k == reloc[0]) || (nreloc > 1 && k == reloc[1]));
             if (is_rel && k + 4 <= next) {
                 uint32_t ro = rd32(o + k), rn = rd32(n + k);
-                if (is_call && ro != rn) {
-                    if (!ro || !rn || !same_callee(c, oaddr + next + ro, naddr + next + rn)) return 0;
-                } else {
-                    int32_t d = (int32_t)(rn - ro);
-                    if (d <= -0x1000000 || d >= 0x1000000) return 0;
+                if (ro != rn) {
+                    if (is_call) {
+                        if (!ro || !rn || !same_callee(c, oaddr + next + ro, naddr + next + rn)) return 0;
+                    } else if (is_got) {
+                        if (!got_o || !got_n || rn - ro != (got_n - got_o) - (naddr - oaddr)) return 0;
+                    } else {
+                        int32_t d = (int32_t)(rn - ro);
+                        if (d <= -0x1000000 || d >= 0x1000000) return 0;
+                    }
                 }
                 k += 4;
             } else {

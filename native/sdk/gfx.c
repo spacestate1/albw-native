@@ -222,7 +222,20 @@ typedef struct CmdList {
     uint32_t run_bytes;     /* bytes of 3D chunks executed (param 0x209) */
     void (*callback)(int32_t);
     uint8_t irq_on_done;    /* 005FFBDC(-1) */
+    /* render-then-present: the early 00601390 of this tick already fired the irq_on_done
+     * callback; the post-wait 00601390 (00322460) must not fire it again. In the struct's tail
+     * padding (sizeof unchanged, checked below) so it is saved and restored with the list;
+     * pmem_calloc zeroes it, so older states read 0. */
+    uint8_t early_cb_fired;
 } CmdList;
+
+/* layout without early_cb_fired: the field must live in existing tail padding */
+typedef struct {
+    uint32_t id; void *game_obj; uint8_t *buf; uint32_t buf_size; uint8_t *req_rec; size_t map_size;
+    uint32_t used, flushed; Request *req; uint32_t req_max, req_used, req_run, run_bytes;
+    void (*callback)(int32_t); uint8_t irq_on_done;
+} CmdListBase;
+_Static_assert(sizeof(CmdList) == sizeof(CmdListBase), "CmdList.early_cb_fired must not grow CmdList");
 
 typedef struct {
     uint32_t id;
@@ -626,16 +639,12 @@ static void fire(Callback cb) {
     if (cb.fn) cb.fn(cb.arg);
 }
 
-/* render-then-present: the early wrapper already ran and fired irq_on_done for this list; do not
- * fire the completion callback a second time if post-wait 00322460 executes queued loader DMA */
-static const CmdList *g_early_cb_fired;
-
 /* run every pending request of the running list (nngx dispatcher + completion interrupt) */
 static Callback kick(CmdList *l) {
     Callback cb = {0, 0};
     if (!l || l != G.running || !G.run_enabled) return cb;
-    bool early_done = (l == g_early_cb_fired);
-    if (early_done) g_early_cb_fired = NULL;
+    bool early_done = l->early_cb_fired != 0;
+    l->early_cb_fired = 0;
     uint32_t done = 0;
     while (l->req_run < l->req_used) {
         Request *r = &l->req[l->req_run];
@@ -666,7 +675,7 @@ static void list_free_storage(CmdList *l) {
 }
 
 static void list_reset(CmdList *l) {
-    if (g_early_cb_fired == l) g_early_cb_fired = NULL;
+    l->early_cb_fired = 0;
     if (l->req) memset(l->req, 0, l->req_max * sizeof *l->req);
     l->used = l->flushed = 0;
     l->req_used = l->req_run = 0;
@@ -1147,7 +1156,6 @@ void func_005FF9AC(int32_t n, const uint32_t *ids) {
             if (G.running == l) { G.running = NULL; G.run_enabled = false; }
             if (G.bound == l) { G.bound = NULL; G.cur = G.end = NULL; }
             if (ids[i] < G.next_list_id) G.next_list_id = ids[i];
-            if (g_early_cb_fired == l) g_early_cb_fired = NULL;
             list_free_storage(l);
             pmem_free(l);
             G.lists[k] = G.lists[--G.nlists];
@@ -1792,12 +1800,6 @@ static struct {
 } g_early;
 
 static void early_reset_window(uint64_t presents) {
-    /* An early-rendered state saved during 00322880's vblank wait has G.bound == G.running,
-     * !G.run_enabled (00601600), and req_run > 0 (its early 00601390 already ran and fired
-     * irq_on_done). Restore g_early_cb_fired so a loader DMA appended during the resumed wait
-     * does not fire the completion callback a second time at 00322460's post-wait 00601390. */
-    g_early_cb_fired = (G.bound && G.bound == G.running && !G.run_enabled &&
-                        G.bound->req_run > 0 && G.bound->irq_on_done) ? G.bound : NULL;
     g_early.last_ns = 0;
     g_early.last_presents = presents;
     g_early.sum_ns = g_early.max_ns = g_early.n = g_early.off_cadence = 0;
@@ -1836,11 +1838,8 @@ __attribute__((noinline)) void albw_gfx_mark_early_submission(uint32_t top_dbuf_
     int report = 0;
     bool gl = on_gl_thread();
     lock();
-    /* only when the early 00601390 actually fired irq_on_done (same predicate as the
-     * save-state reconstruction in early_reset_window). Residual: a state saved after
-     * irq_on_done is switched ON during the wait restores as "fired" (the flag history is not
-     * in the state and sizeof(G)/sizeof(CmdList) stay fixed); the game sets it at list setup. */
-    g_early_cb_fired = (G.bound && G.bound->req_run > 0 && G.bound->irq_on_done) ? G.bound : NULL;
+    /* recorded on the list (saved with it) only when the early 00601390 fired irq_on_done */
+    if (G.bound) G.bound->early_cb_fired = G.bound->req_run > 0 && G.bound->irq_on_done;
     uint64_t presents = gl ? G.presents : 0;
     g_early.seq++;
     g_early.top = top_dbuf_id;

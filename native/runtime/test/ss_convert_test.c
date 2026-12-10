@@ -456,6 +456,9 @@ enum {
     WRAP_REFUSE_EBP_SIB_DISP,
     WRAP_REFUSE_PIC_CALL_ZERO,
     WRAP_REFUSE_PIC_CALL_OTHER,
+    WRAP_REFUSE_PIC_CALL_SWAP,
+    WRAP_REFUSE_PIC_GOT_SKEW,
+    WRAP_REFUSE_LEA_SUB,
 };
 
 /* Pre-wrap & post-wrap saved return addresses when func_004A12E0 is wrapped in native/wraps.txt
@@ -466,39 +469,45 @@ static void test_wrapped_decomp_return(int mode) {
     static const uint32_t decomp_off = 0x500, helper_off_old = 0x800, helper_off_cur = 0x900;
     int is_post_wrap = (mode == WRAP_REFUSE_CHANGED_WRAPPER);
     int is_pic_pre_sub = (mode == WRAP_OK_PIC_CALL_PRE_SUB || mode == WRAP_CALLSITE_PIC_PRE_SUB ||
-                          mode == WRAP_REFUSE_PIC_CALL_ZERO || mode == WRAP_REFUSE_PIC_CALL_OTHER);
+                          mode == WRAP_REFUSE_PIC_CALL_ZERO || mode == WRAP_REFUSE_PIC_CALL_OTHER ||
+                          mode == WRAP_REFUSE_PIC_CALL_SWAP || mode == WRAP_REFUSE_PIC_GOT_SKEW);
     int unsym_callee = (mode == WRAP_REFUSE_OPCODE || mode == WRAP_REFUSE_PUSH_IN_NOP ||
                         mode == WRAP_REFUSE_SUB_IMM32 || mode == WRAP_REFUSE_ESP_DISP ||
                         mode == WRAP_REFUSE_EBP_DISP || mode == WRAP_OK_PIC_CALL_PRE_SUB ||
                         mode == WRAP_REFUSE_REG_FRAME || mode == WRAP_REFUSE_MOV_ESP_IMM ||
                         mode == WRAP_REFUSE_EBP_SIB_DISP || mode == WRAP_REFUSE_PIC_CALL_ZERO ||
-                        mode == WRAP_REFUSE_PIC_CALL_OTHER);
+                        mode == WRAP_REFUSE_PIC_CALL_OTHER || mode == WRAP_REFUSE_PIC_CALL_SWAP ||
+                        mode == WRAP_REFUSE_PIC_GOT_SKEW);
     uint32_t old_sz = is_post_wrap ? 0x40u : 0x124u;
-    uint32_t cur_decomp_sz = (mode == WRAP_CALLSITE_PRIO || mode == WRAP_CALLSITE_PIC_PRE_SUB) ? 0x128u : 0x124u;
+    /* 0x128: __decomp differs in size, so only the callsite fallback (callsite_map) can map */
+    uint32_t cur_decomp_sz = (mode == WRAP_CALLSITE_PRIO || mode == WRAP_CALLSITE_PIC_PRE_SUB ||
+                              mode == WRAP_REFUSE_LEA_SUB) ? 0x128u : 0x124u;
 
     Conv c;
     memset(&c, 0, sizeof c);
     char *old_str = NULL, *cur_str = NULL;
     uint32_t old_target = unsym_callee ? (TEXT_AT + 0x7011u)
                         : is_post_wrap ? (TEXT_AT + decomp_off) : (TEXT_AT + helper_off_old);
-    Spec old_sp[4] = {
+    Spec old_sp[5] = {
         {"", 0, 0, STT_NOTYPE, STB_LOCAL, SHN_UNDEF},
         {"func_004A12E0", TEXT_AT, old_sz, STT_FUNC, STB_GLOBAL, TEXT},
         {"func_004A12E0__decomp", TEXT_AT + decomp_off, 0x124u, STT_FUNC, STB_GLOBAL, TEXT},
         {"helper_fn", TEXT_AT + helper_off_old, 0x20u, STT_FUNC, STB_GLOBAL, TEXT},
+        {"__x86.get_pc_thunk.bx", TEXT_AT + 0xA00u, 4u, STT_FUNC, STB_GLOBAL, TEXT},
     };
-    Spec cur_sp[5] = {
+    Spec cur_sp[6] = {
         {"", 0, 0, STT_NOTYPE, STB_LOCAL, SHN_UNDEF},
         {"func_004A12E0", cur_text, 0x40u, STT_FUNC, STB_GLOBAL, TEXT},
         {"func_004A12E0__decomp", cur_text + decomp_off,
          (mode == WRAP_OK_UNSIZED) ? 0u : cur_decomp_sz, STT_FUNC, STB_GLOBAL, TEXT},
         {"after_decomp", cur_text + decomp_off + 0x140u, 0x20u, STT_FUNC, STB_GLOBAL, TEXT},
         {"helper_fn", cur_text + helper_off_cur, 0x20u, STT_FUNC, STB_GLOBAL, TEXT},
+        {"__x86.get_pc_thunk.bx", cur_text + 0xA00u, 4u, STT_FUNC, STB_GLOBAL, TEXT},
     };
     Image cur;
     memset(&cur, 0, sizeof cur);
-    if (make_custom_image(&c.old, old_sp, 4, TEXT_AT, &old_str) ||
-        make_custom_image(&cur, cur_sp, 5, cur_text, &cur_str)) {
+    if (make_custom_image(&c.old, old_sp, 5, TEXT_AT, &old_str) ||
+        make_custom_image(&cur, cur_sp, 6, cur_text, &cur_str)) {
         fails++;
         free(old_str);
         free(cur_str);
@@ -506,6 +515,11 @@ static void test_wrapped_decomp_return(int mode) {
         free_image(&cur);
         return;
     }
+    /* GOTs placed so the PIC fixtures' `add $0x9090 -> $0x290a0, %ebx` is exactly the GOT's move
+     * relative to the function (old at TEXT_AT, new __decomp at cur_text + decomp_off) */
+    c.old.sec[c.old.nsec++] = (Sec){RODATA_AT + 0x800u, 0x100, SHF_ALLOC, ".got.plt"};
+    cur.sec[cur.nsec++] = (Sec){RODATA_AT + 0x800u + 0x20010u + (cur_text + decomp_off - TEXT_AT), 0x100,
+                                SHF_ALLOC, ".got.plt"};
     c.cur = &cur;
     c.old_lo = TEXT_AT;
     c.old_hi = TEXT2_AT + 0x1000;
@@ -577,19 +591,32 @@ static void test_wrapped_decomp_return(int mode) {
         memcpy(rec + 8 + 0x24, b0, 7);
         memcpy(cur_mem + decomp_off + 0x24, b1, 7);
     }
+    if (mode == WRAP_REFUSE_LEA_SUB) {
+        /* lea -16(%esp), %esp (unchanged) before sub $0x10 -> $0x18, %esp: the callsite fallback
+         * must compare through the sub, not stop at the lea */
+        static const uint8_t l0[7] = {0x8D, 0x64, 0x24, 0xF0, 0x83, 0xEC, 0x10};
+        static const uint8_t l1[7] = {0x8D, 0x64, 0x24, 0xF0, 0x83, 0xEC, 0x18};
+        memcpy(rec + 8 + 3, l0, 7);
+        memcpy(cur_mem + decomp_off + 3, l1, 7);
+    }
     if (is_pic_pre_sub) {
         /* push %ebp; mov %esp, %ebp; push %ebx; call rel32; add $imm32, %ebx; sub $0x10, %esp.
-         * The current build's call reaches a get-pc thunk (mov (%esp), %ebx; ret) at +0xA00, or
-         * (REFUSE_*) `call .+0` / a non-thunk unsymbolized target at +0xA10. */
-        static const uint8_t pic0[18] = {0x55, 0x89, 0xE5, 0x53, 0xE8, 0x00, 0x10, 0x00, 0x00,
-                                         0x81, 0xC3, 0x90, 0x90, 0x00, 0x00, 0x83, 0xEC, 0x10};
+         * Old and new calls reach __x86.get_pc_thunk.bx (+0xA00 in both builds); REFUSE_*: the new
+         * call is `call .+0`, an unsymbolized target (+0xA10), or the old call went to helper_fn
+         * (SWAP); GOT_SKEW: the GOT offset moved 8 bytes more than the GOT did. */
+        uint8_t pic0[18] = {0x55, 0x89, 0xE5, 0x53, 0xE8, 0x00, 0x00, 0x00, 0x00,
+                            0x81, 0xC3, 0x90, 0x90, 0x00, 0x00, 0x83, 0xEC, 0x10};
         uint8_t pic1[18] = {0x55, 0x89, 0xE5, 0x53, 0xE8, 0x00, 0x00, 0x00, 0x00,
                             0x81, 0xC3, 0xA0, 0x90, 0x02, 0x00, 0x83, 0xEC, 0x10};
+        if (mode == WRAP_REFUSE_PIC_GOT_SKEW) pic1[11] = 0xA8;
         static const uint8_t thunk[4] = {0x8B, 0x1C, 0x24, 0xC3};
         memcpy(cur_mem + 0xA00, thunk, sizeof thunk);
         memset(cur_mem + 0xA10, 0x90, 4);
+        uint32_t otgt = (mode == WRAP_REFUSE_PIC_CALL_SWAP) ? helper_off_old : 0xA00u;
+        uint32_t orel = otgt - 9u;
         uint32_t tgt = (mode == WRAP_REFUSE_PIC_CALL_OTHER) ? 0xA10u : 0xA00u;
         uint32_t rel = (mode == WRAP_REFUSE_PIC_CALL_ZERO) ? 0u : tgt - (decomp_off + 9u);
+        memcpy(pic0 + 5, &orel, 4);
         memcpy(pic1 + 5, &rel, 4);
         memcpy(rec + 8, pic0, sizeof pic0);
         memcpy(cur_mem + decomp_off, pic1, sizeof pic1);
@@ -646,6 +673,9 @@ int main(void) {
     test_wrapped_decomp_return(WRAP_REFUSE_EBP_SIB_DISP);
     test_wrapped_decomp_return(WRAP_REFUSE_PIC_CALL_ZERO);
     test_wrapped_decomp_return(WRAP_REFUSE_PIC_CALL_OTHER);
+    test_wrapped_decomp_return(WRAP_REFUSE_PIC_CALL_SWAP);
+    test_wrapped_decomp_return(WRAP_REFUSE_PIC_GOT_SKEW);
+    test_wrapped_decomp_return(WRAP_REFUSE_LEA_SUB);
 #endif
     if (fails) {
         fprintf(stderr, "ss_convert_test (%d-bit): %d of %d checks FAILED\n", (int)(sizeof(void *) * 8), fails, checks);
