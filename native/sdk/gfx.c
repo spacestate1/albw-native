@@ -626,10 +626,16 @@ static void fire(Callback cb) {
     if (cb.fn) cb.fn(cb.arg);
 }
 
+/* render-then-present: the early wrapper already ran and fired irq_on_done for this list; do not
+ * fire the completion callback a second time if post-wait 00322460 executes queued loader DMA */
+static const CmdList *g_early_cb_fired;
+
 /* run every pending request of the running list (nngx dispatcher + completion interrupt) */
 static Callback kick(CmdList *l) {
     Callback cb = {0, 0};
     if (!l || l != G.running || !G.run_enabled) return cb;
+    bool early_done = (l == g_early_cb_fired);
+    if (early_done) g_early_cb_fired = NULL;
     uint32_t done = 0;
     while (l->req_run < l->req_used) {
         Request *r = &l->req[l->req_run];
@@ -638,7 +644,7 @@ static Callback kick(CmdList *l) {
         done++;
         if (r->irq && l->callback) cb = (Callback){l->callback, (int32_t)l->req_run};
     }
-    if (done && l->irq_on_done && l->callback) cb = (Callback){l->callback, (int32_t)l->req_run};
+    if (done && l->irq_on_done && l->callback && !early_done) cb = (Callback){l->callback, (int32_t)l->req_run};
     return cb;
 }
 
@@ -660,6 +666,7 @@ static void list_free_storage(CmdList *l) {
 }
 
 static void list_reset(CmdList *l) {
+    if (g_early_cb_fired == l) g_early_cb_fired = NULL;
     if (l->req) memset(l->req, 0, l->req_max * sizeof *l->req);
     l->used = l->flushed = 0;
     l->req_used = l->req_run = 0;
@@ -1140,6 +1147,7 @@ void func_005FF9AC(int32_t n, const uint32_t *ids) {
             if (G.running == l) { G.running = NULL; G.run_enabled = false; }
             if (G.bound == l) { G.bound = NULL; G.cur = G.end = NULL; }
             if (ids[i] < G.next_list_id) G.next_list_id = ids[i];
+            if (g_early_cb_fired == l) g_early_cb_fired = NULL;
             list_free_storage(l);
             pmem_free(l);
             G.lists[k] = G.lists[--G.nlists];
@@ -1784,6 +1792,7 @@ static struct {
 } g_early;
 
 static void early_reset_window(uint64_t presents) {
+    g_early_cb_fired = NULL;
     g_early.last_ns = 0;
     g_early.last_presents = presents;
     g_early.sum_ns = g_early.max_ns = g_early.n = g_early.off_cadence = 0;
@@ -1822,7 +1831,8 @@ __attribute__((noinline)) void albw_gfx_mark_early_submission(uint32_t top_dbuf_
     int report = 0;
     bool gl = on_gl_thread();
     lock();
-    uint64_t presents = G.presents;
+    g_early_cb_fired = G.bound;
+    uint64_t presents = gl ? G.presents : 0;
     g_early.seq++;
     g_early.top = top_dbuf_id;
     g_early.bot = bot_dbuf_id;
@@ -1831,7 +1841,7 @@ __attribute__((noinline)) void albw_gfx_mark_early_submission(uint32_t top_dbuf_
         g_early.sum_ns += d;
         if (d > g_early.max_ns) g_early.max_ns = d;
         g_early.n++;
-        /* G.presents is maintained unlocked on the GL thread; only compare when called on it */
+        /* G.presents is maintained unlocked on the GL thread; only read/compare when called on it */
         if (gl && presents - g_early.last_presents != 1) g_early.off_cadence++;
         if (g_early.n >= 600) {
             r_seq = g_early.seq;
@@ -1844,7 +1854,7 @@ __attribute__((noinline)) void albw_gfx_mark_early_submission(uint32_t top_dbuf_
         }
     }
     g_early.last_ns = t;
-    g_early.last_presents = presents;
+    if (gl) g_early.last_presents = presents;
     unlock();
     if (report) {
         fprintf(stderr, "gfx: render-early: %llu submissions, interval avg %.3f ms max %.3f ms, "

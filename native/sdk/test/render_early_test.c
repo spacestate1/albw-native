@@ -51,6 +51,7 @@ static struct {
     uint32_t shown[3];
     uint64_t shown_ser[2];
     int cur_thread;            /* 1 = main/GL thread, 2 = prepare thread */
+    int early_cb_fired;        /* suppresses second irq_on_done callback on post-wait kick */
     int main_cbs, prep_cbs;
     int main_dma_exec, prep_dma_exec;
 } g_sim;
@@ -69,6 +70,8 @@ static uint64_t *ser_slot(uint32_t id) {
 
 static void sim_kick(void) {
     if (!g_sim.running || !g_sim.run_enabled) return;
+    int early_done = g_sim.early_cb_fired;
+    if (early_done) g_sim.early_cb_fired = 0;
     uint32_t done = 0;
     while (g_sim.list.req_run < g_sim.list.req_used) {
         uint32_t idx = g_sim.list.req_run++;
@@ -78,7 +81,7 @@ static void sim_kick(void) {
             else g_sim.prep_dma_exec++;
         }
     }
-    if (done && g_sim.list.irq_on_done) {
+    if (done && g_sim.list.irq_on_done && !early_done) {
         if (g_sim.cur_thread == 1) g_sim.main_cbs++;
         else g_sim.prep_cbs++;
     }
@@ -167,7 +170,10 @@ uint64_t albw_gfx_dbuf_serial(uint32_t dbuf_id) {
     uint64_t *ps = ser_slot(dbuf_id);
     return ps ? *ps : 0;
 }
-void albw_gfx_mark_early_submission(uint32_t top, uint32_t bot) { log_call(C_MARK, top, bot); }
+void albw_gfx_mark_early_submission(uint32_t top, uint32_t bot) {
+    log_call(C_MARK, top, bot);
+    if (g_sim.active) g_sim.early_cb_fired = 1;
+}
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -399,13 +405,25 @@ static void test_loader_append_stopped(void) {
     CHECK(g_sim.prep_dma_exec == 0);
     CHECK(g_sim.prep_cbs == 0);
 
-    /* post-wait main thread runs func_00322460's original func_00601390() */
+    /* post-wait main thread runs func_00322460's original func_00601390(): executes the queued
+     * loader DMA on the main thread WITHOUT firing a duplicate completion callback for this tick */
     g_sim.cur_thread = 1;
     func_00601390();
     CHECK(g_sim.list.req_run == 3);
     CHECK(g_sim.main_dma_exec == 1);
-    CHECK(g_sim.main_cbs == 2);
+    CHECK(g_sim.main_cbs == 1);
     CHECK(g_sim.prep_cbs == 0);
+
+    /* next tick after list_reset fires completion callback once more */
+    g_sim.early_cb_fired = 0;
+    g_sim.list.req_used = 1;
+    g_sim.list.req_run = 0;
+    g_sim.list.req_is_dma[0] = 0;
+    g_pending_top_slot = 2;
+    g_pending_bot_slot = 2;
+    g_self[0x49] = 2;
+    func_0032259C(g_self, 0x11, 0x22);
+    CHECK(g_sim.main_cbs == 2);
 }
 
 int main(void) {

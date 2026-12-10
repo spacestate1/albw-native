@@ -407,61 +407,123 @@ static void test_unaligned_syms(void) {
     free_image(&tmp);
 }
 
-/* Pre-wrap saved return address in func_004A12E0 resumed into a wrapped build where
- * func_004A12E0 is now a new wrapper and the original body is exported as func_004A12E0__decomp
- * (tools/link.sh --add-symbol, optionally unsized with section alignment gaps). */
-static void test_wrapped_decomp_return(int decomp_sized, int diverge) {
+static void fill_sym_code(uint8_t *p, uint32_t len, uint32_t code_sz, uint8_t sub_imm,
+                          uint32_t self_addr, uint32_t call_off, uint32_t target_addr) {
+    uint8_t pro[6] = {0x55, 0x89, 0xE5, 0x83, 0xEC, sub_imm};
+    memset(p, 0xCC, len);
+    memset(p, 0x90, code_sz);
+    memcpy(p, pro, sizeof pro);
+    p[call_off] = 0xE8;
+    uint32_t rel = target_addr - (self_addr + call_off + 5);
+    memcpy(p + call_off + 1, &rel, 4);
+    p[code_sz - 1] = 0xC3;
+}
+
+static int make_custom_image(Image *im, const Spec *sp, int n, uint32_t text_at, char **str_out) {
+    memset(im, 0, sizeof *im);
+    g_strn = 0;
+    sections(im, text_at, text_at + (TEXT2_AT - TEXT_AT));
+    Elf32_Sym t32[16];
+    for (int i = 0; i < n; i++) {
+        uint32_t nm = add_str(sp[i].name);
+        unsigned char info = (unsigned char)((sp[i].bind << 4) | sp[i].type);
+        t32[i] = (Elf32_Sym){nm, sp[i].value, sp[i].size, info, 0, (uint16_t)sp[i].shndx};
+    }
+    char *str = malloc(g_strn);
+    if (!str) return -1;
+    memcpy(str, g_strtab, g_strn);
+    if (image_syms(im, t32, (uint32_t)n, str, g_strn)) { free(str); return -1; }
+    *str_out = str;
+    return 0;
+}
+
+enum {
+    WRAP_OK_SIZED = 0,
+    WRAP_OK_UNSIZED,
+    WRAP_CALLSITE_PRIO,
+    WRAP_REFUSE_STACK_SETUP,
+    WRAP_REFUSE_OPCODE,
+    WRAP_REFUSE_CHANGED_WRAPPER,
+};
+
+/* Pre-wrap & post-wrap saved return addresses when func_004A12E0 is wrapped in native/wraps.txt
+ * with func_004A12E0__decomp exported by tools/link.sh --add-symbol. */
+static void test_wrapped_decomp_return(int mode) {
     static uint8_t cur_mem[0x3000] __attribute__((aligned(16)));
     uint32_t cur_text = (uint32_t)(uintptr_t)cur_mem;
-    static const uint32_t decomp_off = 0x500;
+    static const uint32_t decomp_off = 0x500, helper_off_old = 0x800, helper_off_cur = 0x900;
+    int is_post_wrap = (mode == WRAP_REFUSE_CHANGED_WRAPPER);
+    uint32_t old_sz = is_post_wrap ? 0x40u : 0x124u;
+    uint32_t cur_decomp_sz = (mode == WRAP_CALLSITE_PRIO) ? 0x128u : 0x124u;
+
     Conv c;
     memset(&c, 0, sizeof c);
-    if (build_image(&c.old, 0, 0x128, TEXT_AT)) { fails++; return; }
+    char *old_str = NULL, *cur_str = NULL;
+    uint32_t old_target = (mode == WRAP_REFUSE_OPCODE) ? (TEXT_AT + 0x7011u)
+                        : is_post_wrap ? (TEXT_AT + decomp_off) : (TEXT_AT + helper_off_old);
+    Spec old_sp[4] = {
+        {"", 0, 0, STT_NOTYPE, STB_LOCAL, SHN_UNDEF},
+        {"func_004A12E0", TEXT_AT, old_sz, STT_FUNC, STB_GLOBAL, TEXT},
+        {"func_004A12E0__decomp", TEXT_AT + decomp_off, 0x124u, STT_FUNC, STB_GLOBAL, TEXT},
+        {"helper_fn", TEXT_AT + helper_off_old, 0x20u, STT_FUNC, STB_GLOBAL, TEXT},
+    };
+    Spec cur_sp[5] = {
+        {"", 0, 0, STT_NOTYPE, STB_LOCAL, SHN_UNDEF},
+        {"func_004A12E0", cur_text, 0x40u, STT_FUNC, STB_GLOBAL, TEXT},
+        {"func_004A12E0__decomp", cur_text + decomp_off,
+         (mode == WRAP_OK_UNSIZED) ? 0u : cur_decomp_sz, STT_FUNC, STB_GLOBAL, TEXT},
+        {"after_decomp", cur_text + decomp_off + 0x140u, 0x20u, STT_FUNC, STB_GLOBAL, TEXT},
+        {"helper_fn", cur_text + helper_off_cur, 0x20u, STT_FUNC, STB_GLOBAL, TEXT},
+    };
+    Image cur;
+    memset(&cur, 0, sizeof cur);
+    if (make_custom_image(&c.old, old_sp, 4, TEXT_AT, &old_str) ||
+        make_custom_image(&cur, cur_sp, 5, cur_text, &cur_str)) {
+        fails++;
+        free(old_str);
+        free(cur_str);
+        free_image(&c.old);
+        free_image(&cur);
+        return;
+    }
+    c.cur = &cur;
     c.old_lo = TEXT_AT;
     c.old_hi = TEXT2_AT + 0x1000;
 
-    Image cur;
-    memset(&cur, 0, sizeof cur);
-    sections(&cur, cur_text, cur_text + (TEXT2_AT - TEXT_AT));
-    static Elf32_Sym w32[8];
-    g_strn = 0;
-    w32[0] = (Elf32_Sym){add_str(""), 0, 0, 0, 0, SHN_UNDEF};
-    /* New wrapper at TEXT_AT (different size & bytes, also calls something at +0x10) */
-    w32[1] = (Elf32_Sym){add_str("func_004A12E0"), cur_text, 0x40, (unsigned char)((STB_GLOBAL << 4) | STT_FUNC), 0, TEXT};
-    /* Exported __decomp body at +0x500, followed by next symbol at +0x640 (padding after 0x124) */
-    w32[2] = (Elf32_Sym){add_str("func_004A12E0__decomp"), cur_text + decomp_off,
-                         decomp_sized ? 0x124u : 0u, (unsigned char)((STB_GLOBAL << 4) | STT_FUNC), 0, TEXT};
-    w32[3] = (Elf32_Sym){add_str("after_decomp"), cur_text + decomp_off + 0x140, 0x20,
-                         (unsigned char)((STB_GLOBAL << 4) | STT_FUNC), 0, TEXT};
-    char *str = malloc(g_strn);
-    if (!str) { fails++; free_image(&c.old); return; }
-    memcpy(str, g_strtab, g_strn);
-    if (image_syms(&cur, w32, 4, str, g_strn)) { fails++; free(str); free_image(&c.old); return; }
-    c.cur = &cur;
+    /* New wrapper shares the same prologue and calls helper_fn at +0x0C (or __decomp for post-wrap). */
+    fill_sym_code(cur_mem, 0x40, 0x40, 0x10, cur_text, 0x0C,
+                  is_post_wrap ? (cur_text + decomp_off) : (cur_text + helper_off_cur));
+    cur_mem[0x20] = 0x89;   /* differs from old wrapper (and simulates swapped %ebp/%edi after call) */
 
-    fill_code(cur_mem, 0x40);
-    cur_mem[0] = 0x31; /* wrapper differs from old func_004A12E0 */
-    fill_code(cur_mem + decomp_off, 0x124);
-    if (diverge) cur_mem[decomp_off + 8] ^= 0xFF;
+    uint32_t decomp_call_off = (mode == WRAP_CALLSITE_PRIO) ? 0x10u : 0x0Cu;
+    uint32_t decomp_target = (mode == WRAP_REFUSE_OPCODE) ? (cur_text + decomp_off + 0x7011u)
+                                                          : (cur_text + helper_off_cur);
+    fill_sym_code(cur_mem + decomp_off, 0x140, cur_decomp_sz,
+                  (mode == WRAP_REFUSE_STACK_SETUP) ? 0x18 : 0x10,
+                  cur_text + decomp_off, decomp_call_off, decomp_target);
+    if (mode == WRAP_REFUSE_OPCODE) cur_mem[decomp_off + 8] ^= 0xFF; /* NOP 0x90 -> 0x6F */
 
-    uint32_t recorded = 0x124;
-    uint8_t rec[8 + 0x124];
+    static uint8_t rec[8 + 0x124] __attribute__((aligned(4)));
     memcpy(rec, &(uint32_t){TEXT_AT}, 4);
-    memcpy(rec + 4, &recorded, 4);
-    fill_code(rec + 8, 0x124);
+    memcpy(rec + 4, &old_sz, 4);
+    fill_sym_code(rec + 8, old_sz, old_sz, 0x10, TEXT_AT, 0x0C, old_target);
     c.old.code = rec;
-    c.old.code_n = sizeof rec;
+    c.old.code_n = 8 + old_sz;
 
     uint8_t slot[4];
     uint32_t v = TEXT_AT + 0x11, w = map_word(&c, slot, v, P_STACK);
-    if (diverge) {
-        CHECK_EQ(w, v, "divergent __decomp return refused");
-        CHECK_EQ(c.err, 1, "divergent __decomp sets error");
-    } else {
+    if (mode == WRAP_OK_SIZED || mode == WRAP_OK_UNSIZED) {
         CHECK_EQ(w, cur_text + decomp_off + 0x11, "pre-wrap return mapped to __decomp");
         CHECK_EQ(c.err, 0, "no refusal for __decomp match");
+    } else if (mode == WRAP_CALLSITE_PRIO) {
+        CHECK_EQ(w, cur_text + decomp_off + decomp_call_off + 5, "ret-decomp-callsite beats wrapper");
+        CHECK_EQ(c.err, 0, "no refusal for ret-decomp-callsite");
+    } else {
+        CHECK_EQ(w, v, "divergent wrapped return refused");
+        CHECK_EQ(c.err, 1, "divergent wrapped return sets error");
     }
-    free(str);
+    free(old_str);
+    free(cur_str);
     free_image(&c.old);
     free_image(&cur);
 }
@@ -478,9 +540,12 @@ int main(void) {
     test_pic_in_bad_record();
     test_short_record();
     test_unaligned_syms();
-    test_wrapped_decomp_return(1, 0);
-    test_wrapped_decomp_return(0, 0);
-    test_wrapped_decomp_return(1, 1);
+    test_wrapped_decomp_return(WRAP_OK_SIZED);
+    test_wrapped_decomp_return(WRAP_OK_UNSIZED);
+    test_wrapped_decomp_return(WRAP_CALLSITE_PRIO);
+    test_wrapped_decomp_return(WRAP_REFUSE_STACK_SETUP);
+    test_wrapped_decomp_return(WRAP_REFUSE_OPCODE);
+    test_wrapped_decomp_return(WRAP_REFUSE_CHANGED_WRAPPER);
 #endif
     if (fails) {
         fprintf(stderr, "ss_convert_test (%d-bit): %d of %d checks FAILED\n", (int)(sizeof(void *) * 8), fails, checks);

@@ -556,26 +556,53 @@ static const uint8_t *old_code(const Conv *c, uint32_t start, uint32_t *size) {
  * `add $imm, %ebx` and GOT-relative data offsets: they all shift with the layout). A same-size
  * change of an instruction or a small constant can pass; it keeps the frame layout, which is
  * what resuming needs. */
+/* prologue: up to the first sub $imm8/$imm32, %esp (83 EC ib / 81 EC id) within 32 bytes */
+static uint32_t prologue_len(const uint8_t *code, uint32_t sz) {
+    for (uint32_t i = 0; i + 2 < 32 && i + 2 < sz; i++) {
+        if (code[i] == 0x83 && code[i + 1] == 0xEC) return i + 3 <= sz ? i + 3 : 0;
+        if (code[i] == 0x81 && code[i + 1] == 0xEC) return i + 6 <= sz ? i + 6 : 0;
+    }
+    return 0;
+}
+
+/* the prologues of an old and a new function the same, but for the immediate of `add $imm32, %reg`
+ * (81 C0+r id, r != esp): the -fPIC GOT offset after `call 0; pop %ebx`, which changes whenever code
+ * placed after the function grows (a later compilefix) without the frame changing. Everything that
+ * shapes the frame (pushes, `sub $n, %esp`) must still match byte for byte. */
+static int same_prologue(const uint8_t *o, const uint8_t *n, uint32_t len) {
+    for (uint32_t i = 0; i < len; i++) {
+        if (i + 6 <= len && o[i] == 0x81 && n[i] == 0x81 && o[i + 1] == n[i + 1] &&
+            (o[i + 1] & 0xF8) == 0xC0 && (o[i + 1] & 7) != 4) { i += 5; continue; }
+        if (o[i] != n[i]) return 0;
+    }
+    return 1;
+}
+
 static uint32_t g_same_code_fail;   /* ALBW_SS_CONVERT_LOG: where the last failed same_code stopped */
 static int same_code(const Conv *c, const uint8_t *o, const uint8_t *n, uint32_t len) {
     (void)c;
+    uint32_t pl = prologue_len(o, len);
+    if (pl && !same_prologue(o, n, pl)) { g_same_code_fail = 0; return 0; }
     for (uint32_t i = 0; i < len; i++) {
         if (o[i] == n[i]) continue;
         /* a 32-bit field (call rel32, a GOT offset, an address) that moved: of the 4-byte windows
          * holding byte i, take the one with the smallest difference - the window on the field itself.
          * The first plausible window could start a byte or two early (a shifted delta can look small
          * too) and leave the field's top byte unexplained: user slot 10 was refused for a
-         * `call rel32` at the very end of albw_os_ss_park_all after an unrelated rebuild */
+         * `call rel32` at the very end of albw_os_ss_park_all after an unrelated rebuild.
+         * Reject j == 0, windows preceded by single-byte nop/int3/ret (0x90/0xCC/0xC3), and high-half-
+         * only shifts starting inside nop/int3 bytes so single-byte opcode mutations cannot pass. */
         uint32_t best_j = 0, best_d = 0;
         int ok = 0;
         for (uint32_t j = i >= 3 ? i - 3 : 0; j <= i && j + 4 <= len; j++) {
+            if (j == 0 || o[j - 1] == 0x90 || o[j - 1] == 0xCC || o[j - 1] == 0xC3) continue;
             int32_t d = (int32_t)(rd32(n + j) - rd32(o + j));
-            if (d != 0 && d > -0x1000000 && d < 0x1000000) {
-                int clean = 1;   /* the bytes before j in this window's reach are equal */
-                for (uint32_t k = j; k < i; k++) if (o[k] != n[k]) { clean = 0; break; }
-                uint32_t ad = d < 0 ? (uint32_t)-d : (uint32_t)d;
-                if (clean && (!ok || ad < best_d)) { ok = 1; best_j = j; best_d = ad; }
-            }
+            if (d == 0 || d <= -0x1000000 || d >= 0x1000000) continue;
+            if (((uint32_t)d & 0xFFFFu) == 0 && (o[j] == 0x90 || o[j] == 0xCC || o[j + 1] == 0x90 || o[j + 1] == 0xCC)) continue;
+            int clean = 1;   /* the bytes before j in this window's reach are equal */
+            for (uint32_t k = j; k < i; k++) if (o[k] != n[k]) { clean = 0; break; }
+            uint32_t ad = d < 0 ? (uint32_t)-d : (uint32_t)d;
+            if (clean && (!ok || ad < best_d)) { ok = 1; best_j = j; best_d = ad; }
         }
         if (!ok) { g_same_code_fail = i; return 0; }
         i = best_j + 3;
@@ -593,19 +620,6 @@ static int after_call(const uint8_t *code, uint32_t start, uint32_t size, uint32
     return 0;
 }
 
-/* the prologues of an old and a new function the same, but for the immediate of `add $imm32, %reg`
- * (81 C0+r id, r != esp): the -fPIC GOT offset after `call 0; pop %ebx`, which changes whenever code
- * placed after the function grows (a later compilefix) without the frame changing. Everything that
- * shapes the frame (pushes, `sub $n, %esp`) must still match byte for byte. */
-static int same_prologue(const uint8_t *o, const uint8_t *n, uint32_t len) {
-    for (uint32_t i = 0; i < len; i++) {
-        if (i + 6 <= len && o[i] == 0x81 && n[i] == 0x81 && o[i + 1] == n[i + 1] &&
-            (o[i + 1] & 0xF8) == 0xC0 && (o[i + 1] & 7) != 4) { i += 5; continue; }
-        if (o[i] != n[i]) return 0;
-    }
-    return 1;
-}
-
 /* A return address into a function that changed: if it follows a direct call (E8 rel32), return
  * after the same call in the new code - the k-th call to the same callee (by symbol), k counted
  * from the start of the function in both versions - provided the prologue (pushes + stack frame
@@ -616,12 +630,7 @@ static uint32_t callsite_map(Conv *c, const Sym *s, const Sym *n, const uint8_t 
     uint32_t off = v - s->addr;
     if (off < 5 || off > osz || oc[off - 5] != 0xE8) return 0;
     const uint8_t *nc = (const uint8_t *)(uintptr_t)n->addr;
-    /* prologue: up to the first sub $imm8/$imm32, %esp (83 EC ib / 81 EC id) within 32 bytes */
-    uint32_t pl = 0;
-    for (uint32_t i = 0; i + 2 < 32 && i + 2 < osz; i++) {
-        if (oc[i] == 0x83 && oc[i + 1] == 0xEC) { pl = i + 3; break; }
-        if (oc[i] == 0x81 && oc[i + 1] == 0xEC) { pl = i + 6; break; }
-    }
+    uint32_t pl = prologue_len(oc, osz);
     if (!pl || pl > n->size || !same_prologue(oc, nc, pl)) return 0;
     uint32_t otgt = v + (uint32_t)rd32(oc + off - 4);
     int f, k = sym_at(&c->old, otgt, &f);
@@ -1014,10 +1023,9 @@ static uint32_t map_word(Conv *c, const uint8_t *at, uint32_t v, int pol) {
             }
         }
         if (n->size != osz || !same_code(c, oc, (const uint8_t *)(uintptr_t)n->addr, osz)) {
-            /* Wrapped function (native/wraps.txt): a state from before the wrap holds a return
-             * address inside <name>; the original body now lives under <name>__decomp (often an
-             * unsized --add-symbol covering its section + alignment padding). Check it before
-             * callsite_map on the wrapper n so interior returns land in __decomp, not the wrapper. */
+            /* Wrapped function (native/wraps.txt): when <name>__decomp exists in c->cur, check only
+             * <name>__decomp (ret-decomp then ret-decomp-callsite) and refuse if neither matches —
+             * never callsite_map onto a changed wrapper n whose saved registers can differ. */
             char dname[128];
             const Sym *d = NULL;
             int dl = snprintf(dname, sizeof dname, "%s__decomp", s->name);
@@ -1025,24 +1033,27 @@ static uint32_t map_word(Conv *c, const uint8_t *at, uint32_t v, int pol) {
                 Sym dk = {0};
                 dk.name = dname;
                 d = find_key(c->cur, &dk);
-                if (d && d->exec && (d->sized ? d->size == osz : d->size >= osz) &&
+            }
+            if (d) {
+                if (d->exec && (d->sized ? d->size == osz : d->size >= osz) &&
                     same_code(c, oc, (const uint8_t *)(uintptr_t)d->addr, osz)) {
                     c->code++;
                     logw(c, at, v, d->addr + off, "ret-decomp", d->name, off);
                     return d->addr + off;
                 }
-            }
-            uint32_t na = callsite_map(c, s, n, oc, osz, v);
-            if (na) {
-                c->code++;
-                logw(c, at, v, na, "ret-callsite", s->name, off);
-                return na;
-            }
-            if (d && d->exec) {
-                na = callsite_map(c, s, d, oc, osz, v);
+                if (d->exec) {
+                    uint32_t da = callsite_map(c, s, d, oc, osz, v);
+                    if (da) {
+                        c->code++;
+                        logw(c, at, v, da, "ret-decomp-callsite", d->name, off);
+                        return da;
+                    }
+                }
+            } else {
+                uint32_t na = callsite_map(c, s, n, oc, osz, v);
                 if (na) {
                     c->code++;
-                    logw(c, at, v, na, "ret-decomp-callsite", d->name, off);
+                    logw(c, at, v, na, "ret-callsite", s->name, off);
                     return na;
                 }
             }
