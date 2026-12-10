@@ -259,7 +259,7 @@ static const RLay LAY_NEW = {0x00110000u, 0x00110180u, 0x00110480u, 0x00110540u,
 enum { V_BASE, V_CONST, V_CALLSWAP, V_PLTSWAP, V_STRING, V_JT, V_TINY, V_TINY_SHRUNK, V_X87, V_X87_ONE, V_TYPE,
        V_EXTRA_REL, V_FRAME, V_LEA_ADD, V_TRUNC, V_FAKE_E8, V_BRANCH_OUT, V_OBJ_OFF, V_GOTPC, V_STRING_LAST,
        V_STRING_TAIL, V_STRING_TAILOK, V_PREFIX_STACK, V_SUB_PC32, V_UNREL_OTHER, V_PLT16, V_GOT4, V_ZERO_WORD,
-       V_LOCAL_RENUM, V_LOCAL_AMBIG, V_LOCAL_OTHER };
+       V_LOCAL_RENUM, V_LOCAL_AMBIG, V_LOCAL_OTHER, V_JT_NOREL, V_JT_NOREL_OLD };
 enum { LAB_RETA, LAB_L1, LAB_L2, LAB_L3, LAB_RETB, LAB_FAKE, LAB_ICALL, LAB_SUB, LAB_N };
 
 typedef struct { uint8_t b[0x100]; uint32_t n, addr, got; RelE r[32]; uint32_t nr; } Code;
@@ -358,7 +358,7 @@ static void gen(Code *c, const RLay *l, int var, int is_new, const uint32_t *jl,
     put(c, ret, sizeof ret);
 }
 
-typedef struct { Image im; Elf32_Sym st[RS_N]; char *str; uint8_t ro[0x100]; SlotE slot[8]; } RImg;
+typedef struct { Image im; Elf32_Sym st[RS_N]; char *str; uint8_t ro[0x100]; SlotE slot[8]; RelE drel[4]; } RImg;
 
 /* the image of one build: sections, symbol table (raw + sym[]), .rodata with the two strings, the
  * jump tables (jt: L1, L2; jt2: L2, L1 - absolute labels of fn) and the 8-byte constant k8 (a zero
@@ -417,6 +417,18 @@ static int rimg(RImg *r, const RLay *l, uint32_t fnsz, const uint32_t *lab, int 
     im->ro = r->ro;
     im->ro_addr = l->ro;
     im->ro_size = sizeof r->ro;
+    /* the jump tables' words carry R_386_32 relocations (--emit-relocs .rel.rodata): the evidence
+     * that they are labels (ro_label). V_JT_NOREL: none in the new build, V_JT_NOREL_OLD: none in
+     * the old one (same bytes: words that only look like labels) */
+    if (!((var == V_JT_NOREL && is_new) || (var == V_JT_NOREL_OLD && !is_new))) {
+        uint32_t nd = 0;
+        for (uint32_t k = 0; k < 2; k++) {
+            r->drel[nd++] = (RelE){l->jt + 4 * k, ELF32_R_INFO(RS_FN, R_386_32), 0};
+        }
+        for (uint32_t k = 0; k < 2; k++) r->drel[nd++] = (RelE){l->jt2 + 4 * k, ELF32_R_INFO(RS_FN, R_386_32), 0};
+        im->drel = r->drel;
+        im->ndrel = nd;
+    }
     /* the dynamic linking tables' view (slots_from_elf): memcpy / memmove entries, the entry after
      * memcpy's (memset in the new build: memcpy@PLT+16), foreign's and the next GOT slot */
     uint32_t ns = 0;
@@ -449,16 +461,21 @@ static uint32_t old_ext(uint32_t t) {
     return 0x00200100u - t;
 }
 
-/* the ext fields of a build's relocations: the old one's as relc_build records them (.rodata
- * extents, PLT / GOT entry offsets), the new one's as fn_view computes them (entry offsets) */
-static void fill_ext(Code *c, const Image *im, int old) {
-    for (uint32_t i = 0; i < c->nr; i++) {
-        uint32_t x, t, ext = rel_slot_ext(im, c->r[i].info, c->b + c->r[i].off, c->addr + c->r[i].off);
-        if (old && rel_xt(im, ELF32_R_TYPE(c->r[i].info), c->b + c->r[i].off, c->addr + c->r[i].off, 1, &x, &t) &&
-            t - LAY_OLD.ro < 0x100u)
-            ext = old_ext(t);
-        c->r[i].ext = ext;
+/* the ext field relc_build records for relocation i of the old build's c (rel_ext with g_starts;
+ * g_hello_ext overrides the extent of "hello") */
+static uint32_t old_rel_ext(const Code *c, const Image *im, uint32_t i) {
+    uint32_t x, t, ext = rel_ext(im, c->r[i].info, c->r[i].off, c->addr, c->n, c->b, 1, g_starts, NSTARTS);
+    if (rel_xt(im, ELF32_R_TYPE(c->r[i].info), c->b + c->r[i].off, c->addr + c->r[i].off, 1, &x, &t) &&
+        t - LAY_OLD.ro < 0x100u) {
+        ext = SS_EXT_RO(old_ext(t), SS_EXT_NLAB(ext));
     }
+    return ext;
+}
+/* the ext fields of a build's relocations: the old one's as relc_build records them (.rodata
+ * extents and jump-table labels, PLT / GOT entry offsets), the new one's as fn_view computes them */
+static void fill_ext(Code *c, const Image *im, int old) {
+    for (uint32_t i = 0; i < c->nr; i++)
+        c->r[i].ext = old ? old_rel_ext(c, im, i) : rel_ext(im, c->r[i].info, c->r[i].off, c->addr, c->n, c->b, 0, NULL, 0);
 }
 
 /* variant var: same_code_rel's verdict (want_same), callsite_rel's mapping of the old retB (want_map:
@@ -536,7 +553,12 @@ static void test_relc_compare(void) {
     rel_case(V_UNREL_OTHER, 0, 0, "unrelocated call: another static helper at the old distance");
     rel_case(V_PLT16, 0, 0, "memcpy@PLT -> memcpy@PLT+16 (another symbol's entry)");
     rel_case(V_GOT4, 0, 0, "foreign@GOT -> foreign@GOT+4 (another symbol's slot)");
-    rel_case(V_ZERO_WORD, 0, 1, "8-byte constant 0,1 -> 0,2 with a 4-byte extent (zero word)");
+    /* C5: k8 + 4 is another object's start (g_starts): k8's extent is its first word, the second
+     * belongs to the other object and is compared by that object's references (exact extents) */
+    rel_case(V_ZERO_WORD, 1, 1, "C5: constant 0 followed by a changed object (k8 + 4: another object start)");
+    /* C5: jump-table words are labels only with relocation evidence in both builds */
+    rel_case(V_JT_NOREL, 0, 1, "C5: jump table without .rodata relocations in the new build");
+    rel_case(V_JT_NOREL_OLD, 0, 1, "C5: jump table without .rodata relocations in the old build");
     /* C4: no stem fallback - a renumbered function-local static is another key (refused,
      * conservatively); the parked functions keep no such statics (hoisted to file scope) */
     rel_case(V_LOCAL_RENUM, 0, 0, "C4: function-local static renumbered (fn.until.426 -> .428) refuses");
@@ -633,11 +655,19 @@ static int anon_case(const char *o, const char *n, uint32_t len, uint32_t ext) {
 static void test_anon_rules(void) {
     CHECK_EQ(anon_case("\0x\0", "\0y\0", 3, 1), 1, "\"\" (one NUL): its byte only");
     CHECK_EQ(anon_case("ab\0x\0", "ab\0y\0", 5, 3), 1, "a complete string: its extent");
-    CHECK_EQ(anon_case("abcx\0", "abcy\0", 5, 3), 0, "a string past its extent: through its NUL");
-    CHECK_EQ(anon_case("\0\0\0\0\1\0", "\0\0\0\0\2\0", 6, 4), 0, "a zero word: the bytes after it too");
-    CHECK_EQ(anon_case("\0\0\0\0\1\0", "\0\0\0\0\1\0", 6, 4), 1, "a zero word, the same after it");
-    CHECK_EQ(anon_case("\0\0\x80\x3f\0", "\0\0\x80\x3f\0", 5, 4), 1, "1.0f, a NUL after it");
-    CHECK_EQ(anon_case("\0\0\x80\x3f\7\0", "\0\0\x80\x3f\5\0", 6, 4), 0, "1.0f, other bytes after it");
+    CHECK_EQ(anon_case("abcx\0", "abcy\0", 5, 3), 0, "a string head past its extent: through its NUL");
+    CHECK_EQ(anon_case("abc\0", "abd\0", 4, 4), 0, "a string changed inside its extent");
+    /* C5: exactly the extent for anything else; the bytes after it are another object's */
+    CHECK_EQ(anon_case("\0\0\0\0\0\1", "\0\0\0\0\0\2", 6, 4), 1, "C5: zero word, another object changed after it");
+    CHECK_EQ(anon_case("\0\0\0\0\0\1", "\0\0\0\0\0\2", 6, 6), 0, "C5: a change inside the extent");
+    CHECK_EQ(anon_case("\0\0\0\0\1\0", "\0\0\0\0\2\0", 6, 4), 1, "C5: zero word, the next object's first byte changed");
+    CHECK_EQ(anon_case("\0\0\x80\x3f\7\0", "\0\0\x80\x3f\5\0", 6, 4), 1, "C5: 1.0f, another object changed after it");
+    CHECK_EQ(anon_case("\0\0\x80\x3f", "\0\0\x00\x40", 4, 4), 0, "1.0f -> 2.0f");
+    /* C5: a word that looks like a label of the function (0x100 + 4 old, 0x200 + 4 new) but carries
+     * no relocation is a constant: compared by its bytes */
+    CHECK_EQ(anon_case("\x04\x01\0\0", "\x04\x02\0\0", 4, 4), 0, "C5: label-looking word without relocation evidence");
+    CHECK_EQ(anon_case("\x04\x01\0\0", "\x04\x02\0\0", 4, SS_EXT_RO(4u, 1u)), 0,
+             "C5: a label word the old build proved, none in the new build");
 }
 
 /* the RELC section relc_build writes is what fn_relc reads back: offsets, r_info, extents */
@@ -669,10 +699,7 @@ static void test_relc_roundtrip(void) {
     for (uint32_t i = 0; i < f.nr && i < co.nr; i++) {
         CHECK_EQ(f.r[i].off, co.r[i].off, "offset read back");
         CHECK_EQ(f.r[i].info, co.r[i].info, "r_info read back");
-        uint32_t x, t, want = rel_slot_ext(&r.im, co.r[i].info, co.b + co.r[i].off, co.addr + co.r[i].off);
-        if (rel_xt(&r.im, ELF32_R_TYPE(co.r[i].info), co.b + co.r[i].off, co.addr + co.r[i].off, 1, &x, &t) &&
-            t - LAY_OLD.ro < 0x100u)
-            want = old_ext(t);
+        uint32_t want = rel_ext(&r.im, co.r[i].info, co.r[i].off, co.addr, co.n, co.b, 1, g_starts, NSTARTS);
         CHECK_EQ(f.r[i].ext, want, "extent read back");
         if (ELF32_R_TYPE(co.r[i].info) == R_386_PLT32 || ELF32_R_TYPE(co.r[i].info) == R_386_GOT32X)
             CHECK_EQ(f.r[i].ext, SS_EXT_SLOT, "PLT / GOT reference: offset 0 in its own entry");
@@ -718,6 +745,8 @@ static void test_relc_valid(void) {
     CHECK_EQ(relc_valid(b, n, code, sizeof code, 3), 0, "RELC function size other than CODE's");
     n = relc_two(b, 1, 2, 2, 0, 8);
     CHECK_EQ(relc_valid(b, n, code, sizeof code, 3), 0, "RELC version 1 (PLT / GOT extents not recorded)");
+    n = relc_two(b, 2, 2, 2, 0, 8);
+    CHECK_EQ(relc_valid(b, n, code, sizeof code, 3), 0, "RELC version 2 (no jump-table label evidence)");
     CHECK_EQ(relc_valid(b, 8, NULL, 0, 3), 0, "RELC header claiming 2 functions, no CODE");
     memcpy(b, (uint32_t[2]){SS_RELC_VERSION, 0}, 8);
     CHECK_EQ(relc_valid(b, 8, NULL, 0, 3), 1, "empty RELC, no CODE");
@@ -1084,7 +1113,7 @@ static void test_relc_version(void) {
     memcpy(q, g_t32, nsym * sizeof(Elf32_Sym)); q += nsym * sizeof(Elf32_Sym);
     memcpy(q, &strn, 4); q += 4;
     memcpy(q, g_strtab, strn); q += strn;
-    for (uint32_t ver = 1; ver <= 3; ver++) {
+    for (uint32_t ver = 1; ver <= SS_RELC_VERSION + 1; ver++) {
         uint32_t relc[2] = {ver, 0};
         static Parse ps;
         memset(&ps, 0, sizeof ps);

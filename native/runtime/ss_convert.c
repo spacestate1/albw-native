@@ -81,6 +81,9 @@ typedef struct {
     /* current image: the static relocations of its code (--emit-relocs), off = r_offset, ascending */
     RelE *rel;
     uint32_t nrel;
+    /* current image: the static relocations inside its .rodata (jump-table labels: ro_labels) */
+    RelE *drel;
+    uint32_t ndrel;
     /* old image: the state's RELC section (relc_build) */
     const uint8_t *relc;
     size_t relc_n;
@@ -309,10 +312,17 @@ SS_UNUSED static int sym_at(const Image *im, uint32_t a, int *first) {
 #define SS_R_386_GLOB_DAT 6
 #define SS_R_386_JMP_SLOT 7
 /* 2: ext of a PLT / GOT reference = SS_EXT_SLOT | its offset in the symbol's own entry (version 1,
- * never released, recorded 0 there: such states compare the legacy way) */
-#define SS_RELC_VERSION 2u
+ * never released, recorded 0 there: such states compare the legacy way).
+ * 3: ext of a .rodata reference = SS_EXT_RO(extent, the leading words of the extent that are
+ * relocated labels of the function: a jump table, ro_labels); PLT / GOT entries named only when
+ * their owner is unambiguous (rel_slot_ext). Version 2 (never released) compares the legacy way. */
+#define SS_RELC_VERSION 3u
 #define SS_EXT_SLOT 0x80000000u
 #define SS_ANON_MAX 0x10000u   /* the most bytes of an anonymous .rodata object compared */
+#define SS_EXT_RO(len, nlab) ((len) | (uint32_t)(nlab) << 17)
+#define SS_EXT_LEN(e) ((e) & 0x1FFFFu)            /* <= SS_ANON_MAX + 1 */
+#define SS_EXT_NLAB(e) (((e) >> 17) & 0x1FFFu)
+#define SS_NLAB_MAX 0x1FFFu
 
 SS_UNUSED static uint16_t rd16(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
 SS_UNUSED static uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
@@ -399,6 +409,38 @@ SS_UNUSED static const SlotE *slot_find(const Image *im, uint32_t a) {
         else return &im->slot[m];
     }
     return NULL;
+}
+
+/* the static .rodata relocation of im at a (im->drel, ascending), or NULL */
+SS_UNUSED static const RelE *drel_at(const Image *im, uint32_t a) {
+    uint32_t lo = 0, hi = im->ndrel;
+    while (lo < hi) {
+        uint32_t m = lo + (hi - lo) / 2;
+        if (im->drel[m].off < a) lo = m + 1;
+        else if (im->drel[m].off > a) hi = m;
+        else return &im->drel[m];
+    }
+    return NULL;
+}
+/* the label of function [fa, fa + fs) the 4-byte .rodata word at a of im holds, provably: the word
+ * carries a static relocation (R_386_32, or R_386_GOTOFF in PIC code) designating an address inside
+ * the function. Its offset there (*lo); 0 = not such a word */
+SS_UNUSED static int ro_label(const Image *im, uint32_t a, uint32_t fa, uint32_t fs, uint32_t *lo) {
+    if (!im->ro || a - im->ro_addr >= im->ro_size || im->ro_size - (a - im->ro_addr) < 4) return 0;
+    const RelE *e = drel_at(im, a);
+    uint32_t type, x, t;
+    if (!e || ((type = ELF32_R_TYPE(e->info)) != R_386_32 && type != R_386_GOTOFF)) return 0;
+    if (!rel_xt(im, type, im->ro + (a - im->ro_addr), a, 0, &x, &t) || t - fa >= fs) return 0;
+    *lo = t - fa;
+    return 1;
+}
+/* how many 4-byte words from t on (at most max) are labels of the function (ro_label): the
+ * entries of a jump table there */
+SS_UNUSED static uint32_t ro_labels(const Image *im, uint32_t t, uint32_t max, uint32_t fa, uint32_t fs) {
+    uint32_t k = 0, lo;
+    if (max > SS_NLAB_MAX) max = SS_NLAB_MAX;
+    while (k < max && ro_label(im, t + 4 * k, fa, fs, &lo)) k++;
+    return k;
 }
 
 /* a relocation (info) whose field p at address pa designates a PLT entry or GOT slot: SS_EXT_SLOT |
@@ -605,53 +647,44 @@ SS_UNUSED static int rel_ref(const Fn *f, const RelE *e, Ref *r) {
     return 1;
 }
 
-/* a byte of text: printable ASCII, tab / newline / CR, or UTF-8 */
-SS_UNUSED static int text_byte(uint8_t c) { return (c >= 0x20 && c != 0x7F) || c == '\t' || c == '\n' || c == '\r'; }
-
-/* an anonymous .rodata object the same: old at to (ext: the saving build's extent - up to the next
- * symbol or relocation target in .rodata, relc_build), new at tn. Every byte of the extent equal,
- * except a 4-byte word that is a label of the function itself at the same offset in both (a jump
- * table: absolute, or GOT-relative in PIC code). The extent is a lower bound of the object (another
- * reference into its middle ends it early), so the comparison only ever goes further:
- *  - a jump table (a label in it): the extent;
- *  - one or more complete strings (text and NULs, ending in a NUL; a lone NUL: "") - the extent;
- *  - anything else - a string running past the extent (the head of a literal whose tail other code
- *    points at), a constant whose bytes are not text (zero words included) - also the bytes after
- *    the extent through the next NUL.
- * Strings, jump tables and constants therefore compare by what they hold, not by where the linker
- * put them. */
+/* an anonymous .rodata object the same: old at to, ext its RELC extent field (relc_ext: the bytes up
+ * to the next symbol or relocation target in the saving build's .rodata, and how many leading words
+ * are relocated labels of the function), new at tn. Compared:
+ *  - the label words (a jump table): each a relocated label (ro_label) of the new function too - the
+ *    evidence the saving build recorded for its own, ro_label here - at the same offset in both;
+ *    an address-looking word without relocations is a constant and compares by its bytes;
+ *  - every other byte of the extent exactly;
+ *  - a string head (no NUL in the extent, its last byte not one: a literal another reference points
+ *    into, tail merging) also through the string's NUL.
+ * Nothing past the extent otherwise: the extent ends where another object starts (a symbol, or
+ * the target of some relocation). Assumed, not provable from the link: no relocation points into
+ * the middle of an anonymous non-string constant (compiler constant pools and jump tables are
+ * referenced at their start; an interior reference of the same function is compared as its own
+ * reference). */
 SS_UNUSED static int anon_same(const Fn *fo, uint32_t to, uint32_t ext, const Fn *fn, uint32_t tn) {
     const Image *oi = fo->im, *ni = fn->im;
-    if (!ext || ext > SS_ANON_MAX || !oi->ro || !ni->ro) return 0;
+    uint32_t len = SS_EXT_LEN(ext), nlab = SS_EXT_NLAB(ext);
+    if (!len || len > SS_ANON_MAX || !oi->ro || !ni->ro || nlab > len / 4) return 0;
     if (to - oi->ro_addr >= oi->ro_size || tn - ni->ro_addr >= ni->ro_size) return 0;
     const uint8_t *op = oi->ro + (to - oi->ro_addr), *np = ni->ro + (tn - ni->ro_addr);
     uint32_t lim = oi->ro_size - (to - oi->ro_addr), nroom = ni->ro_size - (tn - ni->ro_addr);
     if (nroom < lim) lim = nroom;
     if (lim > SS_ANON_MAX) lim = SS_ANON_MAX;
-    if (ext > lim) return 0;
-    int label = 0, text = 0, other = 0;
-    uint32_t i = 0;
-    while (i < ext) {
-        if (i % 4 == 0 && ext - i >= 4 && memcmp(op + i, np + i, 4)) {
-            uint32_t wo = rd32(op + i), wn = rd32(np + i), lo = wo - fo->addr, ln = wn - fn->addr;
-            int ok = lo < fo->size && ln == lo && ln < fn->size;
-            if (!ok && oi->got && ni->got) {
-                lo = wo + oi->got - fo->addr;
-                ln = wn + ni->got - fn->addr;
-                ok = lo < fo->size && ln == lo && ln < fn->size;
-            }
-            if (!ok) return 0;
-            label = 1;
-            i += 4;
-            continue;
-        }
-        if (op[i] != np[i]) return 0;
-        if (op[i]) { if (text_byte(op[i])) text = 1; else other = 1; }
-        i++;
+    if (len > lim) return 0;
+    for (uint32_t k = 0; k < nlab; k++) {
+        uint32_t ln, wo = rd32(op + 4 * k), lo;
+        const RelE *e = drel_at(ni, tn + 4 * k);
+        if (!ro_label(ni, tn + 4 * k, fn->addr, fn->size, &ln)) return 0;
+        lo = ELF32_R_TYPE(e->info) == R_386_GOTOFF ? wo + oi->got - fo->addr : wo - fo->addr;
+        if ((ELF32_R_TYPE(e->info) == R_386_GOTOFF && !oi->got) || lo != ln) return 0;
     }
-    if (label) return 1;
-    if (!other && (text || ext == 1) && !op[ext - 1]) return 1;   /* complete strings */
-    for (; i < lim; i++) {
+    int nul = 0;
+    for (uint32_t i = 4 * nlab; i < len; i++) {
+        if (op[i] != np[i]) return 0;
+        if (!op[i]) nul = 1;
+    }
+    if (nlab || nul || !op[len - 1]) return 1;
+    for (uint32_t i = len; i < lim; i++) {   /* a string head: through its NUL */
         if (op[i] != np[i]) return 0;
         if (!op[i]) return 1;
     }
@@ -1016,8 +1049,34 @@ SS_UNUSED static uint32_t rel_range(const Image *im, uint32_t addr, uint32_t siz
     return n;
 }
 
-/* the function at addr (size bytes, at code) of the current build, with its relocations (ext: the
- * PLT / GOT entry offsets, rel_slot_ext, as the saving build recorded its own) */
+/* the ext field of relocation info at offset off of function [fa, fa + fs) (bytes fc) of im: for a
+ * field designating .rodata SS_EXT_RO(extent, labels) - the extent the bytes from there up to the
+ * next object start (starts[], ascending: symbol starts and relocation targets) or .rodata's end
+ * (SS_ANON_MAX + 1 at most: refused), the labels the leading words of it that are relocated labels
+ * of the function (ro_labels: a jump table); !extents (the current build, fn_view) an extent of 0
+ * and every leading label word; for a PLT entry / GOT slot rel_slot_ext; else 0 */
+SS_UNUSED static uint32_t rel_ext(const Image *im, uint32_t info, uint32_t off, uint32_t fa, uint32_t fs,
+                                  const uint8_t *fc, int extents, const uint32_t *starts, uint32_t nstarts) {
+    uint32_t x, t;
+    if (off > fs || fs - off < 4) return 0;
+    if (im->ro && rel_xt(im, ELF32_R_TYPE(info), fc + off, fa + off, 1, &x, &t) && t - im->ro_addr < im->ro_size) {
+        if (!extents) return SS_EXT_RO(0u, ro_labels(im, t, SS_NLAB_MAX, fa, fs));
+        uint32_t a = 0, b = nstarts, end = im->ro_addr + im->ro_size;
+        while (a < b) {   /* the first start past t */
+            uint32_t m = a + (b - a) / 2;
+            if (starts[m] <= t) a = m + 1;
+            else b = m;
+        }
+        if (a < nstarts && starts[a] < end) end = starts[a];
+        uint32_t len = end - t > SS_ANON_MAX ? SS_ANON_MAX + 1 : end - t;
+        return SS_EXT_RO(len, ro_labels(im, t, len / 4, fa, fs));
+    }
+    return rel_slot_ext(im, info, fc + off, fa + off);
+}
+
+/* the function at addr (size bytes, at code) of the current build, with its relocations (ext:
+ * rel_ext without extents - the PLT / GOT entry offsets and jump-table labels of this build, as the
+ * saving build recorded its own) */
 SS_UNUSED static int fn_view(const Image *im, uint32_t addr, uint32_t size, const uint8_t *code, Fn *f) {
     uint32_t lo, n = rel_range(im, addr, size, &lo);
     memset(f, 0, sizeof *f);
@@ -1025,7 +1084,7 @@ SS_UNUSED static int fn_view(const Image *im, uint32_t addr, uint32_t size, cons
     if (!f->r) return 0;
     for (uint32_t k = 0; k < n; k++) {
         uint32_t off = im->rel[lo + k].off - addr, info = im->rel[lo + k].info;
-        f->r[k] = (RelE){off, info, size - off >= 4 ? rel_slot_ext(im, info, code + off, addr + off) : 0};
+        f->r[k] = (RelE){off, info, rel_ext(im, info, off, addr, size, code, 0, NULL, 0)};
     }
     f->im = im;
     f->addr = addr;
@@ -1069,11 +1128,9 @@ SS_UNUSED static int fn_relc(const Image *im, uint32_t addr, const uint8_t *code
 
 /* the RELC trailer section: u32 version, u32 nfunc, per function u32 addr, u32 size, u32 n,
  * n x {u32 offset in the function, u32 r_info (symbol: index into the SYMS symbol table; type),
- * u32 extent}. extent: for a field designating .rodata, the bytes from there up to the next
- * object start in .rodata (starts[], ascending: symbol starts and relocation targets) or its end;
- * for one designating a PLT entry / GOT slot, rel_slot_ext (SS_EXT_SLOT | the offset in the
- * symbol's own entry; 0: not provably its own); else 0. The function list is the CODE section's
- * (fa / fs / fc: address, size, bytes). Returns the section's size; out NULL: only that. */
+ * u32 ext (rel_ext: a .rodata extent and its jump-table labels, a PLT / GOT entry offset)}. The
+ * function list is the CODE section's, in its order (fa / fs / fc: address, size, bytes). Returns
+ * the section's size; out NULL: only that. */
 SS_UNUSED static size_t relc_build(const Image *im, size_t nfn, const uint32_t *fa, const uint32_t *fs,
                                    const uint8_t *const *fc, const uint32_t *starts, uint32_t nstarts, uint8_t *out) {
     size_t o = 8;
@@ -1085,21 +1142,8 @@ SS_UNUSED static size_t relc_build(const Image *im, size_t nfn, const uint32_t *
         for (uint32_t i = 0; i < n; i++, o += 12) {
             if (!out) continue;
             const RelE *e = &im->rel[lo + i];
-            uint32_t off = e->off - fa[k], x, t, ext = 0;
-            if (fs[k] - off >= 4 && im->ro &&
-                rel_xt(im, ELF32_R_TYPE(e->info), fc[k] + off, e->off, 1, &x, &t) &&
-                t - im->ro_addr < im->ro_size) {
-                uint32_t a = 0, b = nstarts, end = im->ro_addr + im->ro_size;
-                while (a < b) {   /* the first start past t */
-                    uint32_t m = a + (b - a) / 2;
-                    if (starts[m] <= t) a = m + 1;
-                    else b = m;
-                }
-                if (a < nstarts && starts[a] < end) end = starts[a];
-                ext = end - t;
-            } else if (fs[k] - off >= 4) {
-                ext = rel_slot_ext(im, e->info, fc[k] + off, e->off);
-            }
+            uint32_t off = e->off - fa[k];
+            uint32_t ext = rel_ext(im, e->info, off, fa[k], fs[k], fc[k], 1, starts, nstarts);
             wr32(out + o, off);
             wr32(out + o + 4, e->info);
             wr32(out + o + 8, ext);
@@ -1193,6 +1237,27 @@ static void self_rels(const Elf32_Ehdr *eh, const Elf32_Shdr *sh) {
     }
     qsort(g_self.rel, k, sizeof *g_self.rel, cmp_rel);
     g_self.nrel = k;
+    /* the relocations inside .rodata: the evidence that a jump table's words are labels (ro_label) */
+    if (!g_self.ro) return;
+    n = 0;
+    for (int i = 0; i < eh->e_shnum; i++) {
+        const Elf32_Shdr *t = self_rel_sec(sh, eh->e_shnum, i);
+        if (t && t->sh_addr == g_self.ro_addr && (t->sh_flags & SHF_ALLOC)) n += sh[i].sh_size / 8;
+    }
+    if (!n || n > SIZE_MAX / sizeof *g_self.drel || !(g_self.drel = malloc(n * sizeof *g_self.drel))) return;
+    k = 0;
+    for (int i = 0; i < eh->e_shnum; i++) {
+        const Elf32_Shdr *t = self_rel_sec(sh, eh->e_shnum, i);
+        if (!t || t->sh_addr != g_self.ro_addr || !(t->sh_flags & SHF_ALLOC)) continue;
+        for (size_t j = 0; j + 8 <= sh[i].sh_size; j += 8) {
+            const uint8_t *q = g_self_file + sh[i].sh_offset + j;
+            uint32_t off = rd32(q), info = rd32(q + 4);
+            if (ELF32_R_TYPE(info) == 0 || off - t->sh_addr >= t->sh_size) continue;
+            g_self.drel[k++] = (RelE){off, info, 0};
+        }
+    }
+    qsort(g_self.drel, k, sizeof *g_self.drel, cmp_rel);
+    g_self.ndrel = k;
 }
 
 static int cmp_u32(const void *a, const void *b) {
