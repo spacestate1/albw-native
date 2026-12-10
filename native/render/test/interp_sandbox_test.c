@@ -181,6 +181,9 @@ static int g_inject_genvao_zero;        /* next glGenVertexArrays: no name (0) a
 static int g_inject_fresh_vao_bind;     /* the next first bind of a fresh VAO name: GL_INVALID_OPERATION, unchanged */
 /* closure re-check #2 injections */
 static int g_inject_fresh_ab_bind;      /* the next first bind of a fresh buffer name to GL_ARRAY_BUFFER: rejected */
+static int g_inject_canon_incomplete = -1;   /* k >= 0: skip k status checks of non-replay FBOs, report the next incomplete */
+static GLuint g_injected_incomplete;   /* ... the FBO it was reported for */
+static unsigned g_tex0_writes;   /* parameter / image writes through texture 0 (the default texture) */
 static unsigned g_reattach;   /* an FBO attachment re-pointed at another texture (the renderer attaches once per FBO) */
 static GLint g_max_tex = 64;       /* GL_MAX_TEXTURE_SIZE */
 
@@ -413,6 +416,7 @@ static int fmt_bpp(GLenum fmt, GLenum ty) {
 static void mk_glTexImage2D(GLenum t, GLint l, GLint ifmt, GLsizei w, GLsizei h, GLint b, GLenum fmt, GLenum ty, const void *p) {
     U(b);
     GLuint tex = bound_tex(t);
+    if (!tex) g_tex0_writes++;
     if (!tex || tex >= MAXN || !g_tex[tex].alive) return;
     if (g_inject_teximage_oom && l == 0 && p) { g_inject_teximage_oom = 0; g_gl_error = 0x0505; return; }
     note_write_tex(tex);
@@ -474,6 +478,7 @@ static void par_set(MPar *p, GLint *base, GLint *maxlev, GLint *swz, GLenum pn, 
 static unsigned g_live_param_writes;   /* texture parameters written while replaying (render_replaying) */
 static void tex_param(GLenum t, GLenum pn, const GLfloat *f, GLint iv) {
     GLuint tex = bound_tex(t);
+    if (!tex) g_tex0_writes++;
     if (!tex || tex >= MAXN || !g_tex[tex].alive) return;
     if (in_replay() && !g_tex[tex].replay) g_live_param_writes++;
     MTex *m = &g_tex[tex];
@@ -732,6 +737,10 @@ static GLenum mk_glCheckFramebufferStatus(GLenum t) {
         else if (!m->color && !m->depth) st = 0x8CD7;
         else if (!m->color && !g_gl_es && !m->draw_none) st = 0x8CDB;
         else if (!m->color && !g_gl_es && !m->read_none) st = 0x8CDC;
+    }
+    if (g_inject_canon_incomplete >= 0 && f && f < MAXN && !g_fbo[f].replay && g_inject_canon_incomplete-- == 0) {
+        g_injected_incomplete = f;
+        return 0x8CD6;   /* GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT (injected: not a violation) */
     }
     if (st != 0x8CD5 && !(g_inject_fbo_incomplete && f && f < MAXN && g_fbo[f].replay)) g_incomplete++;
     return st;
@@ -3386,6 +3395,43 @@ static void test_rc2_h3d_fresh_binds(void) {
     diff_run(scen_h3d_fresh_binds, 3, r);   /* forked: each child's first H3D upload uses fresh names */
 }
 
+/* closure re-check #2 (IMPORTANT 6): the canonical fog LUT texture's first bind rejected (the process's first fog
+   draw): nothing is written through unit 6's previous binding (texture 0 here), that draw has no fog, a later draw
+   makes the texture */
+static void scen_fog_tex_bind(int v) {
+    unsigned w0 = g_tex0_writes;
+    if (v) g_inject_fresh_bind_unit = 6 + 1;   /* FOG_LUT_UNIT */
+    game_frame(0);
+    CHECK(g_inject_fresh_bind_unit == 0);
+    g_inject_fresh_bind_unit = 0;
+    CHECK(g_tex0_writes == w0);   /* (the frame's next fog draw made the texture) */
+    (void)mk_glGetError();
+    render_frame_end();
+    game_frame(0);
+    CHECK(render_debug_fog_tex(0) != 0 && g_tex0_writes == w0);
+    render_frame_end();
+}
+static void test_rc2_fog_tex_bind(void) {
+    DResult r[2];
+    diff_run(scen_fog_tex_bind, 2, r);   /* forked: each child's first fog draw makes the canonical LUT texture */
+}
+
+/* closure re-check #2 (IMPORTANT 6): a fresh combined colour + depth framebuffer that is incomplete is never cached:
+   deleted, the draw dropped, made again by the next draw */
+static uint8_t g_rc2_c[TOP_W * TOP_H * 4], g_rc2_d[TOP_W * TOP_H * 4];
+static void test_rc2_incomplete_fbo(void) {
+    g_inject_canon_incomplete = 2;   /* g_rc2_c's, g_rc2_d's (surface_alloc), then the combined one */
+    g_injected_incomplete = 0;
+    draw_quad((uintptr_t)g_rc2_c, (uintptr_t)g_rc2_d, 1, 1);
+    CHECK(g_inject_canon_incomplete == -1 && g_injected_incomplete != 0);
+    g_inject_canon_incomplete = -1;
+    GLuint bad = g_injected_incomplete;
+    CHECK(!g_fbo[bad].alive);
+    draw_quad((uintptr_t)g_rc2_c, (uintptr_t)g_rc2_d, 1, 1);
+    CHECK(G.draw_fbo && G.draw_fbo != bad && g_fbo[G.draw_fbo].alive && g_fbo[G.draw_fbo].color && g_fbo[G.draw_fbo].depth);
+    render_frame_end();
+}
+
 /* (same class, canonical) a fresh combined colour + depth framebuffer whose first bind is rejected: nothing is attached
    through the framebuffer still bound (the previous target's), and it is never cached */
 static uint8_t g_rc_c[TOP_W * TOP_H * 4], g_rc_d[TOP_W * TOP_H * 4];
@@ -3657,6 +3703,7 @@ static int run_suite(void) {
     test_r4_first_replay();   /* forks: each child's replay is its process's first */
     test_rc_h3d_ibo_bind();   /* forks: each child's first H3D index upload */
     test_rc2_h3d_fresh_binds();   /* forks: each child's first H3D index / vertex upload */
+    test_rc2_fog_tex_bind();      /* forks: each child's first fog draw */
     test_sandbox_and_exactness();
     test_c_identical_without_b();
     test_uncaptured_dependencies();
@@ -3706,6 +3753,7 @@ static int run_suite(void) {
     test_rc2_lut_samplers();
     test_rc2_foreign_timer();
     test_rc2_attrib_snapshot();
+    test_rc2_incomplete_fbo();
     test_perf();
 
     /* the strict profile held throughout */

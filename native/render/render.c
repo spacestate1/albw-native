@@ -2392,7 +2392,12 @@ static GLuint fbo_for(Surface *c, Surface *d) {
     }
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, c->tex, 0);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, d->tex, 0);
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) rlog("combined FBO incomplete");
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {   /* never cached: made again next time */
+        rlog("combined FBO incomplete");
+        rglDeleteFramebuffers(1, &e.fbo);
+        invalidate_fbo();
+        return 0;   /* draws dropped (nothing would have been drawn into an incomplete framebuffer either) */
+    }
     VEC_PUSH(R.fbos, R.nfbo, R.capfbo);
     R.fbos[R.nfbo++] = e;
     return e.fbo;
@@ -4312,7 +4317,14 @@ static int fog_bind(void) {
     }
     if (!R.fog.tex) {
         glGenTextures(1, &R.fog.tex);
-        bind_tex2d(FOG_LUT_UNIT, R.fog.tex);
+        /* never written through FOG_LUT_UNIT's previous binding or texture 0: no fog this draw, made again next time
+           (inside a capture the rejected bind's error fails it) */
+        if (!tex2d_first_bind_ok(FOG_LUT_UNIT, R.fog.tex)) {
+            if (R.fog.tex) glDeleteTextures(1, &R.fog.tex);
+            R.fog.tex = 0;
+            return 0;
+        }
+        R.fog.tex_key = 0;   /* a new object: nothing uploaded yet */
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
