@@ -173,6 +173,7 @@ static GLuint g_inject_bind_reject;   /* next glBindTexture of this name: GL_INV
 static int g_inject_genfbo_zero;   /* while set: glGenFramebuffers gives no names (0) and GL_OUT_OF_MEMORY */
 static unsigned g_genfbo_zero_hits;
 static unsigned g_default_fb_touch;   /* read / draw buffer / clear state of the default framebuffer touched */
+static uint64_t g_last_eff0;   /* the last draw: what unit 0 sampled with (texture parameters or sampler) */
 static unsigned g_canon_bound_deletes;   /* a non-replay texture deleted while still bound on some unit */
 static GLenum g_gl_error;
 /* review #4 injections */
@@ -882,6 +883,7 @@ static void do_draw(uint64_t dg) {
             if (g_vao[G.vao].en[i]) { G.ga[i][0] = G.ga[i][1] = G.ga[i][2] = G.ga[i][3] = -7.0f; }
     g_draws++;
     if (in_replay()) g_b_draws++;
+    g_last_eff0 = tex_eff_params(G.t2d[0], 0);
     if (!f || f >= MAXN) return;
     if (g_fbo[f].color && G.cmask) tex_set_sym(g_fbo[f].color, h_mix(tex_content(g_fbo[f].color), dg));
     if (g_fbo[f].depth && G.cap_depth && G.depth_mask) tex_set_sym(g_fbo[f].depth, h_mix(tex_content(g_fbo[f].depth), dg));
@@ -3627,6 +3629,25 @@ static void test_rc2_lut_samplers(void) {
     }
 }
 
+/* closure re-check #3: canonical scan-out samples the display image with its own parameters, as replay's
+   scan-out does, whatever sampler another GL user left on unit 0 - and that binding is put back */
+static void test_rc3_scanout_sampler(void) {
+    GLuint fs = 0;
+    mk_GenSamplers(1, &fs);
+    mk_SamplerParameteri(fs, 0x2801 /* MIN */, 0x2703 /* LINEAR_MIPMAP_LINEAR */);
+    mk_SamplerParameteri(fs, 0x2800 /* MAG */, 0x2601 /* LINEAR */);
+    mk_SamplerParameteri(fs, 0x2802 /* WRAP_S */, 0x8370 /* MIRRORED_REPEAT */);
+    game_frame(0);
+    CHECK(render_scanout(0, g_disp_top) == 1);
+    uint64_t own = g_last_eff0;
+    mk_BindSampler(0, fs);
+    CHECK(render_scanout(0, g_disp_top) == 1);
+    CHECK(own && g_last_eff0 == own);   /* not the foreign sampler's filter / wrap */
+    CHECK(G.samp[0] == fs);    /* another GL user's binding: put back */
+    mk_BindSampler(0, 0);
+    render_frame_end();
+}
+
 static void test_rc_generic_attribs(void) {
     InterpFallback why;
     static const float k1[4] = {0.25f, 0.5f, 0.75f, 1.0f}, k2[4] = {0.9f, 0.8f, 0.7f, 0.6f};
@@ -3819,6 +3840,7 @@ static int run_suite(void) {
     test_rc_foreign_sampler();
     test_rc_generic_attribs();
     test_rc2_lut_samplers();
+    test_rc3_scanout_sampler();
     test_rc2_foreign_timer();
     test_rc2_attrib_snapshot();
     test_rc2_incomplete_fbo();

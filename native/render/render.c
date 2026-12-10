@@ -2754,9 +2754,17 @@ int render_scanout(int screen, const void *mem) {
         glUniform1i(R.scan_rot, rot);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, d->img->tex);
+        /* the display image's own parameters, never a sampler object another GL user left on unit 0: replay's
+           scan-out (render_replay_scanout) binds sampler 0 too, so both filter alike. Put back after the draw */
+        GLint prev_samp = 0;
+        if (rgl_bind_sampler) {
+            glGetIntegerv(0x8919 /* GL_SAMPLER_BINDING */, &prev_samp);
+            if (prev_samp) rgl_bind_sampler(0, 0);
+        }
         glBindVertexArray(R.vao);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         glBindVertexArray(0);
+        if (prev_samp) rgl_bind_sampler(0, (GLuint)prev_samp);
         R.frag_dirty = true;
         R.tev_dirty = true;
         ok = 1;
