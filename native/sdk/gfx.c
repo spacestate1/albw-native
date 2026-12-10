@@ -1743,12 +1743,15 @@ int albw_gfx_ss_check(SsBuf *b, char *why, size_t whylen) {
     return 0;
 }
 
+static void early_reset_window(uint64_t presents);
+
 void albw_gfx_ss_load(SsBuf *b) {
     size_t n;
     const void *g = ss_get_section(b, 0x31584647u, &n);
     lock();
     memcpy(&G, g, sizeof G);
     G.dirty = true;
+    early_reset_window(G.presents);
     for (size_t i = 0; i < G.ndbufs; i++) {
         DisplayBuffer *d = G.dbufs[i];
         if (d->mem) render_display_register(d->mem, d->bytes, (int)d->width, (int)d->height, fmt_to_pica(d->format));
@@ -1780,6 +1783,12 @@ static struct {
     uint32_t top, bot;                   /* display buffers of the last submission */
 } g_early;
 
+static void early_reset_window(uint64_t presents) {
+    g_early.last_ns = 0;
+    g_early.last_presents = presents;
+    g_early.sum_ns = g_early.max_ns = g_early.n = g_early.off_cadence = 0;
+}
+
 __attribute__((noinline)) int albw_gfx_render_early_enabled(void) {
     if (g_early_on < 0) {
         const char *e = getenv("ALBW_RENDER_EARLY");
@@ -1795,15 +1804,25 @@ __attribute__((noinline)) int albw_gfx_bound_has_pending(void) {
     return r;
 }
 
+__attribute__((noinline)) uint64_t albw_gfx_dbuf_serial(uint32_t dbuf_id) {
+    lock();
+    const DisplayBuffer *b = dbuf_find(dbuf_id);
+    uint64_t s = b && b->written ? b->serial : 0;
+    unlock();
+    return s;
+}
+
 __attribute__((noinline)) void albw_gfx_mark_early_submission(uint32_t top_dbuf_id, uint32_t bot_dbuf_id) {
     if (g_early_stats < 0) {
         const char *e = getenv("ALBW_RENDER_EARLY_STATS");
         g_early_stats = e && e[0] == '1';
     }
     uint64_t t = now_ns();
+    uint64_t r_seq = 0, r_sum = 0, r_max = 0, r_off = 0, r_n = 0;
+    int report = 0;
+    bool gl = on_gl_thread();
     lock();
     uint64_t presents = G.presents;
-    unlock();
     g_early.seq++;
     g_early.top = top_dbuf_id;
     g_early.bot = bot_dbuf_id;
@@ -1812,16 +1831,26 @@ __attribute__((noinline)) void albw_gfx_mark_early_submission(uint32_t top_dbuf_
         g_early.sum_ns += d;
         if (d > g_early.max_ns) g_early.max_ns = d;
         g_early.n++;
-        if (presents - g_early.last_presents != 1) g_early.off_cadence++;
+        /* G.presents is maintained unlocked on the GL thread; only compare when called on it */
+        if (gl && presents - g_early.last_presents != 1) g_early.off_cadence++;
         if (g_early.n >= 600) {
-            fprintf(stderr, "gfx: render-early: %llu submissions, interval avg %.3f ms max %.3f ms, "
-                            "%llu of the last %llu not one present apart (top %#x bottom %#x)\n",
-                    (unsigned long long)g_early.seq, (double)g_early.sum_ns / (double)g_early.n / 1e6,
-                    (double)g_early.max_ns / 1e6, (unsigned long long)g_early.off_cadence,
-                    (unsigned long long)g_early.n, (unsigned)top_dbuf_id, (unsigned)bot_dbuf_id);
+            r_seq = g_early.seq;
+            r_sum = g_early.sum_ns;
+            r_max = g_early.max_ns;
+            r_off = g_early.off_cadence;
+            r_n = g_early.n;
             g_early.sum_ns = g_early.max_ns = g_early.n = g_early.off_cadence = 0;
+            report = 1;
         }
     }
     g_early.last_ns = t;
     g_early.last_presents = presents;
+    unlock();
+    if (report) {
+        fprintf(stderr, "gfx: render-early: %llu submissions, interval avg %.3f ms max %.3f ms, "
+                        "%llu of the last %llu not one present apart (top %#x bottom %#x)\n",
+                (unsigned long long)r_seq, (double)r_sum / (double)r_n / 1e6,
+                (double)r_max / 1e6, (unsigned long long)r_off,
+                (unsigned long long)r_n, (unsigned)top_dbuf_id, (unsigned)bot_dbuf_id);
+    }
 }

@@ -971,14 +971,13 @@ static uint32_t map_word(Conv *c, const uint8_t *at, uint32_t v, int pol) {
                                                     "aud_out_set_volume", "aud_out_set_mute",
                                                     "aud_out_list_devices", "aud_out_set_device",
                                                     "ss_file_sync", "ss_open_tmp", "ss_commit_tmp",
-                                                    /* render-then-present (sdk/render_early.c, sdk/gfx.c):
-                                                     * the frame's vtbl+0x78 wrapper and its helpers run
-                                                     * between the record and the vblank wait; the HOME /
-                                                     * sleep paths it reaches (00322944 / 0032274C) never
-                                                     * fire natively (sdk/services.c: no home menu, no sleep) */
-                                                    "func_0032259C", "func_0032259C__decomp",
+                                                    /* render-then-present (sdk/gfx.c): brief host-side
+                                                     * helpers called by func_0032259C (sdk/render_early.c).
+                                                     * func_0032259C / func_0032259C__decomp themselves are
+                                                     * NOT listed: 00458E18 -> 0019AC24 -> 0032274C ->
+                                                     * 00322BF0 can reach vtbl+0x7C while they are live */
                                                     "albw_gfx_render_early_enabled", "albw_gfx_bound_has_pending",
-                                                    "albw_gfx_mark_early_submission",
+                                                    "albw_gfx_dbuf_serial", "albw_gfx_mark_early_submission",
                                                     NULL };
         for (int i = 0; never_blocks[i]; i++)
             if (!strcmp(s->name, never_blocks[i])) return v;
@@ -1015,11 +1014,37 @@ static uint32_t map_word(Conv *c, const uint8_t *at, uint32_t v, int pol) {
             }
         }
         if (n->size != osz || !same_code(c, oc, (const uint8_t *)(uintptr_t)n->addr, osz)) {
+            /* Wrapped function (native/wraps.txt): a state from before the wrap holds a return
+             * address inside <name>; the original body now lives under <name>__decomp (often an
+             * unsized --add-symbol covering its section + alignment padding). Check it before
+             * callsite_map on the wrapper n so interior returns land in __decomp, not the wrapper. */
+            char dname[128];
+            const Sym *d = NULL;
+            int dl = snprintf(dname, sizeof dname, "%s__decomp", s->name);
+            if (dl > 0 && (size_t)dl < sizeof dname) {
+                Sym dk = {0};
+                dk.name = dname;
+                d = find_key(c->cur, &dk);
+                if (d && d->exec && (d->sized ? d->size == osz : d->size >= osz) &&
+                    same_code(c, oc, (const uint8_t *)(uintptr_t)d->addr, osz)) {
+                    c->code++;
+                    logw(c, at, v, d->addr + off, "ret-decomp", d->name, off);
+                    return d->addr + off;
+                }
+            }
             uint32_t na = callsite_map(c, s, n, oc, osz, v);
             if (na) {
                 c->code++;
                 logw(c, at, v, na, "ret-callsite", s->name, off);
                 return na;
+            }
+            if (d && d->exec) {
+                na = callsite_map(c, s, d, oc, osz, v);
+                if (na) {
+                    c->code++;
+                    logw(c, at, v, na, "ret-decomp-callsite", d->name, off);
+                    return na;
+                }
             }
             if (!c->err) snprintf(c->why, sizeof c->why, "%s was running and changed in this build", s->name);
             logw(c, at, v, v, "REFUSED", s->name, off);   /* which stack word stopped the load */

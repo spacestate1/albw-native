@@ -406,6 +406,65 @@ static void test_unaligned_syms(void) {
     free_image(&c.old);
     free_image(&tmp);
 }
+
+/* Pre-wrap saved return address in func_004A12E0 resumed into a wrapped build where
+ * func_004A12E0 is now a new wrapper and the original body is exported as func_004A12E0__decomp
+ * (tools/link.sh --add-symbol, optionally unsized with section alignment gaps). */
+static void test_wrapped_decomp_return(int decomp_sized, int diverge) {
+    static uint8_t cur_mem[0x3000] __attribute__((aligned(16)));
+    uint32_t cur_text = (uint32_t)(uintptr_t)cur_mem;
+    static const uint32_t decomp_off = 0x500;
+    Conv c;
+    memset(&c, 0, sizeof c);
+    if (build_image(&c.old, 0, 0x128, TEXT_AT)) { fails++; return; }
+    c.old_lo = TEXT_AT;
+    c.old_hi = TEXT2_AT + 0x1000;
+
+    Image cur;
+    memset(&cur, 0, sizeof cur);
+    sections(&cur, cur_text, cur_text + (TEXT2_AT - TEXT_AT));
+    static Elf32_Sym w32[8];
+    g_strn = 0;
+    w32[0] = (Elf32_Sym){add_str(""), 0, 0, 0, 0, SHN_UNDEF};
+    /* New wrapper at TEXT_AT (different size & bytes, also calls something at +0x10) */
+    w32[1] = (Elf32_Sym){add_str("func_004A12E0"), cur_text, 0x40, (unsigned char)((STB_GLOBAL << 4) | STT_FUNC), 0, TEXT};
+    /* Exported __decomp body at +0x500, followed by next symbol at +0x640 (padding after 0x124) */
+    w32[2] = (Elf32_Sym){add_str("func_004A12E0__decomp"), cur_text + decomp_off,
+                         decomp_sized ? 0x124u : 0u, (unsigned char)((STB_GLOBAL << 4) | STT_FUNC), 0, TEXT};
+    w32[3] = (Elf32_Sym){add_str("after_decomp"), cur_text + decomp_off + 0x140, 0x20,
+                         (unsigned char)((STB_GLOBAL << 4) | STT_FUNC), 0, TEXT};
+    char *str = malloc(g_strn);
+    if (!str) { fails++; free_image(&c.old); return; }
+    memcpy(str, g_strtab, g_strn);
+    if (image_syms(&cur, w32, 4, str, g_strn)) { fails++; free(str); free_image(&c.old); return; }
+    c.cur = &cur;
+
+    fill_code(cur_mem, 0x40);
+    cur_mem[0] = 0x31; /* wrapper differs from old func_004A12E0 */
+    fill_code(cur_mem + decomp_off, 0x124);
+    if (diverge) cur_mem[decomp_off + 8] ^= 0xFF;
+
+    uint32_t recorded = 0x124;
+    uint8_t rec[8 + 0x124];
+    memcpy(rec, &(uint32_t){TEXT_AT}, 4);
+    memcpy(rec + 4, &recorded, 4);
+    fill_code(rec + 8, 0x124);
+    c.old.code = rec;
+    c.old.code_n = sizeof rec;
+
+    uint8_t slot[4];
+    uint32_t v = TEXT_AT + 0x11, w = map_word(&c, slot, v, P_STACK);
+    if (diverge) {
+        CHECK_EQ(w, v, "divergent __decomp return refused");
+        CHECK_EQ(c.err, 1, "divergent __decomp sets error");
+    } else {
+        CHECK_EQ(w, cur_text + decomp_off + 0x11, "pre-wrap return mapped to __decomp");
+        CHECK_EQ(c.err, 0, "no refusal for __decomp match");
+    }
+    free(str);
+    free_image(&c.old);
+    free_image(&cur);
+}
 #endif
 
 int main(void) {
@@ -419,6 +478,9 @@ int main(void) {
     test_pic_in_bad_record();
     test_short_record();
     test_unaligned_syms();
+    test_wrapped_decomp_return(1, 0);
+    test_wrapped_decomp_return(0, 0);
+    test_wrapped_decomp_return(1, 1);
 #endif
     if (fails) {
         fprintf(stderr, "ss_convert_test (%d-bit): %d of %d checks FAILED\n", (int)(sizeof(void *) * 8), fails, checks);

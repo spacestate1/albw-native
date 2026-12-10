@@ -14,6 +14,9 @@ int albw_gfx_render_early_enabled(void);
 /* 1 when the bound command list still has requests that have not run (req_run < req_used) */
 int albw_gfx_bound_has_pending(void);
 
+/* transfer serial of display buffer `dbuf_id` (0 if unknown or never written) */
+uint64_t albw_gfx_dbuf_serial(uint32_t dbuf_id);
+
 /* the wrapper ran the bound list and swapped the display buffers top_dbuf_id / bot_dbuf_id
  * (0: the bottom screen was not swapped this tick, the 30 Hz gate). Bookkeeping only; with
  * ALBW_RENDER_EARLY_STATS=1 it reports the submission cadence on stderr. */
