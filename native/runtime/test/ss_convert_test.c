@@ -537,7 +537,9 @@ static void test_relc_compare(void) {
     rel_case(V_PLT16, 0, 0, "memcpy@PLT -> memcpy@PLT+16 (another symbol's entry)");
     rel_case(V_GOT4, 0, 0, "foreign@GOT -> foreign@GOT+4 (another symbol's slot)");
     rel_case(V_ZERO_WORD, 0, 1, "8-byte constant 0,1 -> 0,2 with a 4-byte extent (zero word)");
-    rel_case(V_LOCAL_RENUM, 1, 1, "function-local static renumbered (fn.until.426 -> .428)");
+    /* C4: no stem fallback - a renumbered function-local static is another key (refused,
+     * conservatively); the parked functions keep no such statics (hoisted to file scope) */
+    rel_case(V_LOCAL_RENUM, 0, 0, "C4: function-local static renumbered (fn.until.426 -> .428) refuses");
     rel_case(V_LOCAL_AMBIG, 0, 0, "renumbered local whose stem is not unique in the new build");
     rel_case(V_LOCAL_OTHER, 0, 0, "local static with another stem (fn.until.426 -> fn.shown.428)");
     g_hello_ext = 0;

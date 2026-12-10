@@ -658,41 +658,9 @@ SS_UNUSED static int anon_same(const Fn *fo, uint32_t to, uint32_t ext, const Fn
     return 0;
 }
 
-/* length of name without a trailing LLVM uniquing suffix ".<digits>" (function-local statics:
- * plat_end_frame.until.426); 0 = no such suffix */
-SS_UNUSED static size_t local_stem(const char *name) {
-    size_t n = strlen(name), i = n;
-    while (i > 0 && name[i - 1] >= '0' && name[i - 1] <= '9') i--;
-    return (i < n && i > 1 && name[i - 1] == '.') ? i - 1 : 0;
-}
-/* the only local symbol of im in k's file whose name is k's stem plus some ".<digits>"; NULL if
- * none or several */
-SS_UNUSED static const Sym *stem_unique(const Image *im, const Sym *k, size_t stem) {
-    const Sym *hit = NULL;
-    for (int i = 0; i < im->nsym; i++) {
-        const Sym *s = &im->sym[i];
-        if (!s->local || !!s->file != !!k->file || (k->file && strcmp(s->file, k->file))) continue;
-        if (local_stem(s->name) != stem || strncmp(s->name, k->name, stem)) continue;
-        if (hit && hit != s) return NULL;
-        hit = s;
-    }
-    return hit;
-}
-/* find_key for a relocation target, also across LLVM's module-wide renumbering of function-local
- * statics (adding a string literal earlier in the file turns .426 into .428): a local whose name
- * ends in ".<digits>" and has no exact match resolves to the one local with the same stem in the
- * same file, provided the stem is unique in both builds. */
-SS_UNUSED static const Sym *find_key_rel(const Image *oi, const Image *ni, const Sym *k) {
-    const Sym *e = find_key(ni, k);
-    if (e || !k->local || k->dup) return e;
-    size_t stem = local_stem(k->name);
-    if (!stem || stem_unique(oi, k, stem) != k) return NULL;
-    e = stem_unique(ni, k, stem);
-    return e && !e->dup ? e : NULL;
-}
-
 /* old reference a (relocation ea of fo) and new reference b (eb of fn) name the same thing:
- *  - a symbol: the old symbol's key resolved in the current build (find_key_rel) is the new symbol
+ *  - a symbol: the old symbol's key resolved in the current build (find_key: exact name + file;
+ *    a function-local static LLVM renumbered, f.x.426 -> f.x.428, is another key and refuses) is the new symbol
  *    (or an alias at its address) with the same addend; a call / function address only at the
  *    function's start; an interior data offset (a != 0) only into an object of unchanged size;
  *  - an undefined symbol: the same name and addend; a PLT entry / GOT slot: the same name, section
@@ -708,7 +676,7 @@ SS_UNUSED static int ref_same(const Fn *fo, const RelE *ea, const Ref *a, const 
                !memcmp(fo->code + ea->off, fn->code + eb->off, rel_width(a->aux));
     case REF_GOT: return a->a == b->a;
     case REF_SYM: case REF_OBJ: {
-        const Sym *e = find_key_rel(fo->im, fn->im, a->sym);
+        const Sym *e = find_key(fn->im, a->sym);
         int32_t ao = a->kind == REF_SYM ? a->a : (int32_t)a->aux, bo = b->kind == REF_SYM ? b->a : (int32_t)b->aux;
         if (!e || ao != bo || b->sym->addr != e->addr) return 0;
         if (a->sym->exec) return ao == 0 || (a->kind == REF_SYM && ao == -4);
