@@ -503,6 +503,84 @@ class MatchedAbiOwnLivein(unittest.TestCase):
         flagged, _ = self.run_check({"00555D00": "src/nal.c"}, {"00555D00": ["r0", "r2", "r3"]})
         self.assertIn("00555D00", flagged)
 
+    ROOTS = ("struct S { int k; void helper(int v); int run(int a, int b, int c); };\n"
+             "void S::helper(int v) { k = v; }\n"
+             "int S::run(int a, int b, int c) { helper(a + b + c); return k; }\n")
+
+    def test_binds_the_single_call_root_when_no_name_carries_the_address(self):
+        # setStateName-style sources: several out-of-line definitions, none named for the
+        # address; the one no other definition calls is what the build keeps (call_roots)
+        write(os.path.join(self.out, "src", "r.cpp"), self.ROOTS)
+        detail = {}
+        flagged, st = matched_abi.check({"00400000": "src/r.cpp"}, self.out, self.ir, {}, args=True, abi=False,
+                                        jobs=1, livein={"00400000": ["r0", "r1", "r2", "r3"]},
+                                        log=lambda *_: None, detail=detail)
+        self.assertNotIn("00400000", flagged)
+        self.assertEqual((st["unbound"], detail["unbound"]), (0, []))
+
+    def test_bound_symbol_overrides_the_heuristics(self):
+        write(os.path.join(self.out, "src", "r.cpp"), self.ROOTS)
+        flagged, st = matched_abi.check({"00400000": "src/r.cpp"}, self.out, self.ir, {}, args=True, abi=False,
+                                        jobs=1, livein={"00400000": ["r0", "r1", "r2", "r3"]},
+                                        log=lambda *_: None, bound={"00400000": "_ZN1S6helperEi"})
+        self.assertTrue(any("EU code reads r2,r3" in r for r in flagged.get("00400000", [])), flagged)
+
+    def test_unbindable_address_reported_not_silently_skipped(self):
+        write(os.path.join(self.out, "src", "u.cpp"),
+              "struct T { int k; void a(int v); void b(int v); };\n"
+              "void T::a(int v) { k = v; }\nvoid T::b(int v) { k = -v; }\n")
+        detail = {}
+        flagged, st = matched_abi.check({"00400010": "src/u.cpp"}, self.out, self.ir, {}, jobs=1,
+                                        livein={"00400010": ["r0", "r1"]}, log=lambda *_: None, detail=detail)
+        self.assertEqual((st["unbound"], detail["unbound"]), (1, ["00400010"]))
+        self.assertEqual(detail["ir_failed"], [])
+
+    def test_ir_failure_reported(self):
+        write(os.path.join(self.out, "src", "bad.c"), "this is not C\n")
+        detail = {}
+        matched_abi.check({"00400020": "src/bad.c"}, self.out, self.ir, {}, jobs=1, livein={},
+                          log=lambda *_: None, detail=detail)
+        self.assertEqual(detail["ir_failed"], ["src/bad.c"])
+
+    def test_allow_flags_waives_only_the_audited_address(self):
+        src = "union FB { float f; unsigned u; };\nint func_%s(char *p, union FB v) { return p[0] + (int)v.u; }\n"
+        sig = lambda a: {"func_" + a: "int func_%s(int param_1,int param_2)" % a}
+        write(os.path.join(self.out, "src", "w.c"), src % "0036174C")
+        detail = {}
+        flagged, st = matched_abi.check({"0036174C": "src/w.c"}, self.out, self.ir, sig("0036174C"), args=False,
+                                        abi=True, jobs=1, livein={}, log=lambda *_: None, detail=detail)
+        self.assertNotIn("0036174C", flagged)
+        self.assertEqual(st["waived"], 1)
+        self.assertTrue(detail["waived"]["0036174C"][0].startswith("layout: by-value aggregate"))
+        write(os.path.join(self.out, "src", "w2.c"), src % "00361750")
+        flagged, st = self.run_check({"00361750": "src/w2.c"}, {}, sigs=sig("00361750"), args=False, abi=True)
+        self.assertTrue(any(r.startswith("layout: by-value aggregate") for r in flagged.get("00361750", [])), flagged)
+        self.assertEqual(st["waived"], 0)
+
+    def test_bound_symbols_reads_the_alias_location(self):
+        if not shutil.which("llvm-readelf"):
+            self.skipTest("no llvm-readelf")
+        src = os.path.join(self.tmp.name, "b.c")
+        write(src, "int setStateName(int a, int b) { return a + b; }\n"
+                   "int func_00400030(int, int) __attribute__((weak, alias(\"setStateName\")));\n"
+                   "int func_00400040(int a) { return a; }\n")
+        obj = os.path.join(self.out, "obj", "src", "b.c.final.o")
+        os.makedirs(os.path.dirname(obj), exist_ok=True)
+        if subprocess.run(["clang", "--target=i686-linux-gnu", "-c", src, "-o", obj]).returncode:
+            self.skipTest("clang cannot build an i686 object here")
+        got = matched_abi.bound_symbols({"00400030": "src/b.c", "00400040": "src/b.c", "00400050": "src/b.c"},
+                                        self.out, jobs=1)
+        self.assertEqual(got, {"00400030": "setStateName", "00400040": "func_00400040"})
+
+
+class MatchedAbiNativeOverrides(unittest.TestCase):
+    def test_parses_native_defs(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "native_defs.txt")
+            write(p, "func_00383DF8\nfunc_00109D78__impl\nfunc_00109d78\ndata_0070FB60\nfunc_0010C864_x\n")
+            self.assertEqual(matched_abi.native_overrides(p), {"00383DF8", "00109D78"})
+            self.assertEqual(matched_abi.native_overrides(os.path.join(d, "missing")), set())
+
 
 class MatchedAbiAllowlist(unittest.TestCase):
     """ALLOW_DEF_LIVEIN stays tight: every entry names a function whose livein2 entry still has
@@ -516,6 +594,14 @@ class MatchedAbiAllowlist(unittest.TestCase):
             self.assertIn(a, lv)
             self.assertTrue(set(lv[a]["final"]) & {"r1", "r2", "r3"}, "%s: stale allowlist entry" % a)
             self.assertIn("EU ", why)
+
+    def test_flag_waivers_are_documented(self):
+        self.assertLessEqual(len(matched_abi.ALLOW_FLAGS), 6)
+        for a, rules in matched_abi.ALLOW_FLAGS.items():
+            self.assertRegex(a, r"^[0-9A-F]{8}$")
+            for pat, why in rules:
+                self.assertTrue(pat.startswith("layout: "), pat)   # never an args (live-in) waiver
+                self.assertIn("EU " + a, why)
 
 
 class DefineParams(unittest.TestCase):
@@ -572,6 +658,25 @@ class LiveinMemoryOperands(unittest.TestCase):
         lv = json.load(open(os.path.join(ROOT, "native", "robust", "tools", "livein2.json")))
         self.assertIn("r0", lv["00521064"]["final"])
         self.assertIn("r0", lv["00521060"]["final"])
+
+
+class Livein3MatchesLivein2(unittest.TestCase):
+    """native/robust/tools/livein3.json is livein2.json plus vpush/d-register float registers
+    (tools/livein3.py). A stale copy (132 keys livein2 no longer has, 93 integer disagreements,
+    00521064 without r0) is what the systemic rebuild consumed; regenerate with tools/livein3.py."""
+
+    def test_same_keys_and_integer_registers(self):
+        T = os.path.join(ROOT, "native", "robust", "tools")
+        l2 = json.load(open(os.path.join(T, "livein2.json")))
+        l3 = json.load(open(os.path.join(T, "livein3.json")))
+        self.assertEqual(sorted(set(l3) - set(l2)), [], "livein3 keys livein2 lacks: regenerate")
+        self.assertEqual(sorted(set(l2) - set(l3)), [], "livein2 keys livein3 lacks: regenerate")
+        ints = {"r0", "r1", "r2", "r3"}
+        bad = sorted(k for k in l2 if set(l3[k]["final"]) & ints != set(l2[k]["final"]) & ints)
+        self.assertEqual(bad, [])
+        extra = sorted(k for k in l2 if not set(l2[k]["final"]) <= set(l3[k]["final"]))
+        self.assertEqual(extra, [], "livein3 must only add registers")
+        self.assertIn("r0", l3["00521064"]["final"])
 
 
 class ExtraFunctionsNoMapCollision(unittest.TestCase):

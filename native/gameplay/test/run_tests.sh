@@ -36,4 +36,5 @@ run notice $G/test/notice_test.c native/compilefix/func_00339B54.c
 run tanf -Inative/robust $G/test/tanf_test.c native/compilefix/func_00591804.c native/robust/func_005919C4.c
 run icefloor $G/test/icefloor_test.c $G/func_001920E4.c
 run selector383 -Idecomp/include $G/test/selector383_test.c native/compilefix/func_00383DF8.c
+run argorder -Idecomp/include $G/test/argorder_test.c native/compilefix/func_002A52D8.c native/compilefix/func_00109D78.c
 exit $fail

@@ -10,25 +10,29 @@
  * with func_ names: two 002C11E8 conversions into the 0x5C-byte frame buffer at sp (r1 = the
  * 003838A8 result both times, `mov r1, r5`), each handed to 0016898C for the objects at +0x1C and
  * +0x20, then 00169A80 + 00168E9C(obj, [this+0x14], 0) for +0x1C and +0x20. Fields are read as
- * 32-bit words (game memory, same layout on x86-64). Confidence: high (instruction-level). */
+ * 32-bit words (game memory, same layout on x86-64); the callees are declared with their linked
+ * types (00169A80's r1-r3 are unused there). Confidence: high (instruction-level). */
 #include "ghidra_types.h"
 
-extern undefined1 *func_003838A8(undefined1 *self, uint selector);
-extern undefined1 *func_002C11E8(undefined1 *buf, undefined1 *src, int a, int b);
-extern void func_0016898C(undefined1 *obj, undefined1 *v);
-extern void func_00169A80(undefined1 *obj);
-extern void func_00168E9C(undefined1 *obj, undefined1 *v, uint z);
+/* the linked definitions' types: Ghidra 003838A8 (int, int) -> int; native/robust/func_002C11E8.c,
+ * native/hot/func_0016898C.c, native/hot/func_00169A80.c, native/robust/func_00168E9C.c */
+extern int func_003838A8(int param_1, int param_2);
+extern uint32_t func_002C11E8(char *self, uint32_t first, uint32_t v54, uint8_t v58);
+extern int func_0016898C(uint32_t self_w, uint32_t req_w);
+extern int func_00169A80(uint32_t self_w, uint32_t unused1, uint32_t unused2, uint32_t unused3);
+extern void func_00168E9C(char *self, char *model, int force);
 
-#define CF383_W(o) ((undefined1 *)(uintptr_t)*(uint *)(uintptr_t)(uint)(param_1 + (o)))
+#define CF383_W(o) (*(uint32_t *)(uintptr_t)((uint32_t)param_1 + (o)))
+#define CF383_P(o) ((char *)(uintptr_t)CF383_W(o))
 
 void func_00383DF8(int param_1, uint param_2)
 {
-    _Alignas(8) undefined1 buf[0x5c];
-    undefined1 *sel = func_003838A8((undefined1 *)(uintptr_t)(uint)param_1, param_2);
-    func_0016898C(CF383_W(0x1c), func_002C11E8(buf, sel, 1, 0));
-    func_0016898C(CF383_W(0x20), func_002C11E8(buf, sel, 1, 0));
-    func_00169A80(CF383_W(0x1c));
-    func_00168E9C(CF383_W(0x1c), CF383_W(0x14), 0);
-    func_00169A80(CF383_W(0x20));
-    func_00168E9C(CF383_W(0x20), CF383_W(0x14), 0);
+    _Alignas(8) char buf[0x5c];
+    int sel = func_003838A8(param_1, (int)param_2);
+    func_0016898C(CF383_W(0x1c), func_002C11E8(buf, (uint32_t)sel, 1, 0));
+    func_0016898C(CF383_W(0x20), func_002C11E8(buf, (uint32_t)sel, 1, 0));
+    func_00169A80(CF383_W(0x1c), 0, 0, 0);
+    func_00168E9C(CF383_P(0x1c), CF383_P(0x14), 0);
+    func_00169A80(CF383_W(0x20), 0, 0, 0);
+    func_00168E9C(CF383_P(0x20), CF383_P(0x14), 0);
 }

@@ -62,6 +62,18 @@ LIVEIN2 = os.path.join(ROOT, "native", "robust", "tools", "livein2.json")
 INT_ARGS = ("r0", "r1", "r2", "r3")
 # Audited exceptions to the own-live-in definition check (address -> why the EU code's entry
 # read is not a parameter the i386 definition needs). Each entry cites the ARM that proves it.
+# Audited waivers for other flags: address -> [(reason prefix, why)]. The bits in every i386 slot
+# are what the ARM passes; the gate's type-based comparison is what disagrees.
+ALLOW_FLAGS = {
+    "0020CE20": [("layout: call _Z13func_001E8500", "EU 0020CE20: func_001E8500(o, &c, r2 = 200, s0 = 15.0f); "
+                  "Ghidra types the integer r2 as `float param_3` and forwards it float-to-float to "
+                  "0034D74C, so slot 3 carries the bits 200 either way; slot 4 is the s0 float")],
+    "00229FE0": [("layout: call func_001E8440", "EU 00229FE0: func_001E8440(o, sp, r2 = 1); Ghidra types "
+                  "r2 as `float param_3` (bits forwarded float-to-float to 0034D718); the extra "
+                  "trailing float slots are never read")],
+    "0036174C": [("layout: by-value aggregate", "EU 0036174C: the by-value FloatBits29 union is one 32-bit "
+                  "word: one i386 stack slot like the Ghidra callers' int, INTEGER class on x86-64")],
+}
 ALLOW_DEF_LIVEIN = {
     # predication: livein.py treats a conditional write as no kill, so a read under the same
     # condition (or behind a branch on the same flags) still counts as an entry read
@@ -350,9 +362,13 @@ def default_resolver():
     return resolve, BD.pick_primary
 
 
-def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein=None, log=print):
+def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein=None, log=print,
+          bound=None, detail=None):
     """matched: {addr: path} of the matched sources the build would use; sigs: {func_X: Ghidra
-    prototype}; livein: {USA: entry live-in registers} (default livein2.json "final"). Returns
+    prototype}; livein: {USA: entry live-in registers} (default livein2.json "final"); bound:
+    {addr: symbol} the built objects bind func_<addr> to (bound_symbols(); default: IR
+    heuristics); detail: a dict that receives "unbound" (matched addresses with no definition
+    found), "ir_failed" (paths) and "waived" ({addr: [reasons]} covered by ALLOW_FLAGS). Returns
     ({addr: [reasons]} to build from Ghidra instead, stats)."""
     resolve, _ = default_resolver()
     if livein is None:
@@ -382,6 +398,17 @@ def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein
             cand = exact or [n for n in ext if resolve(n) == a] or [n for n in ext if a.upper() in n.upper()]
             if not cand and len(ext) == 1:
                 cand = list(ext)
+            if not cand:
+                # pick_primary's last rule: the one out-of-line definition no other one calls
+                # (0010BEC4 = StateMgrBase_0010A794::setStateName among its helpers)
+                outl = [x for x in ext if not ext[x].get("inline")]
+                called = {ce for cr, ce, _, _ in calls if cr in outl and ce != cr}
+                roots = [x for x in outl if x not in called]
+                if len(roots) == 1:
+                    cand = roots
+            if bound and bound.get(a) in defs:
+                cand = [bound[a]]  # the build's own choice (its object's func_<addr> alias)
+                ext = dict(ext, **{bound[a]: defs[bound[a]]})
             if cand:
                 # like build_decomp.pick_primary: an out-of-line definition over an inline one,
                 # then a root (not called by another candidate: Container_00270B6C::create calls
@@ -521,8 +548,35 @@ def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein
                 added = True
         if added:
             call_pass()  # the fallbacks change which definitions the matched callers bind to
+    # audited waivers (ALLOW_FLAGS): a waived definition stays the one the build links, so its
+    # matched callers are checked against it once more
+    waived = {}
+
+    def waive():
+        for a in list(flagged):
+            keep = []
+            for r in flagged[a]:
+                if any(r.startswith(pat) for pat, _ in ALLOW_FLAGS.get(a, ())):
+                    waived.setdefault(a, []).append(r)
+                else:
+                    keep.append(r)
+            if keep:
+                flagged[a] = keep
+            else:
+                del flagged[a]
+    waive()
+    if waived:
+        call_pass()
+        waive()
     for a in flagged:  # dedupe
         flagged[a] = sorted(set(flagged[a]))
+    unbound = sorted(a for a, p in matched.items() if p in info and a not in mdef)
+    stats["unbound"] = len(unbound)
+    stats["waived"] = len(waived)
+    if detail is not None:
+        detail["unbound"] = unbound
+        detail["ir_failed"] = sorted(p for p, ll in lls.items() if not ll or p not in info)
+        detail["waived"] = {a: sorted(set(v)) for a, v in waived.items()}
     stats["flagged"] = len(flagged)
     stats["flagged_args"] = sum(1 for v in flagged.values() if any(r.startswith("args") for r in v))
     stats["flagged_layout_or_sret"] = sum(1 for v in flagged.values() if any(not r.startswith("args") for r in v))
@@ -539,6 +593,51 @@ def matched_sources():
 
 RE_SNAP_DEF = re.compile(r"^(?!extern\b)(?!static\b)([A-Za-z_][\w \t*]*?[\s*])(func_[0-9A-F]{8})\s*\(([^;{}()]*)\)\s*\{?\s*$", re.M)
 RE_SNAP_EXT = re.compile(r"^extern\s+([^;()]*?[\s*])(func_[0-9A-F]{8})\s*\(([^;{}()]*)\)\s*;", re.M)
+
+
+def bound_symbols(matched, out_dir, jobs=None):
+    """{addr: symbol} that each built object (<out_dir>/obj/<path>.final.o) binds func_<addr> to:
+    the function symbol at the alias's section and value (build_decomp.pick_primary's choice,
+    after it localized the rest), or func_<addr> itself when that is the definition."""
+    by_path = collections.defaultdict(list)
+    for a, p in matched.items():
+        by_path[p].append(a)
+
+    def one(p):
+        obj = os.path.join(out_dir, "obj", p + ".final.o")
+        if not os.path.exists(obj):
+            return {}
+        out = subprocess.run(["llvm-readelf", "-s", "--wide", obj], capture_output=True, text=True).stdout
+        at = collections.defaultdict(list)
+        for l in out.splitlines():
+            f = l.split()
+            if len(f) >= 8 and f[3] == "FUNC" and f[6] not in ("UND", "ABS"):
+                at[(f[6], f[1])].append(f[7])
+        res = {}
+        for a in by_path[p]:
+            want = "func_" + a
+            for names in at.values():
+                if want in names:
+                    other = sorted(n for n in names if not re.fullmatch(r"func_[0-9A-F]{8}", n))
+                    res[a] = other[0] if other else want
+        return res
+    out = {}
+    with cf.ThreadPoolExecutor(jobs or albw_jobs()) as ex:
+        for r in ex.map(one, sorted(by_path)):
+            out.update(r)
+    return out
+
+
+def native_overrides(path):
+    """Addresses a strong native/ definition owns in the link (func_<A> or func_<A>__impl in
+    build/native_defs.txt, written by tools/link.sh)."""
+    out = set()
+    if os.path.exists(path):
+        for l in open(path):
+            m = re.fullmatch(r"func_([0-9A-F]{8})(?:__impl)?", l.strip())
+            if m:
+                out.add(m.group(1))
+    return out
 
 
 def snapshot_sources(snap):
@@ -582,28 +681,60 @@ def main():
     ap.add_argument("--ghidra-dir", default=os.environ.get("ALBW_GHIDRA_DIR", os.path.join(ROOT, "build", "ghidra_analyzed3")))
     ap.add_argument("--snapshot", help="check the snapshot's matched objects (e.g. decomp) against its own Ghidra "
                     "prototypes; sources are read from --decomp-out (run tools/build_decomp.py --snapshot first)")
-    ap.add_argument("--fail", action="store_true", help="exit 1 when anything is flagged")
+    ap.add_argument("--fail", action="store_true", help="exit 1 when a matched address is flagged, has no "
+                    "definition (unbound) or no IR (ir_failed); native-overridden and ALLOW_FLAGS-waived "
+                    "ones are listed, not failed")
     a = ap.parse_args()
     if a.snapshot:
         m = snapshot_sources(a.snapshot)
         sigs = snapshot_sigs(a.snapshot)
+        bound = bound_symbols(m, a.decomp_out)
+        native = native_overrides(os.path.join(ROOT, "build", "native_defs.txt"))
     else:
         sys.path.insert(0, os.path.join(DEC, "tools"))
         import import_ghidra
         sigs = import_ghidra.signatures(a.ghidra_dir)
         m = matched_sources()
-    flagged, stats = check(m, a.decomp_out, a.ir_dir, sigs)
+        bound, native = None, set()
+    detail = {}
+    flagged, stats = check(m, a.decomp_out, a.ir_dir, sigs, bound=bound, detail=detail)
+    # every matched address gets exactly one disposition
+    failed_paths = set(detail["ir_failed"])
+    disp = {}
+    for x, p in m.items():
+        if p in failed_paths:
+            disp[x] = "ir_failed"
+        elif x in native:
+            disp[x] = "native_override"   # a strong native/ definition replaces the matched object
+        elif x in flagged:
+            disp[x] = "flagged"
+        elif x in detail["unbound"]:
+            disp[x] = "unbound"
+        elif x in detail["waived"]:
+            disp[x] = "waived"
+        else:
+            disp[x] = "checked"
+    counts = collections.Counter(disp.values())
     fam = collections.Counter()
     for x, rs in flagged.items():
         fam["/".join(m[x].split("/")[1:3])] += 1
-    json.dump({"stats": stats, "families": fam.most_common(), "flagged": flagged}, open(a.report, "w"), indent=1, sort_keys=True)
+    json.dump({"stats": stats, "families": fam.most_common(), "flagged": flagged, "dispositions": counts,
+               "waived": detail["waived"], "unbound": detail["unbound"], "ir_failed": detail["ir_failed"],
+               "native_override_flags": {x: flagged[x] for x in flagged if disp[x] == "native_override"}},
+              open(a.report, "w"), indent=1, sort_keys=True)
     print(json.dumps(stats, indent=1, sort_keys=True))
     print("families:", fam.most_common(15))
-    if a.fail and flagged:
-        for x in sorted(flagged):
-            print("FLAGGED %s %s: %s" % (x, m[x], "; ".join(flagged[x])))
+    print("dispositions of %d matched addresses: %s" % (len(m), dict(sorted(counts.items()))))
+    print("allowlisted: ALLOW_DEF_LIVEIN %d, ALLOW_FLAGS waived %d" % (len(ALLOW_DEF_LIVEIN), len(detail["waived"])))
+    for x in sorted(detail["waived"]):
+        print("WAIVED %s: %s" % (x, "; ".join(detail["waived"][x])))
+    for x in sorted(x for x in flagged if disp[x] == "native_override"):
+        print("NATIVE %s (flags moot, native/ owns it): %s" % (x, "; ".join(flagged[x])))
+    bad = sorted(x for x, d in disp.items() if d in ("ir_failed", "flagged", "unbound"))
+    if a.fail and bad:
+        for x in bad:
+            print("%s %s %s: %s" % (disp[x].upper(), x, m[x], "; ".join(flagged.get(x, []))))
         sys.exit(1)
-
 
 if __name__ == "__main__":
     main()
