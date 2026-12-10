@@ -68,6 +68,13 @@
  *      nothing through what stays bound; a surface without a framebuffer never touches framebuffer 0 and is never
  *      captured; a foreign sampler bound at capture open or inside the capture: not captured; generic attribute
  *      values put back. No FBO attachment is ever re-pointed (g_reattach).
+ *  25. closure re-check #2: an H3D draw dropped by a rejected first bind (index buffer, model VAO, vertex buffer) leaves
+ *      the bound VAO as found (regular -> dropped H3D -> regular draw); a foreign sampler on the LUT units (4, 6);
+ *      another GL user's timer query across a replay; every generic attribute value snapshotted before the replay's
+ *      first draw (desktop: an enabled array's value is undefined after a draw); the canonical fog LUT's first bind;
+ *      an incomplete combined framebuffer is never cached; a transfer to a display image without a framebuffer clears
+ *      nothing, marks nothing shown and is made again; no write through texture 0 for an RTT surface without its
+ *      texture; the ALBW_RENDER_DUMP readers never read framebuffer 0.
  */
 #define _GNU_SOURCE
 #include "../render.h"
