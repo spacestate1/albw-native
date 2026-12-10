@@ -15,6 +15,12 @@
  *   - every render-target write (draws, fills, render_transfer, render_block_copy) as a node of a
  *     VERSIONED pass dependency graph: (surface, version) reads and writes with load / clear semantics.
  *
+ * The capture never changes what the canonical frame renders: a seed snapshot taken in the middle of it puts the
+ * physical GL state (every unit's bindings, framebuffers, VAO, program, masks, scissor, fixed-function state) and the
+ * renderer's shadows back exactly. A GL error raised by a canonical command of the submission (a rejected transfer
+ * into the display, a draw) makes it ineligible (INTERP_FB_GL_ERROR): the errors pending at begin are cleared, any
+ * drained while capturing is attributed to the capture, the transfers check their own, the seal checks the rest.
+ *
  * Seal computes the exact dependency closure of the selected top-screen output (the last transfer or
  * copy into the top display buffer): nodes outside it (bottom-screen passes, unused captures) are
  * pruned; a needed attachment version from BEFORE the capture must have been seeded (a GPU snapshot
@@ -26,15 +32,17 @@
  * S.replay_tex), into R.replay_disp[0] and a dedicated replay_screen[0] presentation target: the
  * canonical display images, screens and shared LUT textures stay untouched. Strictly no upload or
  * validation of canonical resources while R.replaying; a missing or invalidated resource aborts the
- * WHOLE frame (never a single dropped draw). render_replay_end() restores the exact logical state and
- * invalidates every GL shadow cache; R.vbo_off / R.ibo_off, R.st, deferred fills and trace accumulators
+ * WHOLE frame (never a single dropped draw). render_replay_end() restores the exact logical state and the physical
+ * GL state render_replay_begin() saved (what canonical commands inherit without re-applying it: a cube draw's 2D
+ * binding, an enabled cube unit without a texture, masks), and invalidates every GL shadow cache; R.vbo_off / R.ibo_off, R.st, deferred fills and trace accumulators
  * are never touched by replay.
  *
  * Invalidation is lock-free: loaders and background hooks only bump atomic generations
  * (interp_notify_inval / interp_notify_cfg_change). They never take the render lock, never enter replay
  * and never delete GL objects: textures a retained frame references are replaced by a NEW GL object
  * (tex_upload / tp_drain) and the old one is retired through a deferred queue (GL thread, unreferenced
- * and past the fence of the last replay that could have sampled it). Only mutations a retained frame
+ * and past the fence of the last replay that could have sampled it). When no new object can be made, tp_drain drops
+ * the replacement and tex_upload re-specifies in place only after bumping the invalidation generation. Only mutations a retained frame
  * cannot be insulated from bump the invalidation generation: ordinary in-submission DMAs / texture
  * writes do not (textures fork, vertex / index / LUT bytes are captured immutably), an H3D forget /
  * blob change only when it really overlapped / changed an entry, a fog key only when its bytes changed.
@@ -68,6 +76,7 @@ typedef enum {
     INTERP_FB_MISSING_RESOURCE, /* a retained program / texture / twin is gone, or replay tried to upload / validate */
     INTERP_FB_REENTRANT,        /* replay requested while capturing or replaying */
     INTERP_FB_NO_GL,            /* renderer not ready */
+    INTERP_FB_GL_ERROR,         /* GL rejected a canonical command of the captured submission (its output differs) */
     INTERP_FB_COUNT
 } InterpFallback;
 
@@ -310,6 +319,8 @@ void interp_cap_draw(const InterpDraw *d);   /* sampling a texture attached to t
 
 /* -- renderer backend (render.c) */
 void render_cap_entry(void);                                     /* interp_submission_begin */
+/* interp_submission_seal, before the capture closes: a GL error still pending from the submission fails it */
+void render_cap_end(void);
 /* render/h3d.c, between render_draw_bind and its draw: the mesh layout (attr[].offset relative to
  * bufs[attr[].buf], disabled attributes carry their constant) and the index buffer */
 void render_cap_ext_draw(int prim, uint32_t count, int u16, const void *indices,
@@ -333,6 +344,7 @@ int render_replay_upload(int index_buffer, const void *data, size_t n, unsigned 
 
 /* render.c debug / test accessors (interp_sandbox_test): canonical state the replay must leave alone */
 void render_debug_stream_offsets(size_t *vbo_off, size_t *ibo_off);
+int render_debug_trylock(void);   /* 1: the render lock was free (taken and released), 0: another thread holds it */
 uint64_t render_debug_pending_fills_hash(void);
 void render_debug_spec_gens(uint64_t *state_gen, uint64_t *cache_gen);
 RStats render_debug_stats(void);

@@ -1005,6 +1005,11 @@ static uint32_t map_word(Conv *c, const uint8_t *at, uint32_t v, int pol) {
                                                        overlap, LUT generation hint (noinline, one definition) */
                                                     "render_gl_err_drain", "render_gl_err_take", "rcap_cube_pair",
                                                     "h3d_span_hits", "h3d_vtx_hits", "fl_lut_gen_hint",
+                                                    /* review fixes (2): GL errors of captured canonical commands,
+                                                       failure-safe retained-texture forks, physical GL state
+                                                       save / restore around seeds and replays (noinline) */
+                                                    "render_gl_err_clear", "render_cap_gl_check", "render_cap_end",
+                                                    "rrp_tex_new", "rgl_phys_save", "rgl_phys_restore",
                                                     NULL };
         for (int i = 0; never_blocks[i]; i++)
             if (!strcmp(s->name, never_blocks[i])) return v;

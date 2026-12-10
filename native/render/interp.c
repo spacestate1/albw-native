@@ -99,7 +99,7 @@ static void *xrealloc(void *p, size_t n) {
 
 static const char *const FB_NAME[INTERP_FB_COUNT] = {
     "none", "disabled", "no-frame", "alpha", "cfg-gen", "inval-gen", "no-output", "uncaptured-dep",
-    "uncaptured-draw", "overflow", "missing-resource", "reentrant", "no-gl",
+    "uncaptured-draw", "overflow", "missing-resource", "reentrant", "no-gl", "gl-error",
 };
 const char *interp_fallback_name(InterpFallback why) {
     return (unsigned)why < INTERP_FB_COUNT ? FB_NAME[why] : "?";
@@ -721,6 +721,7 @@ __attribute__((noinline)) int interp_submission_seal(uintptr_t top_display) {
     Frame *f = ip_building();
     if (!f) return 0;
     uint64_t t0 = ip_now_ns();
+    render_cap_end();   /* a GL error the submission left pending: the canonical output is not what was captured */
     g_cap_on = 0;
     g_perf.submit_ns += t0 - f->t_begin;
     if (t0 - f->t_begin > g_perf.submit_ns_max) g_perf.submit_ns_max = t0 - f->t_begin;

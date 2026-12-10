@@ -43,6 +43,15 @@
  *      texture is rejected even with depth writes masked; a frame's first cube draw captures the inherited 2D
  *      binding explicitly (or is rejected); H3D forgets overlap entries that start before the range; a LUT
  *      replacement racing the row upload; render_display_register bumps inside the render lock.
+ *  16. a GL error of a captured CANONICAL command (the top transfer, a draw) fails the capture whoever drains it: the
+ *      transfer's own check, a drain inside the capture (seed copy), or the check at the seal.
+ *  17. no new texture object for a retained texture: tp_drain drops the replacement (a capture in progress is
+ *      ineligible), tex_upload uploads in place after invalidating the retained frames - never into a retained object.
+ *  18. an enabled zero-size cube unit (samples an inherited cube map) is never captured.
+ *  19. the physical GL state canonical commands inherit (every unit's bindings, framebuffers, masks, scissor...) is
+ *      exactly restored after a seed snapshot and after a replay: the next canonical frame is identical (fork).
+ *  20. a cube draw's paired render-target binding is a graph read (its twin is made) and never its own attachment.
+ *  21. each replay-side GL error check on its own (seed copy, replayed blit, the end-of-replay check).
  */
 #define _GNU_SOURCE
 #include "../render.h"
@@ -104,7 +113,7 @@ typedef struct {
     int en[16]; GLuint buf[16]; size_t off[16]; GLsizei stride[16]; GLint cnt[16]; GLenum type[16];
     GLuint ebo;
 } MVao;
-typedef struct { uint64_t u[32]; int set[32]; GLint fog0; } MProg;
+typedef struct { uint64_t u[32]; int set[32]; GLint fog0; GLint tc[4]; } MProg;   /* tc: texcfg as uploaded */
 
 static MTex *g_tex;
 static MFbo *g_fbo;
@@ -124,6 +133,8 @@ static int g_inject_upload_oom;    /* next glBuffer(Sub)Data on GL_COPY_WRITE_BU
 static int g_inject_fbo_incomplete;   /* FBOs created while replaying report incomplete */
 static int g_inject_teximage_oom;  /* next level-0 glTexImage2D with data: GL_OUT_OF_MEMORY, nothing specified */
 static int g_inject_blit_err;      /* next glBlitFramebuffer: GL_INVALID_OPERATION, nothing copied */
+static int g_inject_draw_err;      /* n: the n-th glDraw* from now: GL_INVALID_OPERATION, nothing drawn */
+static int g_inject_gentex_zero;   /* next glGenTextures: no names (0) and GL_OUT_OF_MEMORY */
 static GLenum g_gl_error;
 static unsigned g_copy_write_specs;   /* glBuffer(Sub)Data through GL_COPY_WRITE_BUFFER (not VAO state) */
 static GLint g_max_tex = 64;       /* GL_MAX_TEXTURE_SIZE */
@@ -138,8 +149,21 @@ static struct {
     GLenum depth_func; int depth_mask; int cmask;
     GLenum bf[4], beq[2]; float bcol[4]; GLenum logic;
     GLenum sfunc; GLint sref; GLuint smask, swrite; GLenum sop[3];
-    GLenum cull, front; float po_units; double dr[2];
+    GLenum cull, front; float po_factor, po_units; double dr[2];
 } G;
+
+/* the mock's GL context state; ga (current generic attribute values) aside, the canonical renderer's own path re-sends
+   those (its shadow is cleared by render_replay_end) - every draw digest covers what a draw really fetches */
+typedef __typeof__(G) GState;
+static void gstate_get(GState *out) { memcpy(out, &G, sizeof G); }
+static int gstate_eq(const GState *a, const GState *b) {
+    GState x, y;
+    memcpy(&x, a, sizeof x);
+    memcpy(&y, b, sizeof y);
+    memset(x.ga, 0, sizeof x.ga);
+    memset(y.ga, 0, sizeof y.ga);
+    return !memcmp(&x, &y, sizeof x);
+}
 
 /* B accounting */
 static int g_in_b;               /* the test is between interp_replay_frame's begin and end (render_replaying) */
@@ -231,12 +255,48 @@ static void mk_glDepthFunc(GLenum f) { G.depth_func = f; }
 static void mk_glDepthMask(GLboolean m) { G.depth_mask = m; }
 static const GLubyte *mk_glGetString(GLenum n) { U(n); return (const GLubyte *)"3.3.0 Mock"; }
 static GLenum mk_glGetError(void) { GLenum e = g_gl_error; g_gl_error = 0; return e; }
+static int g_force_tex2d_query_zero;   /* revert probe: GL_TEXTURE_BINDING_2D always answers 0 */
 static void mk_glGetIntegerv(GLenum p, GLint *v) {
     if (!v) return;
-    *v = p == 0x0D33 ? g_max_tex : p == 0x84E0 ? (GLint)(0x84C0 + G.unit) : p == 0x8069 ? (GLint)G.t2d[G.unit & 7] : 0;
+    switch (p) {
+    case 0x0D33: *v = g_max_tex; break;
+    case 0x84E0: *v = (GLint)(0x84C0 + G.unit); break;
+    case 0x8069: *v = g_force_tex2d_query_zero ? 0 : (GLint)G.t2d[G.unit & 7]; break;
+    case 0x8514: *v = (GLint)G.tcube[G.unit & 7]; break;
+    case 0x8CA6: *v = (GLint)G.draw_fbo; break;
+    case 0x8CAA: *v = (GLint)G.read_fbo; break;
+    case 0x85B5: *v = (GLint)G.vao; break;
+    case 0x8894: *v = (GLint)G.array_buf; break;
+    case 0x8F37: *v = (GLint)G.copy_write_buf; break;
+    case 0x8B8D: *v = (GLint)G.prog; break;
+    case 0x0BA2: memcpy(v, G.vp, sizeof G.vp); break;
+    case 0x0C10: memcpy(v, G.sc, sizeof G.sc); break;
+    case 0x0B98: *v = (GLint)G.swrite; break;
+    case 0x0B92: *v = (GLint)G.sfunc; break;
+    case 0x0B97: *v = G.sref; break;
+    case 0x0B93: *v = (GLint)G.smask; break;
+    case 0x0B94: case 0x0B95: case 0x0B96: *v = (GLint)G.sop[p - 0x0B94]; break;
+    case 0x80C9: *v = (GLint)G.bf[0]; break;
+    case 0x80C8: *v = (GLint)G.bf[1]; break;
+    case 0x80CB: *v = (GLint)G.bf[2]; break;
+    case 0x80CA: *v = (GLint)G.bf[3]; break;
+    case 0x8009: *v = (GLint)G.beq[0]; break;
+    case 0x883D: *v = (GLint)G.beq[1]; break;
+    case 0x0B74: *v = (GLint)G.depth_func; break;
+    case 0x0B45: *v = (GLint)G.cull; break;
+    case 0x0B46: *v = (GLint)G.front; break;
+    case 0x0BF0: *v = (GLint)G.logic; break;
+    default: *v = 0; break;
+    }
 }
 static void mk_glPixelStorei(GLenum p, GLint v) { U(p); U(v); }
 static void mk_glGenTextures(GLsizei n, GLuint *ids) {
+    if (g_inject_gentex_zero) {
+        g_inject_gentex_zero = 0;
+        for (GLsizei i = 0; i < n; i++) ids[i] = 0;
+        g_gl_error = 0x0505;
+        return;
+    }
     for (GLsizei i = 0; i < n; i++) {
         GLuint t = new_name();
         memset(&g_tex[t], 0, sizeof g_tex[t]);
@@ -447,7 +507,11 @@ static void mk_glUniform1f(GLint l, GLfloat a) { uni_set(l, h_f(11, a)); }
 static void mk_glUniform4fv(GLint l, GLsizei c, const GLfloat *v) { uni_set(l, h_bytes(4, v, (size_t)c * 16)); }
 static void mk_glUniformMatrix4fv(GLint l, GLsizei c, GLboolean t, const GLfloat *v) { uni_set(l, h_bytes(t, v, (size_t)c * 64)); }
 static void mk_glUniform1iv(GLint l, GLsizei c, const GLint *v) { uni_set(l, h_bytes(5, v, (size_t)c * 4)); }
-static void mk_glUniform4iv(GLint l, GLsizei c, const GLint *v) { uni_set(l, h_bytes(6, v, (size_t)c * 16)); }
+#define LOC_TEXCFG 9
+static void mk_glUniform4iv(GLint l, GLsizei c, const GLint *v) {
+    uni_set(l, h_bytes(6, v, (size_t)c * 16));
+    if (l == LOC_TEXCFG && c >= 1 && G.prog >= 50000 && G.prog - 50000 < 4096) memcpy(g_prog[G.prog - 50000].tc, v, sizeof g_prog[0].tc);
+}
 static void mk_glUniform2i(GLint l, GLint a, GLint b) {
     uni_set(l, h_mix(h_mix(7, (uint32_t)a), (uint32_t)b));
     if (l == LOC_FOG && G.prog >= 50000) g_prog[G.prog - 50000].fog0 = a;
@@ -588,6 +652,8 @@ static uint64_t draw_digest(GLenum mode, GLsizei count, int indexed, GLenum ityp
     for (int u = 0; u < 3; u++) h = h_mix(h_mix(h, tex_content(G.t2d[u])), tex_params(G.t2d[u]));
     for (int u = 0; u < 3; u++) if (G.tcube[u]) h = h_mix(h_mix(h, 0xC0BE), tex_content(G.tcube[u]));
     const MProg *p = G.prog >= 50000 ? &g_prog[G.prog - 50000] : NULL;
+    /* the shader's texcube0 (unit 3): sampled when texture 0 is on with a cube type (texcfg.x & 1, texcfg.z == 1) */
+    if (p && (p->tc[0] & 1) && p->tc[2] == 1) h = h_mix(h_mix(h, 0xC0B3), tex_content(G.tcube[3]));
     if (p && p->fog0 == 5) h = h_mix(h, tex_content(G.t2d[6]));
     if (p && p->set[LOC_FL_L]) h = h_mix(h, tex_content(G.t2d[4]));
     const MVao *v = &g_vao[G.vao];
@@ -616,12 +682,17 @@ static void do_draw(uint64_t dg) {
     if (g_fbo[f].depth && G.cap_depth && G.depth_mask) tex_set_sym(g_fbo[f].depth, h_mix(tex_content(g_fbo[f].depth), dg));
     g_draw_trace = h_mix(h_mix(g_draw_trace, dg), g_fbo[f].color ? tex_content(g_fbo[f].color) : 0);
 }
-static void mk_glDrawArrays(GLenum m, GLint first, GLsizei c) { do_draw(draw_digest(m, c, 0, 0, 0, 0, first)); }
+static int draw_rejected(void) {   /* g_inject_draw_err = n: the n-th draw from now is rejected */
+    if (!g_inject_draw_err || --g_inject_draw_err) return 0;
+    g_gl_error = 0x0502;
+    return 1;
+}
+static void mk_glDrawArrays(GLenum m, GLint first, GLsizei c) { if (!draw_rejected()) do_draw(draw_digest(m, c, 0, 0, 0, 0, first)); }
 static void mk_glDrawElements(GLenum m, GLsizei c, GLenum t, const void *i) {
-    do_draw(draw_digest(m, c, 1, t, (size_t)(uintptr_t)i, 0, 0));
+    if (!draw_rejected()) do_draw(draw_digest(m, c, 1, t, (size_t)(uintptr_t)i, 0, 0));
 }
 static void mk_DrawElementsBaseVertex(GLenum m, GLsizei c, GLenum t, const void *i, GLint b) {
-    do_draw(draw_digest(m, c, 1, t, (size_t)(uintptr_t)i, b, 0));
+    if (!draw_rejected()) do_draw(draw_digest(m, c, 1, t, (size_t)(uintptr_t)i, b, 0));
 }
 
 /* ---- the rest of the fixed-function state */
@@ -635,7 +706,7 @@ static void mk_BlendEquationSeparate(GLenum a, GLenum b) { G.beq[0] = a; G.beq[1
 static void mk_BlendColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a) { G.bcol[0] = r; G.bcol[1] = g; G.bcol[2] = b; G.bcol[3] = a; }
 static void mk_CullFace(GLenum m) { G.cull = m; }
 static void mk_FrontFace(GLenum m) { G.front = m; }
-static void mk_PolygonOffset(GLfloat f, GLfloat u) { U(f); G.po_units = u; }
+static void mk_PolygonOffset(GLfloat f, GLfloat u) { G.po_factor = f; G.po_units = u; }
 static void mk_DepthRange(double n, double f) { G.dr[0] = n; G.dr[1] = f; }
 static void mk_LogicOp(GLenum o) { G.logic = o; }
 static void mk_BindAttribLocation(GLuint p, GLuint i, const GLchar *n) { U(p); U(i); U(n); }
@@ -644,9 +715,32 @@ static void mk_DrawBuffers(GLsizei n, const GLenum *b) {
     GLuint f = G.draw_fbo;
     if (f && f < MAXN && n == 1 && b) g_fbo[f].draw_none = b[0] == 0;
 }
-static void mk_GetBooleanv(GLenum p, GLboolean *v) { U(p); if (v) *v = 0; }
-static void mk_GetFloatv(GLenum p, GLfloat *v) { U(p); if (v) *v = 0; }
-static GLboolean mk_IsEnabled(GLenum c) { U(c); return 0; }
+static void mk_GetBooleanv(GLenum p, GLboolean *v) {
+    if (!v) return;
+    if (p == 0x0C23) for (int i = 0; i < 4; i++) v[i] = (GLboolean)(G.cmask >> i & 1);
+    else if (p == 0x0B72) *v = (GLboolean)(G.depth_mask != 0);
+    else *v = 0;
+}
+static void mk_GetFloatv(GLenum p, GLfloat *v) {
+    if (!v) return;
+    if (p == 0x8005) memcpy(v, G.bcol, sizeof G.bcol);
+    else if (p == 0x8038) *v = G.po_factor;
+    else if (p == 0x2A00) *v = G.po_units;
+    else if (p == 0x0B70) { v[0] = (GLfloat)G.dr[0]; v[1] = (GLfloat)G.dr[1]; }
+    else *v = 0;
+}
+static GLboolean mk_IsEnabled(GLenum c) {
+    switch (c) {
+    case 0x0BE2: return (GLboolean)G.cap_blend;
+    case 0x0BF2: es_cap_check(c); return (GLboolean)G.cap_logic;
+    case 0x0B71: return (GLboolean)G.cap_depth;
+    case 0x0B90: return (GLboolean)G.cap_stencil;
+    case 0x0B44: return (GLboolean)G.cap_cull;
+    case 0x8037: return (GLboolean)G.cap_po;
+    case 0x0C11: return (GLboolean)G.cap_scissor;
+    default: return 0;
+    }
+}
 static void mk_ReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum t, void *p) { mk_glReadPixels(x, y, w, h, f, t, p); }
 static void mk_DeleteFramebuffers(GLsizei n, const GLuint *ids) { mk_glDeleteFramebuffers(n, ids); }
 static void mk_DeleteVertexArrays(GLsizei n, const GLuint *ids) { U(n); U(ids); }
@@ -1030,6 +1124,13 @@ static void node_hook(int node) {
     U(node);
     if (g_hook_calls++ == g_hook_bump_at) bump_from_thread(g_hook_cfg);
 }
+/* no replay-made object is bound anywhere in the GL context */
+static int no_replay_bound(void) {
+    for (int u = 0; u < 8; u++)
+        if ((G.t2d[u] && g_tex[G.t2d[u]].replay) || (G.tcube[u] && g_tex[G.tcube[u]].replay)) return 0;
+    if ((G.draw_fbo && g_fbo[G.draw_fbo].replay) || (G.read_fbo && g_fbo[G.read_fbo].replay)) return 0;
+    return 1;
+}
 static InterpStatus run_b(InterpFallback *why) {
     g_live_writes = g_replay_writes = g_b_draws = 0;
     g_hook_calls = 0;
@@ -1066,8 +1167,15 @@ static void test_sandbox_and_exactness(void) {
 
     InterpFallback why = INTERP_FB_COUNT;
     interp_debug_set_node_hook(node_hook);
+    GState gs0, gs1;
+    gstate_get(&gs0);
     CHECK(run_b(&why) == INTERP_REPLAYED);
     CHECK(why == INTERP_FB_NONE);
+    /* the physical GL state is exactly the canonical one again (bindings of every unit, framebuffers, VAO, program,
+       fixed-function state): nothing B bound stays bound */
+    gstate_get(&gs1);
+    CHECK(gstate_eq(&gs0, &gs1));
+    CHECK(no_replay_bound());
 
     /* every kept H3D draw was replayed (from the frame's own staging) */
     if (g_h3d_on) CHECK(interp_debug_frame_info(0, &fi) && fi.replayed_ext_draws == fi.kept_ext_draws && fi.replayed_ext_draws > 0);
@@ -1745,8 +1853,11 @@ static void test_blit_errors(void) {
     CHECK(captured_frame(84, 1) == 1);
     CHECK(interp_debug_frame_info(0, &fi) && fi.eligible && fi.seeds_needed > 0);
     g_inject_blit_err = 1;
+    interp_debug_set_node_hook(node_hook);
     CHECK(run_b(&why) == INTERP_CANONICAL);
+    interp_debug_set_node_hook(NULL);
     CHECK(g_inject_blit_err == 0);   /* reached */
+    CHECK(g_hook_calls == 0);        /* the seed copy's own check: the twin is rejected before any node runs */
     CHECK(why == INTERP_FB_MISSING_RESOURCE);
     CHECK(interp_replay_output_tex() == 0);
     CHECK(g_live_writes == 0);
@@ -1937,24 +2048,412 @@ static void test_fraglight_upload_race(void) {
     render_frame_end();
 }
 
+
+/* 16. GL errors of a capture's CANONICAL commands: a rejected command left the canonical output different from what
+   the capture recorded - the capture is ineligible, whoever drains the error */
+static void aux_frame_begin(uint32_t id) {
+    interp_submission_begin(id);
+    render_fill(g_aux, sizeof g_aux, 0x000000FFu, 32);
+    draw_quad((uintptr_t)g_aux, 0, 0, 0);
+}
+static void top_transfer_of(void *src) { render_transfer(src, TOP_W, TOP_H, RFMT_RGBA8, g_disp_top, TOP_W, TOP_H, RFMT_RGBA8, 0, 0); }
+static void test_canonical_gl_errors(void) {
+    InterpFrameInfo fi;
+    InterpFallback why;
+    /* a) the canonical top-screen transfer is rejected; another GL-thread component (a platform readback...) drains
+       the error before the seal: the transfer's own check already failed the capture */
+    aux_frame_begin(94);
+    uint64_t disp0 = tex_content(render_debug_display_tex((uintptr_t)g_disp_top, NULL));
+    g_inject_blit_err = 1;
+    top_transfer_of(g_aux);
+    CHECK(g_inject_blit_err == 0);
+    CHECK(tex_content(render_debug_display_tex((uintptr_t)g_disp_top, NULL)) == disp0);   /* the display kept its old image */
+    for (int i = 0; i < 8 && glGetError() != 0; i++) {}
+    CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 0);
+    CHECK(interp_debug_frame_info(0, &fi) && !fi.eligible && fi.why == INTERP_FB_GL_ERROR);
+    CHECK(run_b(&why) == INTERP_CANONICAL && why == INTERP_FB_GL_ERROR);
+    CHECK(interp_replay_output_tex() == 0);
+    render_frame_end();
+    /* b) a rejected canonical draw, its error drained by a later seed copy (render_gl_err_drain inside the capture) */
+    interp_submission_begin(95);
+    render_fill(g_aux, sizeof g_aux, 0x000000FFu, 32);
+    g_inject_draw_err = 1;
+    draw_quad((uintptr_t)g_aux, 0, 0, 0);
+    CHECK(g_inject_draw_err == 0);
+    draw_quad((uintptr_t)g_aux2, 0, 0, 0);   /* g_aux2 not cleared in this frame: a seed snapshot (drains first) */
+    top_transfer_of(g_aux);
+    CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 0);
+    CHECK(interp_debug_frame_info(0, &fi) && !fi.eligible && fi.why == INTERP_FB_GL_ERROR);
+    render_frame_end();
+    /* c) an error still pending at the seal (a draw after the top transfer; nothing drained it) */
+    aux_frame_begin(96);
+    top_transfer_of(g_aux);
+    g_inject_draw_err = 1;
+    draw_quad((uintptr_t)g_aux2, 0, 0, 0);
+    CHECK(g_inject_draw_err == 0);
+    CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 0);
+    CHECK(interp_debug_frame_info(0, &fi) && !fi.eligible && fi.why == INTERP_FB_GL_ERROR);
+    render_frame_end();
+    /* and recovers */
+    aux_frame_begin(97);
+    top_transfer_of(g_aux);
+    CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 1);
+    uint64_t top = tex_content(render_debug_display_tex((uintptr_t)g_disp_top, NULL));
+    CHECK(run_b(&why) == INTERP_REPLAYED);
+    CHECK(tex_content(render_replay_disp_tex(0)) == top);
+    render_frame_end();
+}
+
+/* 17. no new texture object for a retained texture (glGenTextures gives no name): the retained object is never
+   re-specified. tp_drain drops the replacement (a capture in progress is ineligible); tex_upload, which must still
+   upload the game's new bytes, does it in place after invalidating every retained frame */
+static uint32_t tp_seq_of(size_t idx) {
+    uint32_t seq = 0;
+    for (int i = 0; i < g_tp.nreq; i++) if (g_tp.req[i].tag == idx) seq = g_tp.req[i].seq;
+    return seq;
+}
+static void test_fork_failures(void) {
+    InterpFallback why;
+    InterpFrameInfo fi;
+    g_tp.active = 1;
+    g_tp.async = 1;
+    g_tp.nreq = 0;
+    g_tex2[6] ^= 0x11;
+    render_mem_written(g_tex2, sizeof g_tex2);
+    CHECK(captured_frame(98, 0) == 1);
+    size_t idx = tex_index_of(g_tex2);
+    CHECK(idx != (size_t)-1);
+    if (idx == (size_t)-1) return;
+    uint32_t seq = tp_seq_of(idx);
+    CHECK(seq != 0);
+    GLuint old = render_debug_tex_gl(idx);
+    uint64_t oc = tex_content(old);
+    CHECK(interp_active_texture_referenced(old));
+    uint64_t top = tex_content(render_debug_display_tex((uintptr_t)g_disp_top, NULL));
+    unsigned long f0 = render_debug_tex_forks();
+    /* a) tp_drain: no candidate */
+    TexpackResult r = {idx, seq, 64, 64, calloc(64 * 64, 4)};
+    g_tp.ready[g_tp.nready++] = r;
+    g_inject_gentex_zero = 1;
+    render_frame_end();   /* tp_drain */
+    CHECK(g_inject_gentex_zero == 0);   /* the candidate's creation was reached */
+    CHECK(render_debug_tex_forks() == f0);
+    CHECK(render_debug_tex_gl(idx) == old && g_tex[old].alive && !g_tex[old].deleted && tex_content(old) == oc);
+    int dirty = 0;
+    render_debug_tex_info(idx, NULL, NULL, NULL, NULL, NULL, &dirty);
+    CHECK(dirty);   /* asked again by its next upload */
+    CHECK(run_b(&why) == INTERP_REPLAYED);
+    CHECK(tex_content(render_replay_disp_tex(0)) == top);
+    render_frame_end();
+    /* b) the same while a submission is captured: that capture is ineligible */
+    g_tp.nreq = 0;
+    interp_submission_begin(99);
+    game_frame(0);   /* g_tex2 re-uploaded (a new object: the retained frame names the old one) and requested again */
+    seq = tp_seq_of(idx);
+    CHECK(seq != 0);
+    GLuint cur = render_debug_tex_gl(idx);
+    uint64_t cc = tex_content(cur);
+    TexpackResult r2 = {idx, seq, 64, 64, calloc(64 * 64, 4)};
+    g_tp.ready[g_tp.nready++] = r2;
+    g_inject_gentex_zero = 1;
+    render_frame_end();   /* tp_drain inside the capture */
+    CHECK(g_inject_gentex_zero == 0);
+    CHECK(render_debug_tex_gl(idx) == cur && tex_content(cur) == cc);
+    CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 0);
+    CHECK(interp_debug_frame_info(0, &fi) && !fi.eligible && fi.why == INTERP_FB_MISSING_RESOURCE);
+    render_frame_end();
+    /* c) tex_upload's fork: the canonical upload happens in place, retained frames are invalidated first */
+    g_tp.active = 0;
+    g_tp.nready = 0;
+    game_frame(0);   /* settled: every texture uploaded without the pack */
+    render_frame_end();
+    CHECK(captured_frame(100, 0) == 1);
+    size_t idx1 = tex_index_of(g_tex1);   /* sampled by the render-to-texture pass: the frame's first upload */
+    CHECK(idx1 != (size_t)-1);
+    if (idx1 == (size_t)-1) return;
+    cur = render_debug_tex_gl(idx1);
+    cc = tex_content(cur);
+    CHECK(interp_active_texture_referenced(cur));
+    uint32_t g0 = interp_inval_gen();
+    g_tex1[7] ^= 0x5A;
+    render_mem_written(g_tex1, sizeof g_tex1);
+    f0 = render_debug_tex_forks();
+    g_inject_gentex_zero = 1;
+    render_set_target((uintptr_t)g_rtt, RFMT_RGBA8, 0, 0, 64, 64);   /* canonical (not captured): g_tex1 uploaded */
+    render_set_viewport(0, 0, 64, 64);
+    render_set_program(RPROG_GR_DEFAULT);
+    RTexUnit u1 = tex_unit(g_tex1, 16, 16);
+    render_set_texunit(0, &u1);
+    render_set_texconfig(1, 0);
+    geometry();
+    render_draw_indexed(RPRIM_TRIANGLES, g_idx, 1, 6);
+    CHECK(g_inject_gentex_zero == 0);
+    CHECK(render_debug_tex_forks() == f0);
+    CHECK(render_debug_tex_gl(idx1) == cur && g_tex[cur].alive && tex_content(cur) != cc);   /* the game's new bytes */
+    CHECK(interp_inval_gen() != g0);
+    CHECK(run_b(&why) == INTERP_CANONICAL && why == INTERP_FB_INVAL_GEN);
+    render_set_texconfig(0, 0);
+    render_frame_end();
+    g_tex1[7] ^= 0x5A;
+    render_mem_written(g_tex1, sizeof g_tex1);
+    g_tex2[6] ^= 0x11;
+    render_mem_written(g_tex2, sizeof g_tex2);
+    game_frame(0);
+    render_frame_end();
+}
+
+/* 18. texture 0 enabled with a cube type but nothing to bind (zero size): the shader samples whatever cube map unit 3
+   holds from before - never captured */
+static void test_cube_zero_width(void) {
+    InterpFrameInfo fi;
+    interp_submission_begin(101);
+    render_fill(g_main, sizeof g_main, 0x101010FFu, 32);
+    render_set_target((uintptr_t)g_main, RFMT_RGBA8, 0, 0, TOP_W, TOP_H);
+    render_set_viewport(0, 0, TOP_W, TOP_H);
+    RFragState *f = render_frag_state();
+    f->depth_test = 0; f->depth_write = 0;
+    render_frag_dirty();
+    render_set_program(RPROG_GR_DEFAULT);
+    RTexUnit uc;
+    cube_unit(&uc);
+    uc.w = 0;
+    render_set_texunit(0, &uc);
+    render_set_texconfig(1, 0);
+    geometry();
+    render_draw(RPRIM_TRIANGLES, 1, 3);
+    top_transfer_of(g_main);
+    CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 0);
+    CHECK(interp_debug_frame_info(0, &fi) && !fi.eligible && fi.why == INTERP_FB_UNCAPTURED_DRAW);
+    render_set_texconfig(0, 0);
+    render_frame_end();
+}
+
+/* 19. the GL state canonical commands inherit: a capture's seed snapshots and a replay leave it exactly as it was.
+   Three runs (fork): no capture; captured A; captured A + B. Each: a non-default stencil write mask, then A (seeds of
+   g_main / g_depth, a cube draw on unit 0), a canonical cube draw binding another cube map on unit 3, (B), then C
+   with an enabled zero-size cube unit - it samples the cube map unit 3 inherited. Everything must be identical. */
+static uint8_t g_cube2[6][16 * 16 * 4];
+typedef struct { uint64_t trace, result; GState g_seed, g_seal; unsigned draws; int ok; } SResult;
+static void cube2_unit(RTexUnit *uc) {
+    *uc = tex_unit(g_cube2[0], 16, 16);
+    uc->type = 1;
+    for (int i = 0; i < 6; i++) uc->cube[i] = (uintptr_t)g_cube2[i];
+}
+static void cube_draw_into(const void *color, const RTexUnit *uc) {
+    render_set_target((uintptr_t)color, RFMT_RGBA8, 0, 0, TOP_W, TOP_H);
+    render_set_viewport(0, 0, TOP_W, TOP_H);
+    RFragState *f = render_frag_state();
+    f->depth_test = 0; f->depth_write = 0; f->stencil_test = 0;
+    render_frag_dirty();
+    render_set_program(RPROG_GR_DEFAULT);
+    render_set_texunit(0, uc);
+    render_set_texconfig(1, 0);
+    geometry();
+    render_draw(RPRIM_TRIANGLES, 1, 3);
+}
+static void run_state_child(int capture, int with_b, SResult *out) {
+    g_failures = 0;
+    InterpFallback why;
+    render_frame_end();
+    /* inherited: stencil write mask 0x0F */
+    render_set_target((uintptr_t)g_main, RFMT_RGBA8, (uintptr_t)g_depth, RDEPTH_D24S8, TOP_W, TOP_H);
+    render_set_viewport(0, 0, TOP_W, TOP_H);
+    RFragState *f = render_frag_state();
+    f->depth_test = 1; f->depth_func = 4; f->depth_write = 1; f->blend_enable = 0;
+    f->stencil_test = 1; f->stencil_func = 1; f->stencil_ref = 1; f->stencil_mask = 0xFF; f->stencil_write = 0x0F;
+    f->stencil_fail = 0; f->stencil_zfail = 0; f->stencil_zpass = 3;
+    render_frag_dirty();
+    render_set_program(RPROG_GR_DEFAULT);
+    render_set_texconfig(0, 0);
+    geometry();
+    render_draw(RPRIM_STRIP, 0, 4);
+    f = render_frag_state();
+    f->stencil_test = 0;
+    render_frag_dirty();
+    g_draw_trace = 0;
+    unsigned d0 = g_draws;
+    GLuint cwb = 0;   /* some other component's GL_COPY_WRITE_BUFFER binding: the seal's staging upload keeps it */
+    glGenBuffers(1, &cwb);
+    glBindBuffer(0x8F37, cwb);
+    /* A */
+    if (capture) interp_submission_begin(110);
+    draw_quad((uintptr_t)g_main, (uintptr_t)g_depth, 1, 1);   /* g_main / g_depth loaded: seed snapshots (captured) */
+    gstate_get(&out->g_seed);
+    RTexUnit uc;
+    cube_unit(&uc);
+    cube_draw_into(g_main, &uc);
+    top_transfer_of(g_main);
+    if (capture) CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 1);
+    gstate_get(&out->g_seal);
+    /* canonical work after the seal: another cube map on unit 3 */
+    RTexUnit uc2;
+    cube2_unit(&uc2);
+    cube_draw_into(g_aux2, &uc2);
+    if (with_b) {
+        GState b0, b1;
+        uint64_t tr = g_draw_trace;   /* B's own draws are not canonical ones */
+        unsigned dn = g_draws;
+        gstate_get(&b0);
+        CHECK(run_b(&why) == INTERP_REPLAYED);
+        gstate_get(&b1);
+        CHECK(gstate_eq(&b0, &b1));
+        CHECK(no_replay_bound());
+        g_draw_trace = tr;
+        d0 += g_draws - dn;
+    }
+    /* C: an enabled cube unit with nothing to bind samples the inherited unit 3 */
+    uc2.w = 0;
+    cube_draw_into(g_aux2, &uc2);
+    draw_quad((uintptr_t)g_main, (uintptr_t)g_depth, 1, 1);
+    top_transfer_of(g_main);
+    render_frame_end();
+    unsigned t = 0;
+    render_debug_surface_fbo((uintptr_t)g_aux2, 0, &t);
+    out->result = h_mix(frame_result_hash(), tex_content(t));
+    out->trace = g_draw_trace;
+    out->draws = g_draws - d0;
+    out->ok = g_failures == 0;
+}
+static void test_state_restore(void) {
+    for (int i = 0; i < 6; i++) for (size_t k = 0; k < sizeof g_cube2[i]; k++) g_cube2[i][k] = (uint8_t)(k * 5 + (size_t)i * 77 + 3);
+    SResult *res = mmap(NULL, 3 * sizeof(SResult), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    CHECK(res != MAP_FAILED);
+    if (res == MAP_FAILED) return;
+    memset(res, 0, 3 * sizeof *res);
+    for (int k = 0; k < 3; k++) {
+        fflush(stdout); fflush(stderr);
+        pid_t pid = fork();
+        if (pid == 0) { run_state_child(k > 0, k == 2, &res[k]); fflush(stdout); fflush(stderr); _exit(0); }
+        int st = 0;
+        waitpid(pid, &st, 0);
+        CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    }
+    for (int k = 0; k < 3; k++) CHECK(res[k].ok && res[k].draws > 0);
+    for (int k = 1; k < 3; k++) {
+        CHECK(gstate_eq(&res[0].g_seed, &res[k].g_seed));   /* the seed snapshots left the GL state as it was */
+        CHECK(gstate_eq(&res[0].g_seal, &res[k].g_seal));   /* so did the seal (staging upload) */
+        CHECK(res[k].trace == res[0].trace);
+        CHECK(res[k].result == res[0].result);
+        CHECK(res[k].draws == res[0].draws);
+    }
+    munmap(res, 3 * sizeof(SResult));
+}
+
+/* 20. the graph of a cube draw's paired 2D binding (a render target left bound on its unit): it is read at its
+   version (its twin is made and holds it) and it is never the draw's own colour attachment (feedback) */
+static void test_cube_rtt_pair(void) {
+    InterpFrameInfo fi;
+    InterpFallback why;
+    RTexUnit uc;
+    cube_unit(&uc);
+    /* the pair is read: g_rtt is only sampled by a pruned draw (into g_aux2), then left bound on unit 0 */
+    interp_submission_begin(102);
+    render_fill(g_rtt, sizeof g_rtt, 0x00FF00FFu, 32);
+    render_fill(g_aux2, sizeof g_aux2, 0x000000FFu, 32);
+    render_fill(g_main, sizeof g_main, 0x101010FFu, 32);
+    render_set_target((uintptr_t)g_aux2, RFMT_RGBA8, 0, 0, TOP_W, TOP_H);
+    render_set_viewport(0, 0, TOP_W, TOP_H);
+    RFragState *f = render_frag_state();
+    f->depth_test = 0; f->depth_write = 0; f->stencil_test = 0;
+    render_frag_dirty();
+    render_set_program(RPROG_GR_DEFAULT);
+    RTexUnit ur = tex_unit(g_rtt, 64, 64);
+    render_set_texunit(0, &ur);
+    render_set_texconfig(1, 0);
+    geometry();
+    render_draw(RPRIM_STRIP, 0, 4);
+    cube_draw_into(g_main, &uc);
+    top_transfer_of(g_main);
+    CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 1);
+    CHECK(interp_debug_frame_info(0, &fi) && fi.eligible && fi.kept < fi.nodes);
+    uint64_t top = tex_content(render_debug_display_tex((uintptr_t)g_disp_top, NULL));
+    CHECK(run_b(&why) == INTERP_REPLAYED);
+    CHECK(tex_content(render_replay_disp_tex(0)) == top);
+    CHECK(render_debug_twin_tex((uintptr_t)g_rtt, 0) != 0);
+    render_frame_end();
+    /* feedback: the pair is the cube draw's own colour attachment */
+    interp_submission_begin(103);
+    render_fill(g_aux, sizeof g_aux, 0x00FF00FFu, 32);
+    render_fill(g_aux2, sizeof g_aux2, 0x000000FFu, 32);
+    render_set_target((uintptr_t)g_aux2, RFMT_RGBA8, 0, 0, TOP_W, TOP_H);
+    render_set_viewport(0, 0, TOP_W, TOP_H);
+    render_set_program(RPROG_GR_DEFAULT);
+    RTexUnit ua = tex_unit(g_aux, TOP_W, TOP_H);
+    render_set_texunit(0, &ua);
+    render_set_texconfig(1, 0);
+    geometry();
+    render_draw(RPRIM_STRIP, 0, 4);
+    cube_draw_into(g_aux, &uc);   /* g_aux's texture still bound in 2D on unit 0 while g_aux is the target */
+    top_transfer_of(g_aux);
+    CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 0);
+    CHECK(interp_debug_frame_info(0, &fi) && !fi.eligible && fi.why == INTERP_FB_UNCAPTURED_DRAW);
+    render_set_texconfig(0, 0);
+    render_frame_end();
+}
+
+/* 21. each replay-side GL error check on its own: a rejected replayed blit stops the replay at that node; an error of
+   a command with no check of its own (a draw) is caught at the end of the replay */
+static void test_replay_errors(void) {
+    InterpFrameInfo fi;
+    InterpFallback why;
+    /* g_aux -> g_aux2 (a transfer into a surface), sampled by the main pass: nodes run after that blit */
+    interp_submission_begin(104);
+    render_fill(g_aux, sizeof g_aux, 0x000000FFu, 32);
+    draw_quad((uintptr_t)g_aux, 0, 0, 0);
+    render_transfer(g_aux, TOP_W, TOP_H, RFMT_RGBA8, g_aux2, TOP_W, TOP_H, RFMT_RGBA8, 0, 0);
+    render_fill(g_main, sizeof g_main, 0x101010FFu, 32);
+    render_set_target((uintptr_t)g_main, RFMT_RGBA8, 0, 0, TOP_W, TOP_H);
+    render_set_viewport(0, 0, TOP_W, TOP_H);
+    RFragState *f = render_frag_state();
+    f->depth_test = 0; f->depth_write = 0; f->stencil_test = 0;
+    render_frag_dirty();
+    render_set_program(RPROG_GR_DEFAULT);
+    RTexUnit u = tex_unit(g_aux2, TOP_W, TOP_H);
+    render_set_texunit(0, &u);
+    render_set_texconfig(1, 0);
+    geometry();
+    render_draw(RPRIM_STRIP, 0, 4);
+    top_transfer_of(g_main);
+    CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 1);
+    CHECK(interp_debug_frame_info(0, &fi) && fi.eligible && fi.seeds_needed == 0 && fi.kept >= 5);
+    uint64_t top = tex_content(render_debug_display_tex((uintptr_t)g_disp_top, NULL));
+    g_inject_blit_err = 1;   /* the first replayed blit: g_aux -> g_aux2 */
+    interp_debug_set_node_hook(node_hook);
+    CHECK(run_b(&why) == INTERP_CANONICAL && why == INTERP_FB_MISSING_RESOURCE);
+    CHECK(g_inject_blit_err == 0);
+    CHECK(g_hook_calls > 0 && g_hook_calls < (int)fi.kept);   /* stopped at the blit node */
+    CHECK(interp_replay_output_tex() == 0);
+    /* the scan-out's draw (after every node) GL rejects: only the end-of-replay check sees it */
+    g_inject_draw_err = (int)fi.kept_draws + 1;
+    CHECK(run_b(&why) == INTERP_CANONICAL && why == INTERP_FB_MISSING_RESOURCE);
+    CHECK(g_inject_draw_err == 0);
+    CHECK(g_hook_calls == (int)fi.kept);
+    CHECK(interp_replay_output_tex() == 0);
+    interp_debug_set_node_hook(NULL);
+    /* and the frame still replays exactly */
+    CHECK(run_b(&why) == INTERP_REPLAYED);
+    CHECK(tex_content(render_replay_disp_tex(0)) == top);
+    render_set_texconfig(0, 0);
+    render_frame_end();
+}
+
 /* 8. render_display_register bumps the configuration generation INSIDE the render lock, before the display is
    invalidated (a replay holds that lock from begin to end: its final generation check can never accept output for a
    display already invalidated). Probed at the bump: another thread asking for the render lock must still wait */
-static volatile int g_probe_got;
+/* The probe: another thread TRIES the render lock (never blocks) and is joined before the hook returns - no timing
+   window, and its result is read only after the join (no data race) */
 static int g_probe_result = -1;
-static pthread_t g_probe_th;
 static void *lock_probe_thread(void *arg) {
-    U(arg);
-    render_debug_tex_info(0, NULL, NULL, NULL, NULL, NULL, NULL);   /* takes the render lock */
-    g_probe_got = 1;
+    *(int *)arg = render_debug_trylock();   /* 1: the lock was free */
     return NULL;
 }
 static void cfg_probe_hook(void) {
     if (g_probe_result != -1) return;
-    g_probe_got = 0;
-    pthread_create(&g_probe_th, NULL, lock_probe_thread, NULL);
-    usleep(30000);
-    g_probe_result = g_probe_got ? 0 : 1;   /* 1: the bump happened while the render lock was held */
+    int free_ = -1;
+    pthread_t th;
+    if (pthread_create(&th, NULL, lock_probe_thread, &free_) != 0) { g_probe_result = -2; return; }
+    pthread_join(th, NULL);
+    g_probe_result = free_ == 0 ? 1 : 0;   /* 1: the bump happened while the render lock was held */
 }
 static void test_display_register_order(void) {
     InterpFallback why;
@@ -1964,7 +2463,6 @@ static void test_display_register_order(void) {
     render_display_register(g_disp_top, sizeof g_disp_top, TOP_W, TOP_H, RFMT_RGBA8);
     interp_debug_set_cfg_hook(NULL);
     CHECK(g_probe_result == 1);
-    if (g_probe_result != -1) pthread_join(g_probe_th, NULL);
     CHECK(run_b(&why) == INTERP_CANONICAL && why == INTERP_FB_CFG_GEN);
     render_frame_end();
     game_frame(0);   /* the display image is made again */
@@ -2049,6 +2547,12 @@ static int run_suite(void) {
     test_texpack_upload_error();
     test_cube_first_draw();
     test_fraglight_upload_race();
+    test_canonical_gl_errors();
+    test_fork_failures();
+    test_cube_zero_width();
+    test_state_restore();
+    test_cube_rtt_pair();
+    test_replay_errors();
     test_display_register_order();
     test_perf();
 
