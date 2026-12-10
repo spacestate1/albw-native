@@ -53,13 +53,15 @@ their Ghidra callee types as `float param_3` as float bits (x86-64 passes an int
 different registers), and `0036174C` reads its child as a 32-bit game-memory word. Restored Ghidra
 versions keep the 64-bit pointer conversion their removed `ghidra_alt/` copies had (`ALBW_GP`, empty
 on i386: `00100C90`, `00104940`, `003167D4`, `003E31E4`, `003E3F00`). `matched_abi.py --snapshot decomp
---fail` needs no ROM and no build: it compiles the snapshot's own texts, takes the native overrides
+--fail` needs no ROM and no build: it compiles the snapshot's own texts (with `-DALBW_V4`, as the
+snapshot build does), takes the native overrides
 from the `native/` sources (the objects' set in `build/native_overrides.txt` agrees; the generated
 bool-result and returns-this adapters wrap a matched body, they do not replace it), gives every
 matched address one disposition (checked, native override, flagged, unbound, no IR) and fails on
 the last three; an address several `jobs.json` rows list is checked in the row whose object the
-link takes (the first that exports it), and with a build present every IR binding must agree with
-the objects'. These gates are compile-, link- and calling-convention checks:
+link takes (the first that exports it), a call into a Ghidra-built callee is judged by the
+prototype of the definition that row exports, and with a build present every IR binding and every
+such owner row must agree with the objects'. These gates are compile-, link- and calling-convention checks:
 they do not prove a match behaves like the game, and no snapshot function was run against the
 original.
 

@@ -570,7 +570,8 @@ class MatchedAbiOwnLivein(unittest.TestCase):
               "extern void func_00400300(int, float *, float, float);\n"
               "void func_00400304(int o, float *c) { union { int i; float f; } r2 = { 200 }; func_00400300(o, c, r2.f, 15.0f); }\n")
         flagged, st = matched_abi.check({"00400304": "src/fb.c"}, self.out, self.ir, sig, args=True, abi=True,
-                                        jobs=1, livein=lv, log=lambda *_: None, ghidra_owned={"00400300"})
+                                        jobs=1, livein=lv, log=lambda *_: None,
+                                        ghidra_owned={"00400300": sig["func_00400300"]})
         self.assertNotIn("00400304", flagged)
         write(os.path.join(self.out, "src", "fi.c"),
               "extern void func_00400300(int, float *, int, float);\n"
@@ -588,10 +589,12 @@ class MatchedAbiOwnLivein(unittest.TestCase):
               "extern void func_00400310(int, int, float);\n"
               "void func_00400314(int a, int b) { union { unsigned i; float f; } r2 = { 1 }; func_00400310(a, b, r2.f); }\n")
         common = dict(args=True, abi=False, jobs=1, livein=lv, log=lambda *_: None)
-        for owned in (None, set(), {"00400318"}):   # not known / native-owned / another address
+        for owned in (None, {}, {"00400318": sig["func_00400310"].replace("00400310", "00400318")}):
+            # not known / native-owned / another address
             flagged, st = matched_abi.check({"00400314": "src/gn.c"}, self.out, self.ir, sig, ghidra_owned=owned, **common)
             self.assertTrue(any("callee reads r2" in r for r in flagged.get("00400314", [])), (owned, flagged))
-        flagged, st = matched_abi.check({"00400314": "src/gn.c"}, self.out, self.ir, sig, ghidra_owned={"00400310"}, **common)
+        flagged, st = matched_abi.check({"00400314": "src/gn.c"}, self.out, self.ir, sig,
+                                        ghidra_owned={"00400310": sig["func_00400310"]}, **common)
         self.assertNotIn("00400314", flagged)
 
     def test_object_cross_check_fails_closed(self):
@@ -743,6 +746,20 @@ class MatchedAbiNativeOverrides(unittest.TestCase):
             self.assertEqual(sorted(got), ["00400104", "00400118", "0040011C", "00400120", "0040013C",
                                            "00400144", "00400148", "0040014C"])
 
+    def test_literal_true_elif_after_undecided_if_ends_the_group(self):
+        # #if UNKNOWN / #elif 1 / #else: if UNKNOWN is false the #elif runs, if true the #if runs;
+        # either way the #else is dead and its definition is no override
+        text = ("#if UNKNOWN\nint func_00400160(void) { return 0; }\n#elif 1\nint func_00400164(void) { return 1; }\n"
+                "#else\nint func_00400168(void) { return 2; }\n#endif\nint func_0040016C(void) { return 3; }\n")
+        kept = matched_abi.strip_if0(text)
+        self.assertNotIn("func_00400168", kept)
+        self.assertIn("func_00400160", kept)
+        self.assertIn("func_00400164", kept)
+        self.assertIn("func_0040016C", kept)
+        with tempfile.TemporaryDirectory() as d:
+            write(os.path.join(d, "native", "compilefix", "e.c"), text)
+            self.assertEqual(sorted(matched_abi.native_source_overrides(d)), ["00400160", "00400164", "0040016C"])
+
     def test_boolret_adapters_are_not_overrides(self):
         # 701 matched bodies (0010179C: func_0010179C wraps the matched func_0010179C__bool) were
         # exempted when build/native_defs.txt, written after boolret.o joined the link, was read
@@ -833,6 +850,130 @@ class MatchedAbiSnapshotOwners(unittest.TestCase):
                          ["004D74C4"])
         self.assertEqual(matched_abi.row_exports(["00100110", "00100118"], {"00100110": "func_00100110"}),
                          ["00100110"])
+
+
+class MatchedAbiSnapshotMode(unittest.TestCase):
+    """tools/matched_abi.py --snapshot end to end (in-process, a stand-in live-in table): the
+    owner of each address, the Ghidra prototype a callee links with, and -DALBW_V4 as
+    build_decomp --snapshot compiles."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = self.tmp.name
+        self.snap = os.path.join(self.d, "snap")
+        os.makedirs(os.path.join(self.snap, "include"))
+        probe = os.path.join(self.d, "probe")
+        write(os.path.join(probe, "src", "p.c"), "int p(void) { return 0; }\n")
+        if not matched_abi.make_ir("src/p.c", probe, os.path.join(self.d, "pir")):
+            self.skipTest("clang cannot emit i686 IR here")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def src(self, path, text):
+        write(os.path.join(self.snap, "src", path), text)
+
+    def jobs(self, rows):
+        write(os.path.join(self.snap, "jobs.json"), json.dumps(rows))
+
+    def run_main(self, livein, decomp_out=None):
+        """(exit code, stdout, report) of `matched_abi.py --snapshot <snap> --fail`."""
+        import contextlib
+        import io
+        lp = os.path.join(self.d, "livein.json")
+        write(lp, json.dumps({u: {"final": r} for u, r in livein.items()}))
+        rep = os.path.join(self.d, "rep", "abi.json")
+        argv = ["matched_abi.py", "--snapshot", self.snap, "--ir-dir", os.path.join(self.d, "ir"),
+                "--decomp-out", decomp_out or os.path.join(self.d, "no_build"), "--report", rep, "--fail"]
+        out = io.StringIO()
+        code = 0
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(matched_abi, "LIVEIN2", lp), \
+                mock.patch.dict(os.environ, {}), contextlib.redirect_stdout(out):
+            os.environ.pop("ALBW_CONVERT_V4", None)
+            try:
+                matched_abi.main()
+            except SystemExit as e:
+                code = e.code
+        return code, out.getvalue(), json.load(open(rep))
+
+    def test_callee_typed_like_the_winning_rows_definition(self):
+        # Sol's probe: row 1 (func_00400600.c, `float param_3`) also binds 00400604 to its only
+        # definition, so build_one localizes func_00400600 there; row 2 exports 00400600 aliased
+        # to func_00400608(..., uint param_3). The iif float-bits call matches row 1's prototype but
+        # what links reads r2: flagged, and --fail exits 1
+        G = "ghidra_fallback/g/004/"
+        self.src(G + "func_00400600.c", "void func_00400600(int param_1,int param_2,float param_3)\n{\n  return;\n}\n")
+        self.src(G + "func_00400608.c", "void func_00400608(int param_1,int param_2,uint param_3)\n{\n  return;\n}\n")
+        self.src("src/m/func_0040060C.c",
+                 "extern void func_00400600(int, int, float);\n"
+                 "void func_0040060C(int a, int b) { union { unsigned i; float f; } r2 = { 1 }; func_00400600(a, b, r2.f); }\n")
+        lv = {"00400600": ["r0", "r1", "r2"], "0040060C": ["r0", "r1"]}
+        rows = [[G + "func_00400600.c", ["00400600", "00400604"]], [G + "func_00400608.c", ["00400608", "00400600"]],
+                ["src/m/func_0040060C.c", ["0040060C"]]]
+        self.jobs(rows)
+        _, owner, protos = matched_abi.snapshot_owners(self.snap, os.path.join(self.d, "ir"), jobs=1)
+        self.assertEqual(owner["00400600"], 1)
+        self.assertEqual(protos["00400600"], "void func_00400600(int param_1,int param_2,uint param_3)")
+        code, out, rep = self.run_main(lv)
+        self.assertEqual(code, 1, out)
+        self.assertTrue(any("callee reads r2" in r for r in rep["flagged"].get("0040060C", [])), rep["flagged"])
+        # control: with only row 1 linking func_00400600, the float prototype is what links
+        self.jobs([[G + "func_00400600.c", ["00400600"]], rows[2]])
+        code, out, rep = self.run_main(lv)
+        self.assertEqual((code, rep["flagged"]), (0, {}), out)
+
+    def test_albw_v4_parity_and_object_owner_cross_check(self):
+        # row 1 defines func_00400700 only under ALBW_V4 (ghidra_types.h's round-3 switch); build_decomp
+        # --snapshot always compiles with it, so row 1 owns the address in the link
+        self.src("src/m/v_00400700.c", "#ifdef ALBW_V4\nint func_00400700(int a) { return a + 1; }\n#else\n"
+                                        "int k1(int a) { return a; }\nint k2(int a) { return -a; }\n#endif\n")
+        self.src("src/m/func_00400700.c", "int func_00400700(int a) { return a + 2; }\n")
+        self.jobs([["src/m/v_00400700.c", ["00400700"]], ["src/m/func_00400700.c", ["00400700"]]])
+        with mock.patch.dict(os.environ, {}):
+            os.environ.pop("ALBW_CONVERT_V4", None)
+            self.assertEqual(matched_abi.snapshot_sources(self.snap, os.path.join(self.d, "ir"), jobs=1),
+                             {"00400700": "src/m/func_00400700.c"})   # without the flag: the wrong row
+            self.assertNotIn("-DALBW_V4", matched_abi.ir_cmd("x.c", "inc", False))
+            os.environ["ALBW_CONVERT_V4"] = "1"
+            self.assertIn("-DALBW_V4", matched_abi.ir_cmd("x.c", "inc", False))
+        lv = {"00400700": ["r0"]}
+        code, out, rep = self.run_main(lv)
+        self.assertEqual((code, rep["matched"]), (0, {"00400700": "src/m/v_00400700.c"}), out)
+        if not shutil.which("llvm-readelf"):
+            self.skipTest("no llvm-readelf")
+        # built objects: faithful ones agree; if row 1's object does not export it, row 2's
+        # definition links and --fail reports the owner mismatch
+        built = os.path.join(self.d, "built")
+
+        def obj(path, text):
+            s = os.path.join(self.d, "o", os.path.basename(path))
+            write(s, text)
+            o = os.path.join(built, "obj", path + ".final.o")
+            os.makedirs(os.path.dirname(o), exist_ok=True)
+            if subprocess.run(["clang", "--target=i686-linux-gnu", "-c", s, "-o", o]).returncode:
+                self.skipTest("clang cannot build an i686 object here")
+        obj("src/m/v_00400700.c", "int func_00400700(int a) { return a + 1; }\n")
+        obj("src/m/func_00400700.c", "int func_00400700(int a) { return a + 2; }\n")
+        code, out, rep = self.run_main(lv, built)
+        self.assertEqual((code, rep["owner_mismatch"]), (0, {}), out)
+        obj("src/m/v_00400700.c", "static int func_00400700(int a) { return a + 1; }\nint k(int a) { return func_00400700(a); }\n")
+        code, out, rep = self.run_main(lv, built)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(rep["owner_mismatch"], {"00400700": ["src/m/v_00400700.c", "src/m/func_00400700.c"]})
+        self.assertIn("OWNER_MISMATCH 00400700", out)
+        # the other way round, with every binding agreeing: the snapshot's owner of 00400710 is
+        # row 2 (row 1 binds nothing), but row 1's built object exports func_00400710 ahead of it
+        self.src("src/m/w_00400710.c", "int k3(int a) { return a; }\nint k4(int a) { return -a; }\n")
+        self.src("src/m/func_00400710.c", "int func_00400710(int a) { return a + 3; }\n")
+        self.jobs([["src/m/v_00400700.c", ["00400700"]], ["src/m/func_00400700.c", ["00400700"]],
+                   ["src/m/w_00400710.c", ["00400710"]], ["src/m/func_00400710.c", ["00400710"]]])
+        obj("src/m/v_00400700.c", "int func_00400700(int a) { return a + 1; }\n")
+        obj("src/m/w_00400710.c", "int func_00400710(int a) { return a; }\n")
+        obj("src/m/func_00400710.c", "int func_00400710(int a) { return a + 3; }\n")
+        code, out, rep = self.run_main({"00400700": ["r0"], "00400710": ["r0"]}, built)
+        self.assertEqual((rep["binding_mismatch"], rep["owner_mismatch"]),
+                         ({}, {"00400710": ["src/m/func_00400710.c", "src/m/w_00400710.c"]}), out)
+        self.assertEqual(code, 1, out)
 
 
 class MatchedAbiAllowlist(unittest.TestCase):

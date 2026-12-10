@@ -98,11 +98,19 @@ ALLOW_DEF_LIVEIN = {
 }
 
 # ------------------------------------------------------------------ IR
+def v4_enabled():
+    """build_decomp.v4_enabled(): ALBW_CONVERT_V4=1 builds compile with -DALBW_V4 (ghidra_types.h's
+    round-3 helpers), and build_decomp --snapshot always sets it, so the IR must too."""
+    return os.environ.get("ALBW_CONVERT_V4") == "1"
+
+
 def ir_cmd(src, inc_dir, cpp):
     cmd = ["clang", "--target=i686-linux-gnu", "-S", "-emit-llvm", "-O0", "-g0", "-w", "-fno-common",
            "-fno-exceptions", "-ferror-limit=3", "-include", COMPAT,
            "-I", inc_dir, "-I", os.path.dirname(src),
            "-Xclang", "-disable-O0-optnone"]
+    if v4_enabled():
+        cmd += ["-DALBW_V4"]   # build_decomp.compile_cmd's flag
     if cpp:
         cmd += ["-x", "c++", "-std=gnu++11", "-fno-threadsafe-statics"]
     else:
@@ -116,7 +124,7 @@ def make_ir(path, out_dir, ir_dir, inc_dir=None):
     """IR of <out_dir>/<path> (headers: inc_dir, default <out_dir>/shared/include as
     tools/build_decomp.py stages them; a snapshot's own <snap>/src + <snap>/include work too)."""
     src = os.path.join(out_dir, path)
-    ll = os.path.join(ir_dir, path + ".ll")
+    ll = os.path.join(ir_dir, path + (".v4.ll" if v4_enabled() else ".ll"))   # never reuse the other mode's IR
     if os.path.exists(ll) and os.path.getmtime(ll) >= os.path.getmtime(src):
         return ll
     os.makedirs(os.path.dirname(ll), exist_ok=True)
@@ -463,7 +471,9 @@ def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein
     prototype}; livein: {USA: entry live-in registers} (default livein2.json "final"); bound:
     {addr: symbol} the built objects bind func_<addr> to (bound_symbols(); default: IR
     heuristics); detail: a dict that receives "unbound" (matched addresses with no definition
-    found), "ir_failed" (paths) and "waived" ({addr: [reasons]} covered by ALLOW_FLAGS). Returns
+    found), "ir_failed" (paths) and "waived" ({addr: [reasons]} covered by ALLOW_FLAGS);
+    ghidra_owned: {addr: 'ret func_<A>(params)'} of the callees a Ghidra text owns in the link,
+    the prototype of the definition its winning row exports (snapshot mode). Returns
     ({addr: [reasons]} to build from Ghidra instead, stats)."""
     resolve, _ = default_resolver()
     if livein is None:
@@ -611,9 +621,9 @@ def check(matched, out_dir, ir_dir, sigs, args=True, abi=True, jobs=None, livein
                         continue
                     if args and x in lv:
                         passed = regs_passed(kinds)
-                        # only for a callee the Ghidra text owns in the link (not matched, not native/,
-                        # its prototype taken from that definition): ghidra_owned, else never
-                        g = sigs.get("func_" + x) if ghidra_owned and x in ghidra_owned and x not in mdef else None
+                        # only for a callee a Ghidra text owns in the link (not matched, not native/),
+                        # typed like the definition that row exports: ghidra_owned, else never
+                        g = ghidra_owned.get(x) if ghidra_owned and x not in mdef else None
                         if g and ghidra_kinds(g) == list(kinds):
                             # the call matches the linked Ghidra definition's own prototype, so it is
                             # right natively whatever the C types say: that text reads its param_N
@@ -728,6 +738,41 @@ RE_SNAP_DEF = re.compile(r"^(?!extern\b)(?!static\b)([A-Za-z_][\w \t*]*?[\s*])(f
 RE_SNAP_EXT = re.compile(r"^extern\s+([^;()]*?[\s*])(func_[0-9A-F]{8})\s*\(([^;{}()]*)\)\s*;", re.M)
 
 
+def object_funcs(obj):
+    """({(section, value): [function names]}, {exported function names}) of an object's defined
+    FUNC symbols (llvm-readelf -s); exported = GLOBAL or WEAK."""
+    out = subprocess.run(["llvm-readelf", "-s", "--wide", obj], capture_output=True, text=True).stdout
+    at = collections.defaultdict(list)
+    exported = set()
+    for l in out.splitlines():
+        f = l.split()
+        if len(f) >= 8 and f[3] == "FUNC" and f[6] not in ("UND", "ABS"):
+            at[(f[6], f[1])].append(f[7])
+            if f[4] in ("GLOBAL", "WEAK"):
+                exported.add(f[7])
+    return at, exported
+
+
+def first_exporters(rows, addrs, out_dir, jobs=None):
+    """{addr: index of the first jobs.json row (link order) whose built object
+    (<out_dir>/obj/<path>.final.o) exports func_<A> or func_<A>__impl, or None}: the definition
+    ld -r keeps. rows: jobs.json's [path, addrs] list; addrs: the addresses to resolve."""
+    where = collections.defaultdict(list)
+    for i, (path, xs) in enumerate(rows):
+        for a in xs:
+            if a in addrs:
+                where[a].append(i)
+    need = sorted({i for ix in where.values() for i in ix})
+
+    def one(i):
+        obj = os.path.join(out_dir, "obj", rows[i][0] + ".final.o")
+        return i, (object_funcs(obj)[1] if os.path.exists(obj) else set())
+    with cf.ThreadPoolExecutor(jobs or albw_jobs()) as ex:
+        exp = dict(ex.map(one, need))
+    return {a: next((i for i in where.get(a, ()) if {"func_" + a, "func_%s__impl" % a} & exp[i]), None)
+            for a in addrs}
+
+
 def bound_symbols(matched, out_dir, jobs=None):
     """{addr: symbol} that each built object (<out_dir>/obj/<path>.final.o) binds func_<addr> to:
     the function symbol at the alias's section and value (build_decomp.pick_primary's choice,
@@ -740,15 +785,7 @@ def bound_symbols(matched, out_dir, jobs=None):
         obj = os.path.join(out_dir, "obj", p + ".final.o")
         if not os.path.exists(obj):
             return {}
-        out = subprocess.run(["llvm-readelf", "-s", "--wide", obj], capture_output=True, text=True).stdout
-        at = collections.defaultdict(list)
-        exported = set()
-        for l in out.splitlines():
-            f = l.split()
-            if len(f) >= 8 and f[3] == "FUNC" and f[6] not in ("UND", "ABS"):
-                at[(f[6], f[1])].append(f[7])
-                if f[4] in ("GLOBAL", "WEAK"):
-                    exported.add(f[7])
+        at, exported = object_funcs(obj)
         res = {}
         for a in by_path[p]:
             # func_<A>, or func_<A>__impl for a void matched source of a returns-this function
@@ -832,8 +869,10 @@ def strip_if0(text):
                 f[0] = False
             elif f[1] is False:
                 f[0], f[1] = v is not False, v
-            else:
+            else:   # undecided so far: this branch may run; a literal-true one ends the group
                 f[0] = v is not False
+                if v is True:
+                    f[1] = True
         elif d == "else" and stack:
             f = stack[-1]
             f[0] = f[1] is not True
@@ -870,38 +909,50 @@ def native_source_overrides(root=ROOT):
     return out
 
 
-def snapshot_sources(snap, ir_dir=None, jobs=None):
-    """{addr: path} of the snapshot's matched objects that own their address in the link. An
-    address one jobs.json row lists belongs to that row. One that several rows list (67; 00138DC0
-    has v0.cpp and two variant files) belongs to the first row, in link (jobs.json) order, whose
-    object exports func_<A> (ld -r keeps the first weak definition): row_exports() over the
+def ghidra_row_defs(text):
+    """{func_X: (return type, parameter text)} of a Ghidra text's non-static definitions."""
+    return {m.group(2): (m.group(1).strip(), m.group(3).strip()) for m in RE_SNAP_DEF.finditer(text)}
+
+
+def snapshot_owners(snap, ir_dir=None, jobs=None):
+    """(rows, {addr: owner row index}, {addr: prototype}) for every address of the snapshot's
+    jobs.json. An address one row lists belongs to that row. One that several rows list (67;
+    00138DC0 has v0.cpp and two variant files) belongs to the first row, in link (jobs.json) order,
+    whose object exports func_<A> (ld -r keeps the first weak definition): row_exports() over the
     IR bindings of a matched row (ir_dir; without it, the first matched row) or the func_
-    definitions of a Ghidra text. An address a Ghidra row owns is not a matched one."""
+    definitions of a Ghidra text. The prototypes are those of the addresses a Ghidra row owns:
+    'ret func_<A>(params)' of the definition that row exports as func_<A> (its own func_<A>, or
+    the text's single definition aliased to it)."""
     rows = json.load(open(os.path.join(snap, "jobs.json")))
     where = collections.defaultdict(list)
     for i, (path, addrs) in enumerate(rows):
         for a in addrs:
             where[a].append(i)
     multi = {a for a, ix in where.items() if len(ix) > 1}
-    need = sorted({i for a in multi for i in where[a]})
+    src, inc = os.path.join(snap, "src"), os.path.join(snap, "include")
+    gdefs = {}
+
+    def ghidra_prim(i):
+        path, addrs = rows[i]
+        if i not in gdefs:
+            gdefs[i] = ghidra_row_defs(open(os.path.join(src, path), encoding="utf-8", errors="replace").read())
+        fdefs = sorted(gdefs[i])
+        prim = {}
+        for a in addrs:
+            if "func_" + a in fdefs:
+                prim[a] = "func_" + a
+            elif len(fdefs) == 1:
+                prim[a] = fdefs[0]
+        return prim
+
     exports = {}
     if ir_dir:
         resolve, _ = default_resolver()
-        src, inc = os.path.join(snap, "src"), os.path.join(snap, "include")
 
         def one(i):
             path, addrs = rows[i]
-            f = os.path.join(src, path)
             if path.startswith("ghidra_fallback/"):
-                text = open(f, encoding="utf-8", errors="replace").read()
-                fdefs = sorted({m.group(2) for m in RE_SNAP_DEF.finditer(text)})
-                prim = {}
-                for a in addrs:
-                    if "func_" + a in fdefs:
-                        prim[a] = "func_" + a
-                    elif len(fdefs) == 1:
-                        prim[a] = fdefs[0]
-                return i, row_exports(addrs, prim)
+                return i, row_exports(addrs, ghidra_prim(i))
             ll = make_ir(path, src, ir_dir, inc)
             if not ll:
                 return i, []
@@ -909,22 +960,33 @@ def snapshot_sources(snap, ir_dir=None, jobs=None):
             prim = {a: p for a in addrs for p in [ir_primary(a, defs, calls, resolve)] if p}
             return i, row_exports(addrs, prim)
         with cf.ThreadPoolExecutor(jobs or albw_jobs()) as ex:
-            exports = dict(ex.map(one, need))
-    out = {}
+            exports = dict(ex.map(one, sorted({i for a in multi for i in where[a]})))
+    owner, protos = {}, {}
     for a, ix in where.items():
         if a in multi:
             if ir_dir:
-                owner = next((i for i in ix if a in exports.get(i, ())), ix[0])
+                owner[a] = next((i for i in ix if a in exports.get(i, ())), ix[0])
             else:
-                owner = next((i for i in ix if not rows[i][0].startswith("ghidra_fallback/")), ix[0])
+                owner[a] = next((i for i in ix if not rows[i][0].startswith("ghidra_fallback/")), ix[0])
         else:
-            owner = ix[0]
-        if not rows[owner][0].startswith("ghidra_fallback/"):
-            out[a] = rows[owner][0]
-    return out
+            owner[a] = ix[0]
+        i = owner[a]
+        if rows[i][0].startswith("ghidra_fallback/"):
+            prim = ghidra_prim(i)
+            if a in row_exports(rows[i][1], prim):
+                ret, params = gdefs[i][prim[a]]
+                protos[a] = "%s func_%s(%s)" % (ret, a, params)
+    return rows, owner, protos
 
 
-def snapshot_sigs(snap, own_defs=None):
+def snapshot_sources(snap, ir_dir=None, jobs=None):
+    """{addr: path} of the snapshot's matched objects that own their address in the link
+    (snapshot_owners()); an address a Ghidra row owns is not a matched one."""
+    rows, owner, _ = snapshot_owners(snap, ir_dir, jobs)
+    return {a: rows[i][0] for a, i in owner.items() if not rows[i][0].startswith("ghidra_fallback/")}
+
+
+def snapshot_sigs(snap):
     """{func_X: 'ret func_X(params)'} from the snapshot's Ghidra texts (what the Ghidra-built callers
     really use): the definition in the function's own file, else its most common extern declaration
     across every Ghidra text; then build_decomp.SIG_OVERRIDES (the refresh gate's prototypes)."""
@@ -943,8 +1005,6 @@ def snapshot_sigs(snap, own_defs=None):
     sys.path.insert(0, os.path.join(ROOT, "tools"))
     import build_decomp as BD
     sigs.update(BD.SIG_OVERRIDES)
-    if own_defs is not None:   # functions whose prototype is their own Ghidra definition's
-        own_defs.update(k[5:] for k, v in defs.items() if sigs.get(k) == v)
     return sigs
 
 
@@ -962,25 +1022,29 @@ def main():
                     "definition (unbound) or no IR (ir_failed); native-overridden and ALLOW_FLAGS-waived "
                     "ones are listed, not failed")
     a = ap.parse_args()
-    src_root, inc_dir, native_note = a.decomp_out, None, None
+    src_root, inc_dir, native_note, owner_mm = a.decomp_out, None, None, {}
     if a.snapshot:
         # ROM-free: IR straight from the snapshot's own texts (<snap>/src, headers <snap>/include)
         # and native overrides from the native/ sources; a built tree (build_decomp --snapshot
         # objects, tools/link.sh's native_overrides.txt) is only cross-checked when present
-        m = snapshot_sources(a.snapshot, a.ir_dir)
-        own_defs = set()
-        sigs = snapshot_sigs(a.snapshot, own_defs)
+        # build_decomp --snapshot (snapshot_main) always compiles with ALBW_CONVERT_V4=1 (-DALBW_V4)
+        os.environ["ALBW_CONVERT_V4"] = "1"
+        rows, owner, protos = snapshot_owners(a.snapshot, a.ir_dir)
+        m = {x: rows[i][0] for x, i in owner.items() if not rows[i][0].startswith("ghidra_fallback/")}
+        sigs = snapshot_sigs(a.snapshot)
         src_root, inc_dir = os.path.join(a.snapshot, "src"), os.path.join(a.snapshot, "include")
         have_objs = os.path.isdir(os.path.join(a.decomp_out, "obj"))
         bound = bound_symbols(m, a.decomp_out) if have_objs else None
+        if have_objs:   # the row each address's linked definition really comes from
+            multi = {x for x, n in collections.Counter(x for _, xs in rows for x in xs).items() if n > 1}
+            for x, i in sorted(first_exporters(rows, multi, a.decomp_out).items()):
+                if i != owner[x]:
+                    owner_mm[x] = (rows[owner[x]][0], rows[i][0] if i is not None else None)
         native = set(native_source_overrides())
-        # callees the Ghidra text owns in the link: a ghidra_fallback/ row, its prototype from
-        # that definition, neither matched nor overridden by native/
-        fallback_rows = set()
-        for path, addrs in json.load(open(os.path.join(a.snapshot, "jobs.json"))):
-            if path.startswith("ghidra_fallback/"):
-                fallback_rows.update(addrs)
-        ghidra_owned = (fallback_rows & own_defs) - native - set(m)
+        # callees the Ghidra text owns in the link: the winning row is a ghidra_fallback/ text whose
+        # exported definition has exactly the prototype the callers are typed against (sigs), and
+        # native/ does not override the address
+        ghidra_owned = {x: p for x, p in protos.items() if x not in native and sigs.get("func_" + x) == p}
         built = os.path.join(ROOT, "build", "native_overrides.txt")
         if os.path.exists(built):
             nb = native_overrides(built)
@@ -1020,7 +1084,8 @@ def main():
     os.makedirs(os.path.dirname(os.path.abspath(a.report)), exist_ok=True)
     json.dump({"stats": stats, "families": fam.most_common(), "flagged": flagged, "dispositions": counts,
                "waived": detail["waived"], "unbound": detail["unbound"], "ir_failed": detail["ir_failed"],
-               "binding_mismatch": detail["binding_mismatch"],
+               "binding_mismatch": detail["binding_mismatch"], "owner_mismatch": owner_mm,
+               "matched": m,
                "native_override_flags": {x: flagged[x] for x in flagged if disp[x] == "native_override"}},
               open(a.report, "w"), indent=1, sort_keys=True)
     print(json.dumps(stats, indent=1, sort_keys=True))
@@ -1034,11 +1099,14 @@ def main():
     mm = detail["binding_mismatch"]
     for x in sorted(mm):
         print("BINDING_MISMATCH %s %s: IR binds %s, the built object %s" % (x, m[x], mm[x][0], mm[x][1]))
+    for x in sorted(owner_mm):
+        print("OWNER_MISMATCH %s: the snapshot's owner row %s, the built objects export it first from %s"
+              % (x, owner_mm[x][0], owner_mm[x][1]))
     if native_note and (native_note[0] or native_note[1]):
         print("NATIVE_OVERRIDES_MISMATCH: only in build/native_overrides.txt %s; only in the sources %s"
               % (native_note[0][:20], native_note[1][:20]))
     bad = sorted(x for x, d in disp.items() if d in ("ir_failed", "flagged", "unbound"))
-    if a.fail and (bad or mm or (native_note and (native_note[0] or native_note[1]))):
+    if a.fail and (bad or mm or owner_mm or (native_note and (native_note[0] or native_note[1]))):
         for x in bad:
             print("%s %s %s: %s" % (disp[x].upper(), x, m[x], "; ".join(flagged.get(x, []))))
         sys.exit(1)
