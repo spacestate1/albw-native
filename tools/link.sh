@@ -102,6 +102,11 @@ mkdir -p "$NOBJ"
 CFLAGS_STAMP=$NOBJ/cflags.txt
 REBUILD_ALL=1
 [[ -f $CFLAGS_STAMP && "$(cat "$CFLAGS_STAMP")" == "${CFLAGS[*]}" ]] && REBUILD_ALL=0
+# the stamp names the flags EVERY object was built with: dropped before a rebuild-all starts and
+# written only after all objects compiled, so a rebuild that fails or is interrupted part way (some
+# objects already with the new flags) rebuilds everything next time - switching back to the old
+# flags must not reuse those objects under the old stamp
+(( REBUILD_ALL )) && rm -f "$CFLAGS_STAMP"
 # True (0) when $o must be (re)compiled: all objects after a CFLAGS change, missing object/depfile,
 # source or any -MMD header newer, or tools/link.sh changed for files with custom EXTRA flags.
 need() {
@@ -329,14 +334,22 @@ fi
 # comparison for every state saved by this build
 if [[ $ARCH == x86 ]]; then
     # only the code's relocations and the native data's are read (ss_convert.c self_rels /
-    # self_ro_starts): the debug-info, unwind and generated-game-data ones are dropped again (size;
-    # v0.4.1's .text has ~410k relocated fields: ~3.5 MB of .rel.text on a 31 MB binary)
+    # self_ro_starts; .rel.rodata is the evidence that jump-table words are labels, ro_label): the
+    # debug-info, unwind and generated-game-data ones are dropped again (size; v0.4.1's .text has
+    # ~410k relocated fields: ~3.5 MB of .rel.text on a 31 MB binary)
     llvm-objcopy --wildcard --remove-section='.rel.debug*' --remove-section=.rel.eh_frame \
         --remove-section='.rel.albw_*' $OUT || exit 1
     RE=$(command -v llvm-readelf || command -v readelf || true)
-    if [[ -n $RE ]] && ! bash tools/check_rel_text.sh "$RE" $OUT; then
-        echo "link: ERROR: $OUT has no .rel.text (linked without --emit-relocs?)" >&2
-        exit 1
+    if [[ -n $RE ]]; then
+        rc=0
+        bash tools/check_rel_text.sh "$RE" $OUT || rc=$?
+        if (( rc == 1 )); then
+            echo "link: ERROR: $OUT has no .rel.text (linked without --emit-relocs?)" >&2
+            exit 1
+        elif (( rc != 0 )); then
+            echo "link: ERROR: could not list the sections of $OUT ($RE -SW failed, exit $rc)" >&2
+            exit 1
+        fi
     fi
 fi
 # Android: hard-float fixes patched into the linked library in place (an integer argument Ghidra typed
