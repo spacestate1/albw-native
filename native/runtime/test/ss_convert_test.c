@@ -444,6 +444,9 @@ enum {
     WRAP_REFUSE_STACK_SETUP,
     WRAP_REFUSE_OPCODE,
     WRAP_REFUSE_CHANGED_WRAPPER,
+    WRAP_REFUSE_PUSH_IN_NOP,
+    WRAP_REFUSE_SUB_IMM32,
+    WRAP_OK_PIC_GOT_9090,
 };
 
 /* Pre-wrap & post-wrap saved return addresses when func_004A12E0 is wrapped in native/wraps.txt
@@ -453,13 +456,14 @@ static void test_wrapped_decomp_return(int mode) {
     uint32_t cur_text = (uint32_t)(uintptr_t)cur_mem;
     static const uint32_t decomp_off = 0x500, helper_off_old = 0x800, helper_off_cur = 0x900;
     int is_post_wrap = (mode == WRAP_REFUSE_CHANGED_WRAPPER);
+    int unsym_callee = (mode == WRAP_REFUSE_OPCODE || mode == WRAP_REFUSE_PUSH_IN_NOP || mode == WRAP_REFUSE_SUB_IMM32);
     uint32_t old_sz = is_post_wrap ? 0x40u : 0x124u;
     uint32_t cur_decomp_sz = (mode == WRAP_CALLSITE_PRIO) ? 0x128u : 0x124u;
 
     Conv c;
     memset(&c, 0, sizeof c);
     char *old_str = NULL, *cur_str = NULL;
-    uint32_t old_target = (mode == WRAP_REFUSE_OPCODE) ? (TEXT_AT + 0x7011u)
+    uint32_t old_target = unsym_callee ? (TEXT_AT + 0x7011u)
                         : is_post_wrap ? (TEXT_AT + decomp_off) : (TEXT_AT + helper_off_old);
     Spec old_sp[4] = {
         {"", 0, 0, STT_NOTYPE, STB_LOCAL, SHN_UNDEF},
@@ -496,23 +500,39 @@ static void test_wrapped_decomp_return(int mode) {
     cur_mem[0x20] = 0x89;   /* differs from old wrapper (and simulates swapped %ebp/%edi after call) */
 
     uint32_t decomp_call_off = (mode == WRAP_CALLSITE_PRIO) ? 0x10u : 0x0Cu;
-    uint32_t decomp_target = (mode == WRAP_REFUSE_OPCODE) ? (cur_text + decomp_off + 0x7011u)
-                                                          : (cur_text + helper_off_cur);
+    uint32_t decomp_target = unsym_callee ? (cur_text + decomp_off + 0x7011u)
+                                          : (cur_text + helper_off_cur);
     fill_sym_code(cur_mem + decomp_off, 0x140, cur_decomp_sz,
                   (mode == WRAP_REFUSE_STACK_SETUP) ? 0x18 : 0x10,
                   cur_text + decomp_off, decomp_call_off, decomp_target);
-    if (mode == WRAP_REFUSE_OPCODE) cur_mem[decomp_off + 8] ^= 0xFF; /* NOP 0x90 -> 0x6F */
 
     static uint8_t rec[8 + 0x124] __attribute__((aligned(4)));
     memcpy(rec, &(uint32_t){TEXT_AT}, 4);
     memcpy(rec + 4, &old_sz, 4);
     fill_sym_code(rec + 8, old_sz, old_sz, 0x10, TEXT_AT, 0x0C, old_target);
+    if (mode == WRAP_REFUSE_OPCODE) cur_mem[decomp_off + 8] ^= 0xFF; /* NOP 0x90 -> 0x6F */
+    if (mode == WRAP_REFUSE_PUSH_IN_NOP) cur_mem[decomp_off + 6] = 0x53; /* NOP -> push %ebx */
+    if (mode == WRAP_REFUSE_SUB_IMM32) {
+        static const uint8_t s0[6] = {0x81, 0xEC, 0x00, 0x01, 0x00, 0x00}; /* sub $0x100, %esp */
+        static const uint8_t s1[6] = {0x81, 0xEC, 0x08, 0x01, 0x00, 0x00}; /* sub $0x108, %esp */
+        memcpy(rec + 8 + 0x24, s0, 6);
+        memcpy(cur_mem + decomp_off + 0x24, s1, 6);
+    }
+    if (mode == WRAP_OK_PIC_GOT_9090) {
+        /* 81 C3 <imm32>: add $0x9090 -> $0x290a0, %ebx; 8B 83 <disp32>: mov 0x9090 -> 0x29090(%ebx), %eax */
+        static const uint8_t p0[12] = {0x81, 0xC3, 0x90, 0x90, 0x00, 0x00,
+                                       0x8B, 0x83, 0x90, 0x90, 0x00, 0x00};
+        static const uint8_t p1[12] = {0x81, 0xC3, 0xA0, 0x90, 0x02, 0x00,
+                                       0x8B, 0x83, 0x90, 0x90, 0x02, 0x00};
+        memcpy(rec + 8 + 0x14, p0, 12);
+        memcpy(cur_mem + decomp_off + 0x14, p1, 12);
+    }
     c.old.code = rec;
     c.old.code_n = 8 + old_sz;
 
     uint8_t slot[4];
     uint32_t v = TEXT_AT + 0x11, w = map_word(&c, slot, v, P_STACK);
-    if (mode == WRAP_OK_SIZED || mode == WRAP_OK_UNSIZED) {
+    if (mode == WRAP_OK_SIZED || mode == WRAP_OK_UNSIZED || mode == WRAP_OK_PIC_GOT_9090) {
         CHECK_EQ(w, cur_text + decomp_off + 0x11, "pre-wrap return mapped to __decomp");
         CHECK_EQ(c.err, 0, "no refusal for __decomp match");
     } else if (mode == WRAP_CALLSITE_PRIO) {
@@ -546,6 +566,9 @@ int main(void) {
     test_wrapped_decomp_return(WRAP_REFUSE_STACK_SETUP);
     test_wrapped_decomp_return(WRAP_REFUSE_OPCODE);
     test_wrapped_decomp_return(WRAP_REFUSE_CHANGED_WRAPPER);
+    test_wrapped_decomp_return(WRAP_REFUSE_PUSH_IN_NOP);
+    test_wrapped_decomp_return(WRAP_REFUSE_SUB_IMM32);
+    test_wrapped_decomp_return(WRAP_OK_PIC_GOT_9090);
 #endif
     if (fails) {
         fprintf(stderr, "ss_convert_test (%d-bit): %d of %d checks FAILED\n", (int)(sizeof(void *) * 8), fails, checks);

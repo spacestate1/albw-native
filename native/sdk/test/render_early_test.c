@@ -424,6 +424,36 @@ static void test_loader_append_stopped(void) {
     g_self[0x49] = 2;
     func_0032259C(g_self, 0x11, 0x22);
     CHECK(g_sim.main_cbs == 2);
+
+    /* save-state restore while stopped mid-wait (G.bound == G.running, !G.run_enabled, req_run > 0):
+     * reconstructing early_cb_fired prevents a duplicate callback if loader DMA queues after load */
+    g_sim.running = 1;
+    g_sim.run_enabled = 0;
+    g_sim.list.req_used = 2;
+    g_sim.list.req_run = 2;
+    g_sim.early_cb_fired = (g_sim.running && !g_sim.run_enabled && g_sim.list.req_run > 0);
+    CHECK(g_sim.early_cb_fired == 1);
+    g_sim.cur_thread = 2;
+    idx = g_sim.list.req_used++;
+    g_sim.list.req_is_dma[idx] = 1;
+    sim_kick();
+    CHECK(g_sim.list.req_run == 2);
+    g_sim.cur_thread = 1;
+    func_00601390();
+    CHECK(g_sim.list.req_run == 3);
+    CHECK(g_sim.main_dma_exec == 2);
+    CHECK(g_sim.main_cbs == 2);
+
+    /* restoring a non-early / legacy state (req_run == 0) leaves early_cb_fired == 0 */
+    g_sim.list.req_used = 1;
+    g_sim.list.req_run = 0;
+    g_sim.list.req_is_dma[0] = 0;
+    g_sim.running = 1;
+    g_sim.run_enabled = 0;
+    g_sim.early_cb_fired = (g_sim.running && !g_sim.run_enabled && g_sim.list.req_run > 0);
+    CHECK(g_sim.early_cb_fired == 0);
+    func_00601390();
+    CHECK(g_sim.main_cbs == 3);
 }
 
 int main(void) {

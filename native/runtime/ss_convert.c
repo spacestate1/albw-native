@@ -579,33 +579,150 @@ static int same_prologue(const uint8_t *o, const uint8_t *n, uint32_t len) {
 }
 
 static uint32_t g_same_code_fail;   /* ALBW_SS_CONVERT_LOG: where the last failed same_code stopped */
+
+/* Lockstep x86-32 instruction length + relocatable 32-bit field locator (at most 2 fields per
+ * instruction: disp32 and imm32/rel32/moffs32). Returns end offset > pos, or 0 if truncated.
+ * Prefixes, opcodes, ModRM, SIB, disp8/16, imm8/16/rel8, and stack-pointer imm32 (81 mod=3 rm=4)
+ * are never marked relocatable so stack-frame or opcode edits cannot pass as relocations. */
+static uint32_t x86_step(const uint8_t *code, uint32_t len, uint32_t pos, uint32_t reloc[2], int *nreloc) {
+    uint32_t p = pos;
+    int p66 = 0, p67 = 0, npfx = 0;
+    *nreloc = 0;
+    while (p < len && npfx < 14) {
+        uint8_t b = code[p];
+        if (b == 0x66) { p66 = 1; p++; npfx++; continue; }
+        if (b == 0x67) { p67 = 1; p++; npfx++; continue; }
+        if (b == 0xF0 || b == 0xF2 || b == 0xF3 || b == 0x26 || b == 0x2E ||
+            b == 0x36 || b == 0x3E || b == 0x64 || b == 0x65) { p++; npfx++; continue; }
+        break;
+    }
+    if (p >= len) return 0;
+    uint8_t op = code[p++], op2 = 0, modrm = 0;
+    int in_0f = 0, has_modrm = 0, imm = 0, imm_reloc = 0, is_grpf = 0;
+    if (op == 0x0F) {
+        in_0f = 1;
+        if (p >= len) return 0;
+        op2 = code[p++];
+        if (op2 == 0x38 || op2 == 0x3A) {
+            if (p >= len) return 0;
+            p++;
+            has_modrm = 1;
+            imm = (op2 == 0x3A) ? 1 : 0;
+        } else if ((op2 >= 0x80 && op2 <= 0x8F)) {
+            imm = p66 ? 2 : 4;
+            imm_reloc = !p66;
+        } else if ((op2 >= 0x70 && op2 <= 0x73) || op2 == 0xA4 || op2 == 0xAC ||
+                   op2 == 0xBA || op2 == 0xC2 || op2 == 0xC4 || op2 == 0xC5 || op2 == 0xC6) {
+            has_modrm = 1;
+            imm = 1;
+        } else if ((op2 >= 0x05 && op2 <= 0x09) || op2 == 0x0B || (op2 >= 0x30 && op2 <= 0x35) ||
+                   op2 == 0x77 || op2 == 0xA0 || op2 == 0xA1 || op2 == 0xA2 ||
+                   op2 == 0xA8 || op2 == 0xA9 || op2 == 0xAA || (op2 >= 0xC8 && op2 <= 0xCF)) {
+            has_modrm = 0;
+        } else {
+            has_modrm = 1;
+        }
+    } else if (op < 0x40) {
+        uint8_t l = op & 7u;
+        if (l <= 3u) has_modrm = 1;
+        else if (l == 4u) imm = 1;
+        else if (l == 5u) { imm = p66 ? 2 : 4; imm_reloc = !p66; }
+    } else if (op < 0x60) {
+        /* inc/dec/push/pop r32 */
+    } else if (op < 0x70) {
+        if (op == 0x62 || op == 0x63) has_modrm = 1;
+        else if (op == 0x68) { imm = p66 ? 2 : 4; imm_reloc = !p66; }
+        else if (op == 0x69) { has_modrm = 1; imm = p66 ? 2 : 4; }
+        else if (op == 0x6A) imm = 1;
+        else if (op == 0x6B) { has_modrm = 1; imm = 1; }
+    } else if (op < 0x80) {
+        imm = 1;
+    } else if (op < 0x90) {
+        has_modrm = 1;
+        if (op == 0x80 || op == 0x82 || op == 0x83) imm = 1;
+        else if (op == 0x81) { imm = p66 ? 2 : 4; imm_reloc = !p66; }
+    } else if (op < 0xA0) {
+        if (op == 0x9A) imm = p66 ? 4 : 6;
+    } else if (op < 0xB0) {
+        if (op <= 0xA3) { imm = p67 ? 2 : 4; imm_reloc = !p67; }
+        else if (op == 0xA8) imm = 1;
+        else if (op == 0xA9) { imm = p66 ? 2 : 4; imm_reloc = !p66; }
+    } else if (op < 0xC0) {
+        if (op < 0xB8) imm = 1;
+        else { imm = p66 ? 2 : 4; imm_reloc = !p66; }
+    } else if (op < 0xD0) {
+        if (op == 0xC0 || op == 0xC1 || op == 0xC6) { has_modrm = 1; imm = 1; }
+        else if (op == 0xC2 || op == 0xCA) imm = 2;
+        else if (op == 0xC4 || op == 0xC5) has_modrm = 1;
+        else if (op == 0xC7) { has_modrm = 1; imm = p66 ? 2 : 4; imm_reloc = !p66; }
+        else if (op == 0xC8) imm = 3;
+        else if (op == 0xCD) imm = 1;
+    } else if (op < 0xE0) {
+        if (op <= 0xD3 || op >= 0xD8) has_modrm = 1;
+        else if (op == 0xD4 || op == 0xD5) imm = 1;
+    } else if (op < 0xF0) {
+        if (op <= 0xE7 || op == 0xEB) imm = 1;
+        else if (op == 0xE8 || op == 0xE9) { imm = p66 ? 2 : 4; imm_reloc = !p66; }
+        else if (op == 0xEA) imm = p66 ? 4 : 6;
+    } else {
+        if (op == 0xF6 || op == 0xF7 || op == 0xFE || op == 0xFF) has_modrm = 1;
+        if (op == 0xF6 || op == 0xF7) is_grpf = 1;
+    }
+    if (has_modrm) {
+        if (p >= len) return 0;
+        modrm = code[p++];
+        uint8_t mod = modrm >> 6, rm = modrm & 7u;
+        int disp = 0;
+        if (!p67) {
+            int sib_base5 = 0;
+            if (mod != 3 && rm == 4u) {
+                if (p >= len) return 0;
+                uint8_t sib = code[p++];
+                sib_base5 = (sib & 7u) == 5u;
+            }
+            if ((mod == 0 && (rm == 5u || sib_base5)) || mod == 2) disp = 4;
+            else if (mod == 1) disp = 1;
+        } else {
+            if ((mod == 0 && rm == 6u) || mod == 2) disp = 2;
+            else if (mod == 1) disp = 1;
+        }
+        if (disp == 4 && *nreloc < 2) reloc[(*nreloc)++] = p;
+        if ((uint32_t)disp > len - p) return 0;
+        p += (uint32_t)disp;
+        if (is_grpf && ((modrm >> 3) & 7u) <= 1u) imm = (op == 0xF6) ? 1 : (p66 ? 2 : 4);
+        if (!in_0f && op == 0x81 && (modrm & 0xC7u) == 0xC4u) imm_reloc = 0;   /* never relocate %esp imm32 */
+    }
+    if (imm == 4 && imm_reloc && *nreloc < 2) reloc[(*nreloc)++] = p;
+    if ((uint32_t)imm > len - p) return 0;
+    return p + (uint32_t)imm;
+}
+
 static int same_code(const Conv *c, const uint8_t *o, const uint8_t *n, uint32_t len) {
     (void)c;
     uint32_t pl = prologue_len(o, len);
     if (pl && !same_prologue(o, n, pl)) { g_same_code_fail = 0; return 0; }
-    for (uint32_t i = 0; i < len; i++) {
-        if (o[i] == n[i]) continue;
-        /* a 32-bit field (call rel32, a GOT offset, an address) that moved: of the 4-byte windows
-         * holding byte i, take the one with the smallest difference - the window on the field itself.
-         * The first plausible window could start a byte or two early (a shifted delta can look small
-         * too) and leave the field's top byte unexplained: user slot 10 was refused for a
-         * `call rel32` at the very end of albw_os_ss_park_all after an unrelated rebuild.
-         * Reject j == 0, windows preceded by single-byte nop/int3/ret (0x90/0xCC/0xC3), and high-half-
-         * only shifts starting inside nop/int3 bytes so single-byte opcode mutations cannot pass. */
-        uint32_t best_j = 0, best_d = 0;
-        int ok = 0;
-        for (uint32_t j = i >= 3 ? i - 3 : 0; j <= i && j + 4 <= len; j++) {
-            if (j == 0 || o[j - 1] == 0x90 || o[j - 1] == 0xCC || o[j - 1] == 0xC3) continue;
-            int32_t d = (int32_t)(rd32(n + j) - rd32(o + j));
-            if (d == 0 || d <= -0x1000000 || d >= 0x1000000) continue;
-            if (((uint32_t)d & 0xFFFFu) == 0 && (o[j] == 0x90 || o[j] == 0xCC || o[j + 1] == 0x90 || o[j + 1] == 0xCC)) continue;
-            int clean = 1;   /* the bytes before j in this window's reach are equal */
-            for (uint32_t k = j; k < i; k++) if (o[k] != n[k]) { clean = 0; break; }
-            uint32_t ad = d < 0 ? (uint32_t)-d : (uint32_t)d;
-            if (clean && (!ok || ad < best_d)) { ok = 1; best_j = j; best_d = ad; }
+    uint32_t pos = 0;
+    while (pos < len) {
+        uint32_t reloc[2];
+        int nreloc = 0;
+        uint32_t next = x86_step(o, len, pos, reloc, &nreloc);
+        if (!next) {
+            if (o[pos] != n[pos]) { g_same_code_fail = pos; return 0; }
+            pos++;
+            continue;
         }
-        if (!ok) { g_same_code_fail = i; return 0; }
-        i = best_j + 3;
+        for (uint32_t k = pos; k < next;) {
+            int is_rel = (nreloc > 0 && k == reloc[0]) || (nreloc > 1 && k == reloc[1]);
+            if (is_rel && k + 4 <= next) {
+                int32_t d = (int32_t)(rd32(n + k) - rd32(o + k));
+                if (d <= -0x1000000 || d >= 0x1000000) { g_same_code_fail = k; return 0; }
+                k += 4;
+            } else {
+                if (o[k] != n[k]) { g_same_code_fail = k; return 0; }
+                k++;
+            }
+        }
+        pos = next;
     }
     return 1;
 }

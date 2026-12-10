@@ -1792,7 +1792,11 @@ static struct {
 } g_early;
 
 static void early_reset_window(uint64_t presents) {
-    g_early_cb_fired = NULL;
+    /* An early-rendered state saved during 00322880's vblank wait has G.bound == G.running,
+     * !G.run_enabled (00601600), and req_run > 0 (its early 00601390 already ran and fired
+     * irq_on_done). Restore g_early_cb_fired so a loader DMA appended during the resumed wait
+     * does not fire the completion callback a second time at 00322460's post-wait 00601390. */
+    g_early_cb_fired = (G.bound && G.bound == G.running && !G.run_enabled && G.bound->req_run > 0) ? G.bound : NULL;
     g_early.last_ns = 0;
     g_early.last_presents = presents;
     g_early.sum_ns = g_early.max_ns = g_early.n = g_early.off_cadence = 0;
