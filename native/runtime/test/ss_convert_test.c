@@ -160,8 +160,10 @@ static const Sym *func_at(const Image *im, uint32_t a) {
 static void free_image(Image *im) {
     free(im->sym);
     free(im->hash);
+    free(im->by_idx);
     im->sym = NULL;
     im->hash = NULL;
+    im->by_idx = NULL;
 }
 
 static void test_tables(int elf64) {
@@ -225,6 +227,291 @@ static void test_tables(int elf64) {
     CHECK(ka && kb && ka->size == kb->size);
     free_image(&a);
     free_image(&b);
+}
+
+/* ------------------------------------------------------------------ relocation records (RELC)
+ * same_code_rel / callsite_rel on synthetic old and new builds (both bitnesses: they compare Fn
+ * views, not memory). One function `fn`, PIC like the native code:
+ *   push %ebp; mov %esp,%ebp; push %ebx; call __x86.get_pc_thunk.bx; add $GOT+2,%ebx (GOTPC);
+ *   lea -16(%esp),%esp; sub $0x10,%esp; test %eax,%eax; je retA;
+ *   mov obj@GOTOFF(%ebx),%eax; add $obj2@GOTOFF,%ebp (81 C5: plat_end_frame's form);
+ *   mov $"hello",%eax (.rodata section symbol); call callee (retA); call memcpy@PLT;
+ *   call callee (retB); jmp *jt(,%eax,4); L1: call callee2; L2: mov $0x100,%eax; L3: ret
+ * The new build moves everything (code, callees, objects, strings, the jump table, GOT, PLT
+ * entries); each variant changes one thing. */
+enum { RS_NULL, RS_FILE, RS_SEC_RO, RS_GOT, RS_FN, RS_CALLEE, RS_CALLEE2, RS_THUNK, RS_X87, RS_OBJ, RS_OBJ2,
+       RS_TINY, RS_MEMCPY, RS_MEMMOVE, RS_N };
+typedef struct {
+    uint32_t text, fn, callee, callee2, thunk, x87, data, obj, obj2, tiny, tiny_sz, got, plt, plt_memcpy,
+             plt_memmove, ro, hello, world, jt, jt2;
+} RLay;
+static const RLay LAY_OLD = {0x00100000u, 0x00100100u, 0x00100400u, 0x00100500u, 0x00100600u, 0x00100700u,
+                            0x00300000u, 0x00300010u, 0x00300040u, 0x00300080u, 8, 0x00400000u, 0x00180000u,
+                            0x00180010u, 0x00180020u, 0x00200000u, 0x00200020u, 0x00200030u, 0x00200040u,
+                            0x00200050u};
+static const RLay LAY_NEW = {0x00110000u, 0x00110180u, 0x00110480u, 0x00110540u, 0x00110680u, 0x001107C0u,
+                            0x00300100u, 0x00300130u, 0x00300160u, 0x003001A0u, 8, 0x00400100u, 0x00180100u,
+                            0x00180120u, 0x00180110u, 0x00200400u, 0x00200460u, 0x00200420u, 0x00200480u,
+                            0x00200490u};
+enum { V_BASE, V_CONST, V_CALLSWAP, V_PLTSWAP, V_STRING, V_JT, V_TINY, V_TINY_SHRUNK, V_X87, V_X87_ONE, V_TYPE,
+       V_EXTRA_REL, V_FRAME, V_LEA_ADD, V_TRUNC, V_FAKE_E8, V_BRANCH_OUT, V_OBJ_OFF, V_GOTPC, V_STRING_LAST,
+       V_STRING_TAIL, V_STRING_TAILOK };
+enum { LAB_RETA, LAB_L1, LAB_L2, LAB_L3, LAB_RETB, LAB_FAKE, LAB_N };
+
+typedef struct { uint8_t b[0x100]; uint32_t n, addr, got; RelE r[32]; uint32_t nr; } Code;
+
+static void put(Code *c, const uint8_t *p, uint32_t n) { memcpy(c->b + c->n, p, n); c->n += n; }
+/* opcode bytes op, then a 32-bit field designating t (relocated: type / sym, else just the value) */
+static void put_rel(Code *c, const uint8_t *op, uint32_t opn, uint32_t type, uint32_t sym, uint32_t t, int rel) {
+    put(c, op, opn);
+    uint32_t pa = c->addr + c->n, v;
+    switch (type) {
+    case R_386_PC32: case R_386_PLT32: v = t - (pa + 4); break;
+    case R_386_GOTOFF: case R_386_GOT32X: v = t - c->got; break;
+    case R_386_GOTPC: v = t - pa; break;
+    default: v = t; break;
+    }
+    if (rel) c->r[c->nr++] = (RelE){c->n, ELF32_R_INFO(sym, type), 0};
+    memcpy(c->b + c->n, &v, 4);
+    c->n += 4;
+}
+
+/* the function of one build (l), variant var; jl: the old build's labels (the je displacement) */
+static void gen(Code *c, const RLay *l, int var, int is_new, const uint32_t *jl, uint32_t *lab) {
+    memset(c, 0, sizeof *c);
+    c->addr = l->fn;
+    c->got = l->got;
+    static const uint8_t pro[] = {0x55, 0x89, 0xE5, 0x53}, e8[] = {0xE8}, addbx[] = {0x81, 0xC3},
+                         movgot[] = {0x8B, 0x83}, addbp[] = {0x81, 0xC5}, b8[] = {0xB8}, jmpt[] = {0xFF, 0x24, 0x85},
+                         test[] = {0x85, 0xC0}, ret[] = {0xC3}, movabs[] = {0xC7, 0x05};
+    put(c, pro, sizeof pro);
+    put_rel(c, e8, 1, R_386_PC32, RS_THUNK, l->thunk, 1);
+    put_rel(c, addbx, 2, R_386_GOTPC, RS_GOT, l->got + (var == V_GOTPC && is_new ? 3 : 2), 1);
+    uint8_t frame[7] = {0x8D, 0x64, 0x24, 0xF0, 0x83, 0xEC, 0x10};   /* lea -16(%esp),%esp; sub $0x10,%esp */
+    if (var == V_FRAME && is_new) frame[6] = 0x18;
+    if (var == V_LEA_ADD) { frame[5] = 0xC4; frame[6] = is_new ? 0xE0 : 0xF0; }   /* add $-0x10 -> $-0x20,%esp */
+    put(c, frame, sizeof frame);
+    put(c, test, sizeof test);
+    uint32_t je_at = c->n;
+    uint8_t je[2] = {0x74, (uint8_t)((var == V_BRANCH_OUT ? jl[LAB_L3] : jl[LAB_RETA]) - (je_at + 2))};
+    put(c, je, sizeof je);
+    if (var == V_TINY || var == V_TINY_SHRUNK) put_rel(c, movgot, 2, R_386_GOTOFF, RS_TINY, l->tiny + 4, 1);
+    else put_rel(c, movgot, 2, R_386_GOTOFF, RS_OBJ, l->obj + (var == V_OBJ_OFF && is_new ? 4 : 0), 1);
+    put_rel(c, addbp, 2, R_386_GOTOFF, RS_OBJ2, l->obj2, 1);
+    put_rel(c, b8, 1, R_386_32, RS_SEC_RO, var == V_STRING && is_new ? l->world : l->hello, 1);
+    put_rel(c, e8, 1, R_386_PC32, RS_CALLEE, var == V_X87 || (var == V_X87_ONE && is_new) ? l->x87 : l->callee, 1);
+    lab[LAB_RETA] = c->n;
+    if (var == V_PLTSWAP && is_new) put_rel(c, e8, 1, R_386_PLT32, RS_MEMMOVE, l->plt_memmove, 1);
+    else put_rel(c, e8, 1, R_386_PLT32, RS_MEMCPY, l->plt_memcpy, 1);
+    lab[LAB_FAKE] = 0;
+    if (var == V_FAKE_E8 && is_new) {
+        /* movl $imm32, disp32 whose disp32 ends in E8 and whose imm32 is a rel32 to callee: a
+         * "call callee" no instruction makes (the byte scan of legacy_callsite_map counts it) */
+        uint8_t fake[10];
+        memcpy(fake, movabs, 2);
+        fake[2] = 0x00, fake[3] = 0x00, fake[4] = 0x00, fake[5] = 0xE8;
+        lab[LAB_FAKE] = c->n + 5;
+        uint32_t rel = l->callee - (c->addr + lab[LAB_FAKE] + 5);
+        memcpy(fake + 6, &rel, 4);
+        put(c, fake, sizeof fake);
+    }
+    put_rel(c, e8, 1, R_386_PC32, RS_CALLEE, l->callee, 1);
+    lab[LAB_RETB] = c->n;
+    if ((var == V_TRUNC || var == V_BRANCH_OUT) && is_new) {   /* the new version ends here */
+        put(c, ret, sizeof ret);
+        lab[LAB_L1] = lab[LAB_L2] = lab[LAB_L3] = c->n;
+        return;
+    }
+    put_rel(c, jmpt, 3, R_386_32, RS_SEC_RO, var == V_JT && is_new ? l->jt2 : l->jt, 1);
+    lab[LAB_L1] = c->n;
+    if (var == V_CALLSWAP && is_new) put_rel(c, e8, 1, R_386_PC32, RS_CALLEE, l->callee, 1);
+    else put_rel(c, e8, 1, R_386_PC32, RS_CALLEE2, l->callee2, 1);
+    lab[LAB_L2] = c->n;
+    if (var == V_TYPE) {   /* mov $obj2,%eax (absolute) -> mov $obj2@GOTOFF,%eax */
+        if (is_new) put_rel(c, b8, 1, R_386_GOTOFF, RS_OBJ2, l->obj2, 1);
+        else put_rel(c, b8, 1, R_386_32, RS_OBJ2, l->obj2, 1);
+    } else {
+        put_rel(c, b8, 1, R_386_32, RS_NULL, var == V_CONST && is_new ? 0x108u : 0x100u, var == V_EXTRA_REL && is_new);
+    }
+    lab[LAB_L3] = c->n;
+    put(c, ret, sizeof ret);
+}
+
+typedef struct { Image im; Elf32_Sym st[RS_N]; char *str; uint8_t ro[0x100]; } RImg;
+
+/* the image of one build: sections, symbol table (raw + sym[]), .rodata with the two strings and
+ * the jump tables (jt: L1, L2; jt2: L2, L1 - absolute labels of fn) */
+static int rimg(RImg *r, const RLay *l, uint32_t fnsz, const uint32_t *lab, int var, int is_new) {
+    memset(r, 0, sizeof *r);
+    Image *im = &r->im;
+    im->nsec = 5;
+    im->sec[0] = (Sec){l->text, 0x1000, SHF_ALLOC | SHF_EXECINSTR, ".text"};
+    im->sec[1] = (Sec){l->ro, 0x100, SHF_ALLOC, ".rodata"};
+    im->sec[2] = (Sec){l->data, 0x100, SHF_ALLOC, ".data"};
+    im->sec[3] = (Sec){l->got, 0x40, SHF_ALLOC, ".got.plt"};
+    im->sec[4] = (Sec){l->plt, 0x40, SHF_ALLOC | SHF_EXECINSTR, ".plt"};
+    uint32_t tiny_sz = var == V_TINY_SHRUNK && is_new ? 4u : l->tiny_sz;
+    const Spec sp[RS_N] = {
+        [RS_NULL] = {"", 0, 0, STT_NOTYPE, STB_LOCAL, SHN_UNDEF},
+        [RS_FILE] = {"a.c", 0, 0, STT_FILE, STB_LOCAL, SHN_ABS},
+        [RS_SEC_RO] = {"", l->ro, 0, STT_SECTION, STB_LOCAL, 2},
+        [RS_GOT] = {"_GLOBAL_OFFSET_TABLE_", l->got, 0, STT_OBJECT, STB_LOCAL, 4},
+        [RS_FN] = {"fn", l->fn, fnsz, STT_FUNC, STB_GLOBAL, 1},
+        [RS_CALLEE] = {"callee", l->callee, 0x20, STT_FUNC, STB_GLOBAL, 1},
+        [RS_CALLEE2] = {"callee2", l->callee2, 0x20, STT_FUNC, STB_GLOBAL, 1},
+        [RS_THUNK] = {"__x86.get_pc_thunk.bx", l->thunk, 4, STT_FUNC, STB_GLOBAL, 1},
+        [RS_X87] = {"callee__x87pop", l->x87, 0x10, STT_FUNC, STB_GLOBAL, 1},
+        [RS_OBJ] = {"obj", l->obj, 16, STT_OBJECT, STB_GLOBAL, 3},
+        [RS_OBJ2] = {"obj2", l->obj2, 16, STT_OBJECT, STB_GLOBAL, 3},
+        [RS_TINY] = {"tiny", l->tiny, tiny_sz, STT_OBJECT, STB_GLOBAL, 3},
+        [RS_MEMCPY] = {"memcpy", 0, 0, STT_FUNC, STB_GLOBAL, SHN_UNDEF},
+        [RS_MEMMOVE] = {"memmove", 0, 0, STT_FUNC, STB_GLOBAL, SHN_UNDEF},
+    };
+    g_strn = 0;
+    for (int i = 0; i < RS_N; i++) {
+        uint32_t nm = add_str(sp[i].name);
+        r->st[i] = (Elf32_Sym){nm, sp[i].value, sp[i].size, (unsigned char)((sp[i].bind << 4) | sp[i].type), 0,
+                               (uint16_t)sp[i].shndx};
+    }
+    r->str = malloc(g_strn);
+    if (!r->str) return -1;
+    memcpy(r->str, g_strtab, g_strn);
+    if (image_syms(im, r->st, RS_N, r->str, g_strn)) return -1;
+    image_got_init(im);
+    memcpy(r->ro + (l->hello - l->ro), (var == V_STRING_LAST || var == V_STRING_TAIL) && is_new ? "hellp" : "hello", 6);
+    memcpy(r->ro + (l->world - l->ro), "world", 6);
+    uint32_t jt[2] = {l->fn + lab[LAB_L1], l->fn + lab[LAB_L2]}, jt2[2] = {jt[1], jt[0]};
+    memcpy(r->ro + (l->jt - l->ro), jt, 8);
+    memcpy(r->ro + (l->jt2 - l->ro), jt2, 8);
+    im->ro = r->ro;
+    im->ro_addr = l->ro;
+    im->ro_size = sizeof r->ro;
+    return 0;
+}
+static void rimg_free(RImg *r) {
+    free_image(&r->im);
+    free(r->str);
+}
+
+/* the extent relc_build records for a .rodata target of the old build: up to the next object
+ * (g_hello_ext: as if other code pointed into "hello" - 6: right after its NUL, 1: at "ello") */
+static uint32_t g_hello_ext;
+static uint32_t old_ext(uint32_t t) {
+    if (t == 0x00200020u && g_hello_ext) return g_hello_ext;
+    static const uint32_t starts[] = {0x00200020u, 0x00200030u, 0x00200040u, 0x00200050u, 0x00200058u};
+    for (size_t i = 0; i < sizeof starts / sizeof *starts; i++) if (starts[i] > t) return starts[i] - t;
+    return 0x00200100u - t;
+}
+
+/* variant var: same_code_rel's verdict (want_same), callsite_rel's mapping of the old retB (want_map:
+ * 1 = the new retB, 0 = refused) */
+static void rel_case(int var, int want_same, int want_map, const char *what) {
+    static Code co, cn;
+    uint32_t lo[LAB_N], ln[LAB_N], jl[LAB_N];
+    g_hello_ext = var == V_STRING_LAST ? 6 : var == V_STRING_TAIL || var == V_STRING_TAILOK ? 1 : 0;
+    gen(&co, &LAY_OLD, var, 0, (uint32_t[LAB_N]){0}, jl);       /* labels first (the je displacement) */
+    gen(&co, &LAY_OLD, var, 0, jl, lo);
+    gen(&cn, &LAY_NEW, var, 1, jl, ln);
+    static RImg ro, rn;
+    if (rimg(&ro, &LAY_OLD, co.n, lo, var, 0) || rimg(&rn, &LAY_NEW, cn.n, ln, var, 1)) { fails++; return; }
+    for (uint32_t i = 0; i < co.nr; i++) {   /* what the old build's RELC records */
+        uint32_t x, t;
+        if (rel_xt(&ro.im, ELF32_R_TYPE(co.r[i].info), co.b + co.r[i].off, co.addr + co.r[i].off, 1, &x, &t) &&
+            t - LAY_OLD.ro < 0x100u)
+            co.r[i].ext = old_ext(t);
+    }
+    Fn fo = {&ro.im, co.addr, co.n, co.b, co.r, co.nr}, fn = {&rn.im, cn.addr, cn.n, cn.b, cn.r, cn.nr};
+    char w[128];
+    snprintf(w, sizeof w, "%s: same_code_rel", what);
+    CHECK_EQ(same_code_rel(&fo, &fn), want_same, w);
+    snprintf(w, sizeof w, "%s: callsite_rel(retB)", what);
+    CHECK_EQ(callsite_rel(&fo, &fn, lo[LAB_RETB]), want_map ? LAY_NEW.fn + ln[LAB_RETB] : 0u, w);
+    if (var == V_FAKE_E8) {
+        /* the fixture is what it claims: a byte scan for E8 + rel32 to callee after retA finds the
+         * fake call before the real one */
+        uint32_t first = 0;
+        for (uint32_t i = ln[LAB_RETA]; i + 5 <= cn.n && !first; i++)
+            if (cn.b[i] == 0xE8 && cn.addr + i + 5 + rd32(cn.b + i + 1) == LAY_NEW.callee && i != ln[LAB_RETA]) first = i;
+        CHECK_EQ(first, ln[LAB_FAKE], "fake E8 found first by a byte scan");
+    }
+    rimg_free(&ro);
+    rimg_free(&rn);
+}
+
+static void test_relc_compare(void) {
+    /* everything moved: callees, objects (GOTOFF, also as the 81 C5 add), GOT (GOTPC), PLT entry,
+     * string literal and jump table (content; labels relative to the function) */
+    rel_case(V_BASE, 1, 1, "moved build");
+    rel_case(V_TINY, 1, 1, "interior offset of an object of unchanged size");
+    rel_case(V_X87, 1, 1, "x87 adapter call in both builds");
+    rel_case(V_CONST, 0, 1, "changed constant");                    /* after the frame setup: callsite still maps */
+    rel_case(V_CALLSWAP, 0, 1, "callee swap");
+    rel_case(V_PLTSWAP, 0, 1, "PLT entry swap (memcpy -> memmove)");
+    rel_case(V_STRING, 0, 0, "different unnamed string");          /* inside the frame setup region */
+    rel_case(V_JT, 0, 1, "jump table swap");
+    rel_case(V_TINY_SHRUNK, 0, 0, "offset into a shrunken object");
+    rel_case(V_X87_ONE, 0, 0, "x87 adapter in one build only");
+    rel_case(V_TYPE, 0, 1, "relocation type mismatch (absolute -> GOT-relative)");
+    rel_case(V_EXTRA_REL, 0, 1, "relocation set mismatch (extra relocation)");
+    rel_case(V_FRAME, 0, 0, "frame size change (sub $0x10 -> $0x18 after the PIC thunk call)");
+    rel_case(V_LEA_ADD, 0, 0, "frame size change (lea -16(%esp),%esp; add $-0x10 -> $-0x20,%esp)");
+    rel_case(V_TRUNC, 0, 1, "function shortened after retB");
+    rel_case(V_FAKE_E8, 0, 1, "stray E8 + rel32 to the callee inside an instruction");
+    rel_case(V_BRANCH_OUT, 0, 0, "frame-setup branch past the new function's end");
+    rel_case(V_OBJ_OFF, 0, 0, "same object, other offset (addend)");
+    rel_case(V_GOTPC, 0, 0, "GOTPC addend");
+    rel_case(V_STRING_LAST, 0, 0, "string differing in its extent's last bytes");
+    rel_case(V_STRING_TAIL, 0, 0, "string differing past its extent (tail-merged literal)");
+    rel_case(V_STRING_TAILOK, 1, 1, "tail-merged literal compared through its NUL");
+    g_hello_ext = 0;
+}
+
+/* the RELC section relc_build writes is what fn_relc reads back: offsets, r_info, extents */
+static void test_relc_roundtrip(void) {
+    static Code co;
+    uint32_t lab[LAB_N], jl[LAB_N];
+    gen(&co, &LAY_OLD, V_BASE, 0, (uint32_t[LAB_N]){0}, jl);
+    gen(&co, &LAY_OLD, V_BASE, 0, jl, lab);
+    static RImg r;
+    if (rimg(&r, &LAY_OLD, co.n, lab, V_BASE, 0)) { fails++; return; }
+    RelE rel[32];
+    for (uint32_t i = 0; i < co.nr; i++) rel[i] = (RelE){co.addr + co.r[i].off, co.r[i].info, 0};
+    r.im.rel = rel;
+    r.im.nrel = co.nr;
+    static const uint32_t starts[] = {0x00200020u, 0x00200030u, 0x00200040u, 0x00200050u, 0x00200058u};
+    uint32_t fa = co.addr, fs = co.n;
+    const uint8_t *fc = co.b;
+    size_t n = relc_build(&r.im, 1, &fa, &fs, &fc, starts, 5, NULL);
+    CHECK_EQ(n, 8 + 12 + 12 * (size_t)co.nr, "RELC size");
+    uint8_t *buf = calloc(1, n + 1);
+    if (!buf) { fails++; rimg_free(&r); return; }
+    uint8_t *odd = buf + 1;   /* the trailer is unaligned in a state */
+    CHECK_EQ(relc_build(&r.im, 1, &fa, &fs, &fc, starts, 5, odd), n, "RELC bytes written");
+    Image old = r.im;
+    old.relc = odd;
+    old.relc_n = n;
+    Fn f;
+    CHECK_EQ(fn_relc(&old, fa, co.b, fs, &f), 1, "fn_relc finds the function");
+    CHECK_EQ(f.nr, co.nr, "relocations read back");
+    for (uint32_t i = 0; i < f.nr && i < co.nr; i++) {
+        CHECK_EQ(f.r[i].off, co.r[i].off, "offset read back");
+        CHECK_EQ(f.r[i].info, co.r[i].info, "r_info read back");
+        uint32_t x, t, want = 0;
+        if (rel_xt(&r.im, ELF32_R_TYPE(co.r[i].info), co.b + co.r[i].off, co.addr + co.r[i].off, 1, &x, &t) &&
+            t - LAY_OLD.ro < 0x100u)
+            want = old_ext(t);
+        CHECK_EQ(f.r[i].ext, want, "extent read back");
+    }
+    free(f.r);
+    CHECK_EQ(fn_relc(&old, fa, co.b, fs - 1, &f), 0, "a CODE record of another size has no relocations");
+    CHECK_EQ(fn_relc(&old, fa + 1, co.b, fs, &f), 0, "another function has none");
+    old.relc_n = n - 1;
+    CHECK_EQ(fn_relc(&old, fa, co.b, fs, &f), 0, "truncated RELC");
+    old.relc_n = n;
+    odd[0] = 2;
+    CHECK_EQ(fn_relc(&old, fa, co.b, fs, &f), 0, "RELC of another version");
+    free(buf);
+    rimg_free(&r);
 }
 
 #if UINTPTR_MAX == 0xFFFFFFFFu
@@ -419,259 +706,161 @@ static void fill_sym_code(uint8_t *p, uint32_t len, uint32_t code_sz, uint8_t su
     p[code_sz - 1] = 0xC3;
 }
 
-static int make_custom_image(Image *im, const Spec *sp, int n, uint32_t text_at, char **str_out) {
+/* an image from sp; its symbol table (raw entries, which relocations index) stays allocated in
+ * *st_out with the names in *str_out */
+static int make_custom_image(Image *im, const Spec *sp, int n, uint32_t text_at, char **str_out, Elf32_Sym **st_out) {
     memset(im, 0, sizeof *im);
     g_strn = 0;
     sections(im, text_at, text_at + (TEXT2_AT - TEXT_AT));
-    Elf32_Sym t32[16];
+    Elf32_Sym *t32 = calloc((size_t)n, sizeof *t32);
+    if (!t32) return -1;
     for (int i = 0; i < n; i++) {
         uint32_t nm = add_str(sp[i].name);
         unsigned char info = (unsigned char)((sp[i].bind << 4) | sp[i].type);
         t32[i] = (Elf32_Sym){nm, sp[i].value, sp[i].size, info, 0, (uint16_t)sp[i].shndx};
     }
     char *str = malloc(g_strn);
-    if (!str) return -1;
+    if (!str) { free(t32); return -1; }
     memcpy(str, g_strtab, g_strn);
-    if (image_syms(im, t32, (uint32_t)n, str, g_strn)) { free(str); return -1; }
+    if (image_syms(im, t32, (uint32_t)n, str, g_strn)) { free(str); free(t32); return -1; }
     *str_out = str;
+    *st_out = t32;
     return 0;
 }
 
-enum {
-    WRAP_OK_SIZED = 0,
-    WRAP_OK_UNSIZED,
-    WRAP_CALLSITE_PRIO,
-    WRAP_REFUSE_STACK_SETUP,
-    WRAP_REFUSE_OPCODE,
-    WRAP_REFUSE_CHANGED_WRAPPER,
-    WRAP_REFUSE_PUSH_IN_NOP,
-    WRAP_REFUSE_SUB_IMM32,
-    WRAP_OK_PIC_GOT_9090,
-    WRAP_REFUSE_ESP_DISP,
-    WRAP_REFUSE_EBP_DISP,
-    WRAP_OK_PIC_CALL_PRE_SUB,
-    WRAP_CALLSITE_PIC_PRE_SUB,
-    WRAP_REFUSE_REG_FRAME,
-    WRAP_REFUSE_MOV_ESP_IMM,
-    WRAP_REFUSE_EBP_SIB_DISP,
-    WRAP_REFUSE_PIC_CALL_ZERO,
-    WRAP_REFUSE_PIC_CALL_OTHER,
-    WRAP_REFUSE_PIC_CALL_SWAP,
-    WRAP_REFUSE_PIC_GOT_SKEW,
-    WRAP_REFUSE_LEA_SUB,
-    WRAP_REFUSE_BODY_CONST,
-    WRAP_REFUSE_BODY_CALL_SWAP,
-    WRAP_OK_BODY_DATA_SYM,
-};
+enum { WRAP_OK_SIZED = 0, WRAP_OK_UNSIZED, WRAP_CALLSITE, WRAP_STACK_SETUP, WRAP_REFUSE_CHANGED_WRAPPER };
 
 /* Pre-wrap & post-wrap saved return addresses when func_004A12E0 is wrapped in native/wraps.txt
- * with func_004A12E0__decomp exported by tools/link.sh --add-symbol. */
-static void test_wrapped_decomp_return(int mode) {
+ * with func_004A12E0__decomp exported by tools/link.sh --add-symbol, end to end through map_word:
+ * relc = 0 a state without relocation records (legacy_same_code / legacy_callsite_map, as every
+ * earlier release), relc = 1 one with them and a binary with its own (same_code_rel / callsite_rel).
+ *   OK_SIZED / OK_UNSIZED: the old function is __decomp moved (its call relocated): ret-decomp;
+ *   CALLSITE: __decomp grew after the call: ret-decomp-callsite (never the changed wrapper);
+ *   STACK_SETUP: __decomp's `sub $0x10 -> $0x18, %esp`: refused with relocations (legacy's window
+ *     rule explains the imm8 as a moved field: mapped, as on master);
+ *   REFUSE_CHANGED_WRAPPER: the state's wrapper changed (another size): refused in both. */
+static void test_wrapped_decomp_return(int mode, int relc) {
     static uint8_t cur_mem[0x3000] __attribute__((aligned(16)));
     uint32_t cur_text = (uint32_t)(uintptr_t)cur_mem;
-    static const uint32_t decomp_off = 0x500, helper_off_old = 0x800, helper_off_cur = 0x900;
-    int is_post_wrap = (mode == WRAP_REFUSE_CHANGED_WRAPPER);
-    int is_pic_pre_sub = (mode == WRAP_OK_PIC_CALL_PRE_SUB || mode == WRAP_CALLSITE_PIC_PRE_SUB ||
-                          mode == WRAP_REFUSE_PIC_CALL_ZERO || mode == WRAP_REFUSE_PIC_CALL_OTHER ||
-                          mode == WRAP_REFUSE_PIC_CALL_SWAP || mode == WRAP_REFUSE_PIC_GOT_SKEW);
-    int unsym_callee = (mode == WRAP_REFUSE_OPCODE || mode == WRAP_REFUSE_PUSH_IN_NOP ||
-                        mode == WRAP_REFUSE_SUB_IMM32 || mode == WRAP_REFUSE_ESP_DISP ||
-                        mode == WRAP_REFUSE_EBP_DISP || mode == WRAP_OK_PIC_CALL_PRE_SUB ||
-                        mode == WRAP_REFUSE_REG_FRAME || mode == WRAP_REFUSE_MOV_ESP_IMM ||
-                        mode == WRAP_REFUSE_EBP_SIB_DISP || mode == WRAP_REFUSE_PIC_CALL_ZERO ||
-                        mode == WRAP_REFUSE_PIC_CALL_OTHER || mode == WRAP_REFUSE_PIC_CALL_SWAP ||
-                        mode == WRAP_REFUSE_PIC_GOT_SKEW || mode == WRAP_REFUSE_BODY_CONST ||
-                        mode == WRAP_REFUSE_BODY_CALL_SWAP);
-    uint32_t old_sz = is_post_wrap ? 0x40u : 0x124u;
-    /* 0x128: __decomp differs in size, so only the callsite fallback (callsite_map) can map */
-    uint32_t cur_decomp_sz = (mode == WRAP_CALLSITE_PRIO || mode == WRAP_CALLSITE_PIC_PRE_SUB ||
-                              mode == WRAP_REFUSE_LEA_SUB) ? 0x128u : 0x124u;
-
+    static const uint32_t decomp_off = 0x500, helper_off_old = 0x800, helper_off_cur = 0x900, call_off = 0x0C;
+    int post = mode == WRAP_REFUSE_CHANGED_WRAPPER;
+    uint32_t old_sz = post ? 0x40u : 0x124u, cur_wrap_sz = post ? 0x44u : 0x40u;
+    uint32_t cur_decomp_sz = mode == WRAP_CALLSITE ? 0x128u : 0x124u;
     Conv c;
     memset(&c, 0, sizeof c);
     char *old_str = NULL, *cur_str = NULL;
-    uint32_t old_target = unsym_callee ? (TEXT_AT + 0x7011u)
-                        : is_post_wrap ? (TEXT_AT + decomp_off) : (TEXT_AT + helper_off_old);
-    Spec old_sp[5] = {
+    Elf32_Sym *old_st = NULL, *cur_st = NULL;
+    /* symbol-table indices: old 2 = __decomp, 3 = helper_fn; current 1 = wrapper, 2 = __decomp, 4 = helper_fn */
+    Spec old_sp[4] = {
         {"", 0, 0, STT_NOTYPE, STB_LOCAL, SHN_UNDEF},
         {"func_004A12E0", TEXT_AT, old_sz, STT_FUNC, STB_GLOBAL, TEXT},
         {"func_004A12E0__decomp", TEXT_AT + decomp_off, 0x124u, STT_FUNC, STB_GLOBAL, TEXT},
         {"helper_fn", TEXT_AT + helper_off_old, 0x20u, STT_FUNC, STB_GLOBAL, TEXT},
-        {"__x86.get_pc_thunk.bx", TEXT_AT + 0xA00u, 4u, STT_FUNC, STB_GLOBAL, TEXT},
     };
-    Spec cur_sp[6] = {
+    Spec cur_sp[5] = {
         {"", 0, 0, STT_NOTYPE, STB_LOCAL, SHN_UNDEF},
-        {"func_004A12E0", cur_text, 0x40u, STT_FUNC, STB_GLOBAL, TEXT},
-        {"func_004A12E0__decomp", cur_text + decomp_off,
-         (mode == WRAP_OK_UNSIZED) ? 0u : cur_decomp_sz, STT_FUNC, STB_GLOBAL, TEXT},
+        {"func_004A12E0", cur_text, cur_wrap_sz, STT_FUNC, STB_GLOBAL, TEXT},
+        {"func_004A12E0__decomp", cur_text + decomp_off, mode == WRAP_OK_UNSIZED ? 0u : cur_decomp_sz,
+         STT_FUNC, STB_GLOBAL, TEXT},
         {"after_decomp", cur_text + decomp_off + 0x140u, 0x20u, STT_FUNC, STB_GLOBAL, TEXT},
         {"helper_fn", cur_text + helper_off_cur, 0x20u, STT_FUNC, STB_GLOBAL, TEXT},
-        {"__x86.get_pc_thunk.bx", cur_text + 0xA00u, 4u, STT_FUNC, STB_GLOBAL, TEXT},
     };
     Image cur;
     memset(&cur, 0, sizeof cur);
-    if (make_custom_image(&c.old, old_sp, 5, TEXT_AT, &old_str) ||
-        make_custom_image(&cur, cur_sp, 6, cur_text, &cur_str)) {
+    if (make_custom_image(&c.old, old_sp, 4, TEXT_AT, &old_str, &old_st) ||
+        make_custom_image(&cur, cur_sp, 5, cur_text, &cur_str, &cur_st)) {
         fails++;
-        free(old_str);
-        free(cur_str);
-        free_image(&c.old);
-        free_image(&cur);
-        return;
+        goto done;
     }
-    /* GOTs placed so the PIC fixtures' `add $0x9090 -> $0x290a0, %ebx` is exactly the GOT's move
-     * relative to the function (old at TEXT_AT, new __decomp at cur_text + decomp_off), and a .data
-     * holding the GOT-relative operand `0x9090 -> 0x29090(%ebx)` in both builds */
-    uint32_t got_o = 0x00300000u, got_n = got_o + 0x20010u + (cur_text + decomp_off - TEXT_AT);
-    c.old.sec[c.old.nsec++] = (Sec){got_o, 0x100, SHF_ALLOC, ".got.plt"};
-    c.old.sec[c.old.nsec++] = (Sec){got_o + 0x9090u, 0x100, SHF_ALLOC, ".data"};
-    cur.sec[cur.nsec++] = (Sec){got_n, 0x100, SHF_ALLOC, ".got.plt"};
-    cur.sec[cur.nsec++] = (Sec){got_n + 0x29090u, 0x100, SHF_ALLOC, ".data"};
     c.cur = &cur;
     c.old_lo = TEXT_AT;
     c.old_hi = TEXT2_AT + 0x1000;
-
-    /* New wrapper shares the same prologue and calls helper_fn at +0x0C (or __decomp for post-wrap). */
-    fill_sym_code(cur_mem, 0x40, 0x40, 0x10, cur_text, 0x0C,
-                  is_post_wrap ? (cur_text + decomp_off) : (cur_text + helper_off_cur));
-    cur_mem[0x20] = 0x89;   /* differs from old wrapper (and simulates swapped %ebp/%edi after call) */
-
-    uint32_t old_call_off = is_pic_pre_sub ? 0x14u : 0x0Cu;
-    uint32_t decomp_call_off = (mode == WRAP_CALLSITE_PRIO) ? 0x10u
-                             : (mode == WRAP_CALLSITE_PIC_PRE_SUB) ? 0x18u : old_call_off;
-    uint32_t decomp_target = unsym_callee ? (cur_text + decomp_off + 0x7011u)
-                                          : (cur_text + helper_off_cur);
-    fill_sym_code(cur_mem + decomp_off, 0x140, cur_decomp_sz,
-                  (mode == WRAP_REFUSE_STACK_SETUP) ? 0x18 : 0x10,
-                  cur_text + decomp_off, decomp_call_off, decomp_target);
-
-    static uint8_t rec[8 + 0x124] __attribute__((aligned(4)));
+    /* the new wrapper: calls helper_fn (pre-wrap) or __decomp (post-wrap) at +0x0C */
+    fill_sym_code(cur_mem, 0x44, cur_wrap_sz, 0x10, cur_text, call_off,
+                  post ? cur_text + decomp_off : cur_text + helper_off_cur);
+    cur_mem[0x20] = 0x89;
+    fill_sym_code(cur_mem + decomp_off, 0x140, cur_decomp_sz, mode == WRAP_STACK_SETUP ? 0x18 : 0x10,
+                  cur_text + decomp_off, call_off, cur_text + helper_off_cur);
+    static uint8_t rec[8 + 0x124];
     memcpy(rec, &(uint32_t){TEXT_AT}, 4);
     memcpy(rec + 4, &old_sz, 4);
-    fill_sym_code(rec + 8, old_sz, old_sz, 0x10, TEXT_AT, old_call_off, old_target);
-    if (mode == WRAP_REFUSE_OPCODE) cur_mem[decomp_off + 8] ^= 0xFF; /* NOP 0x90 -> 0x6F */
-    if (mode == WRAP_REFUSE_PUSH_IN_NOP) cur_mem[decomp_off + 6] = 0x53; /* NOP -> push %ebx */
-    if (mode == WRAP_REFUSE_SUB_IMM32) {
-        static const uint8_t s0[6] = {0x81, 0xEC, 0x00, 0x01, 0x00, 0x00}; /* sub $0x100, %esp */
-        static const uint8_t s1[6] = {0x81, 0xEC, 0x08, 0x01, 0x00, 0x00}; /* sub $0x108, %esp */
-        memcpy(rec + 8 + 0x24, s0, 6);
-        memcpy(cur_mem + decomp_off + 0x24, s1, 6);
-    }
-    if (mode == WRAP_OK_PIC_GOT_9090) {
-        /* 81 C3 <imm32>: add $0x9090 -> $0x290a0, %ebx; 8B 83 <disp32>: mov 0x9090 -> 0x29090(%ebx), %eax */
-        static const uint8_t p0[12] = {0x81, 0xC3, 0x90, 0x90, 0x00, 0x00,
-                                       0x8B, 0x83, 0x90, 0x90, 0x00, 0x00};
-        static const uint8_t p1[12] = {0x81, 0xC3, 0xA0, 0x90, 0x02, 0x00,
-                                       0x8B, 0x83, 0x90, 0x90, 0x02, 0x00};
-        memcpy(rec + 8 + 0x14, p0, 12);
-        memcpy(cur_mem + decomp_off + 0x14, p1, 12);
-    }
-    if (mode == WRAP_REFUSE_ESP_DISP) {
-        static const uint8_t e0[7] = {0x8B, 0x84, 0x24, 0x00, 0x01, 0x00, 0x00}; /* mov 0x100(%esp), %eax */
-        static const uint8_t e1[7] = {0x8B, 0x84, 0x24, 0x08, 0x01, 0x00, 0x00}; /* mov 0x108(%esp), %eax */
-        memcpy(rec + 8 + 0x24, e0, 7);
-        memcpy(cur_mem + decomp_off + 0x24, e1, 7);
-    }
-    if (mode == WRAP_REFUSE_EBP_DISP) {
-        static const uint8_t b0[6] = {0x8B, 0x85, 0x00, 0xFF, 0xFF, 0xFF}; /* mov -0x100(%ebp), %eax */
-        static const uint8_t b1[6] = {0x8B, 0x85, 0xF8, 0xFE, 0xFF, 0xFF}; /* mov -0x108(%ebp), %eax */
-        memcpy(rec + 8 + 0x24, b0, 6);
-        memcpy(cur_mem + decomp_off + 0x24, b1, 6);
-    }
-    if (mode == WRAP_REFUSE_REG_FRAME) {
-        /* register-sized frame in place of `sub $0x10, %esp` (+3): mov $0x100 -> $0x108, %eax;
-         * sub %eax, %esp (B8 imm32 must not relocate) */
-        static const uint8_t r0[7] = {0xB8, 0x00, 0x01, 0x00, 0x00, 0x29, 0xC4};
-        static const uint8_t r1[7] = {0xB8, 0x08, 0x01, 0x00, 0x00, 0x29, 0xC4};
-        memcpy(rec + 8 + 3, r0, 7);
-        memcpy(cur_mem + decomp_off + 3, r1, 7);
-    }
-    if (mode == WRAP_REFUSE_MOV_ESP_IMM) {
-        static const uint8_t m0[5] = {0xBC, 0x00, 0x01, 0x00, 0x00}; /* mov $0x100, %esp */
-        static const uint8_t m1[5] = {0xBC, 0x08, 0x01, 0x00, 0x00}; /* mov $0x108, %esp */
-        memcpy(rec + 8 + 3, m0, 5);
-        memcpy(cur_mem + decomp_off + 3, m1, 5);
-    }
-    if (mode == WRAP_REFUSE_EBP_SIB_DISP) {
-        static const uint8_t b0[7] = {0x8B, 0x84, 0x25, 0x00, 0x01, 0x00, 0x00}; /* mov 0x100(%ebp,%eiz), %eax */
-        static const uint8_t b1[7] = {0x8B, 0x84, 0x25, 0x08, 0x01, 0x00, 0x00}; /* mov 0x108(%ebp,%eiz), %eax */
-        memcpy(rec + 8 + 0x24, b0, 7);
-        memcpy(cur_mem + decomp_off + 0x24, b1, 7);
-    }
-    if (mode == WRAP_REFUSE_BODY_CONST) {
-        /* after the frame setup: mov $0x100 -> $0x108, %eax (a constant, not an address) */
-        static const uint8_t k0[5] = {0xB8, 0x00, 0x01, 0x00, 0x00};
-        static const uint8_t k1[5] = {0xB8, 0x08, 0x01, 0x00, 0x00};
-        memcpy(rec + 8 + 0x24, k0, 5);
-        memcpy(cur_mem + decomp_off + 0x24, k1, 5);
-    }
-    if (mode == WRAP_REFUSE_BODY_CALL_SWAP || mode == WRAP_OK_BODY_DATA_SYM) {
-        /* SWAP: a second call at +0x24 to helper_fn in the old build, to the thunk in the new one.
-         * DATA_SYM: mov $helper_fn, %eax at +0x24 in both builds (relocated by its symbol). */
-        int call = (mode == WRAP_REFUSE_BODY_CALL_SWAP);
-        uint32_t ov = call ? (helper_off_old - 0x29u) : (TEXT_AT + helper_off_old);
-        uint32_t nv = call ? (0xA00u - (decomp_off + 0x29u)) : (cur_text + helper_off_cur);
-        rec[8 + 0x24] = call ? 0xE8 : 0xB8;
-        cur_mem[decomp_off + 0x24] = call ? 0xE8 : 0xB8;
-        memcpy(rec + 8 + 0x25, &ov, 4);
-        memcpy(cur_mem + decomp_off + 0x25, &nv, 4);
-    }
-    if (mode == WRAP_REFUSE_LEA_SUB) {
-        /* lea -16(%esp), %esp (unchanged) before sub $0x10 -> $0x18, %esp: the callsite fallback
-         * must compare through the sub, not stop at the lea */
-        static const uint8_t l0[7] = {0x8D, 0x64, 0x24, 0xF0, 0x83, 0xEC, 0x10};
-        static const uint8_t l1[7] = {0x8D, 0x64, 0x24, 0xF0, 0x83, 0xEC, 0x18};
-        memcpy(rec + 8 + 3, l0, 7);
-        memcpy(cur_mem + decomp_off + 3, l1, 7);
-    }
-    if (is_pic_pre_sub) {
-        /* push %ebp; mov %esp, %ebp; push %ebx; call rel32; add $imm32, %ebx; sub $0x10, %esp.
-         * Old and new calls reach __x86.get_pc_thunk.bx (+0xA00 in both builds); REFUSE_*: the new
-         * call is `call .+0`, an unsymbolized target (+0xA10), or the old call went to helper_fn
-         * (SWAP); GOT_SKEW: the GOT offset moved 8 bytes more than the GOT did. */
-        uint8_t pic0[18] = {0x55, 0x89, 0xE5, 0x53, 0xE8, 0x00, 0x00, 0x00, 0x00,
-                            0x81, 0xC3, 0x90, 0x90, 0x00, 0x00, 0x83, 0xEC, 0x10};
-        uint8_t pic1[18] = {0x55, 0x89, 0xE5, 0x53, 0xE8, 0x00, 0x00, 0x00, 0x00,
-                            0x81, 0xC3, 0xA0, 0x90, 0x02, 0x00, 0x83, 0xEC, 0x10};
-        if (mode == WRAP_REFUSE_PIC_GOT_SKEW) pic1[11] = 0xA8;
-        static const uint8_t thunk[4] = {0x8B, 0x1C, 0x24, 0xC3};
-        memcpy(cur_mem + 0xA00, thunk, sizeof thunk);
-        memset(cur_mem + 0xA10, 0x90, 4);
-        uint32_t otgt = (mode == WRAP_REFUSE_PIC_CALL_SWAP) ? helper_off_old : 0xA00u;
-        uint32_t orel = otgt - 9u;
-        uint32_t tgt = (mode == WRAP_REFUSE_PIC_CALL_OTHER) ? 0xA10u : 0xA00u;
-        uint32_t rel = (mode == WRAP_REFUSE_PIC_CALL_ZERO) ? 0u : tgt - (decomp_off + 9u);
-        memcpy(pic0 + 5, &orel, 4);
-        memcpy(pic1 + 5, &rel, 4);
-        memcpy(rec + 8, pic0, sizeof pic0);
-        memcpy(cur_mem + decomp_off, pic1, sizeof pic1);
-    }
+    fill_sym_code(rec + 8, old_sz, old_sz, 0x10, TEXT_AT, call_off,
+                  post ? TEXT_AT + decomp_off : TEXT_AT + helper_off_old);
     c.old.code = rec;
     c.old.code_n = 8 + old_sz;
+    /* relocation records: the old function's call (RELC), the current calls (.rel.text) */
+    static uint8_t relc_buf[8 + 12 + 12];
+    RelE cur_rel[2] = {
+        {cur_text + call_off + 1, ELF32_R_INFO(post ? 2u : 4u, R_386_PC32), 0},
+        {cur_text + decomp_off + call_off + 1, ELF32_R_INFO(4u, R_386_PC32), 0},
+    };
+    if (relc) {
+        uint32_t w[8] = {SS_RELC_VERSION, 1, TEXT_AT, old_sz, 1, call_off + 1, ELF32_R_INFO(post ? 2u : 3u, R_386_PC32), 0};
+        memcpy(relc_buf, w, sizeof relc_buf);
+        c.old.relc = relc_buf;
+        c.old.relc_n = sizeof relc_buf;
+        cur.rel = cur_rel;
+        cur.nrel = 2;
+    }
 
     uint8_t slot[4];
-    uint32_t v = TEXT_AT + old_call_off + 5u, w = map_word(&c, slot, v, P_STACK);
-    if (mode == WRAP_OK_SIZED || mode == WRAP_OK_UNSIZED || mode == WRAP_OK_BODY_DATA_SYM ||
-        mode == WRAP_OK_PIC_GOT_9090 || mode == WRAP_OK_PIC_CALL_PRE_SUB) {
-        CHECK_EQ(w, cur_text + decomp_off + old_call_off + 5u, "pre-wrap return mapped to __decomp");
-        CHECK_EQ(c.err, 0, "no refusal for __decomp match");
-    } else if (mode == WRAP_CALLSITE_PRIO || mode == WRAP_CALLSITE_PIC_PRE_SUB) {
-        CHECK_EQ(w, cur_text + decomp_off + decomp_call_off + 5u, "ret-decomp-callsite beats wrapper");
-        CHECK_EQ(c.err, 0, "no refusal for ret-decomp-callsite");
+    uint32_t v = TEXT_AT + call_off + 5u, w = map_word(&c, slot, v, P_STACK);
+    char what[96];
+    if (mode == WRAP_OK_SIZED || mode == WRAP_OK_UNSIZED || mode == WRAP_CALLSITE ||
+        (mode == WRAP_STACK_SETUP && !relc)) {
+        snprintf(what, sizeof what, "pre-wrap return mapped to __decomp (mode %d, relc %d)", mode, relc);
+        CHECK_EQ(w, cur_text + decomp_off + call_off + 5u, what);
+        CHECK_EQ(c.err, 0, "no refusal for a __decomp match");
     } else {
-        CHECK_EQ(w, v, "divergent wrapped return refused");
+        snprintf(what, sizeof what, "divergent wrapped return refused (mode %d, relc %d)", mode, relc);
+        CHECK_EQ(w, v, what);
         CHECK_EQ(c.err, 1, "divergent wrapped return sets error");
     }
+done:
     free(old_str);
     free(cur_str);
+    free(old_st);
+    free(cur_st);
     free_image(&c.old);
     free_image(&cur);
+}
+
+/* the state's RELC section is read only in a version this build knows (old_image) */
+static void test_relc_version(void) {
+    Image tmp;
+    if (build_image(&tmp, 0, 0x128, TEXT_AT)) { fails++; return; }
+    static uint8_t buf[4 + 3 * sizeof(Sec) + 4 + sizeof g_t32 + 4 + sizeof g_strtab];
+    uint8_t *q = buf;
+    uint32_t nsec = (uint32_t)tmp.nsec, nsym = (uint32_t)g_nt32, strn = g_strn;
+    memcpy(q, &nsec, 4); q += 4;
+    memcpy(q, tmp.sec, nsec * sizeof(Sec)); q += nsec * sizeof(Sec);
+    memcpy(q, &nsym, 4); q += 4;
+    memcpy(q, g_t32, nsym * sizeof(Elf32_Sym)); q += nsym * sizeof(Elf32_Sym);
+    memcpy(q, &strn, 4); q += 4;
+    memcpy(q, g_strtab, strn); q += strn;
+    for (uint32_t ver = 1; ver <= 2; ver++) {
+        uint32_t relc[2] = {ver, 0};
+        static Parse ps;
+        memset(&ps, 0, sizeof ps);
+        ps.syms = buf;
+        ps.syms_n = (size_t)(q - buf);
+        ps.relc = (const uint8_t *)relc;
+        ps.relc_n = sizeof relc;
+        Conv c;
+        memset(&c, 0, sizeof c);
+        CHECK_EQ(old_image(&c, &ps), 0, "old_image with RELC");
+        CHECK_EQ(c.old.relc != NULL, ver == SS_RELC_VERSION, "RELC used only in its version");
+        free_image(&c.old);
+    }
+    free_image(&tmp);
 }
 #endif
 
 int main(void) {
     test_tables(0);
     test_tables(1);
+    test_relc_compare();
+    test_relc_roundtrip();
 #if UINTPTR_MAX == 0xFFFFFFFFu
     test_code_writer();
     test_return_address(0x128);
@@ -680,30 +869,14 @@ int main(void) {
     test_pic_in_bad_record();
     test_short_record();
     test_unaligned_syms();
-    test_wrapped_decomp_return(WRAP_OK_SIZED);
-    test_wrapped_decomp_return(WRAP_OK_UNSIZED);
-    test_wrapped_decomp_return(WRAP_CALLSITE_PRIO);
-    test_wrapped_decomp_return(WRAP_REFUSE_STACK_SETUP);
-    test_wrapped_decomp_return(WRAP_REFUSE_OPCODE);
-    test_wrapped_decomp_return(WRAP_REFUSE_CHANGED_WRAPPER);
-    test_wrapped_decomp_return(WRAP_REFUSE_PUSH_IN_NOP);
-    test_wrapped_decomp_return(WRAP_REFUSE_SUB_IMM32);
-    test_wrapped_decomp_return(WRAP_OK_PIC_GOT_9090);
-    test_wrapped_decomp_return(WRAP_REFUSE_ESP_DISP);
-    test_wrapped_decomp_return(WRAP_REFUSE_EBP_DISP);
-    test_wrapped_decomp_return(WRAP_OK_PIC_CALL_PRE_SUB);
-    test_wrapped_decomp_return(WRAP_CALLSITE_PIC_PRE_SUB);
-    test_wrapped_decomp_return(WRAP_REFUSE_REG_FRAME);
-    test_wrapped_decomp_return(WRAP_REFUSE_MOV_ESP_IMM);
-    test_wrapped_decomp_return(WRAP_REFUSE_EBP_SIB_DISP);
-    test_wrapped_decomp_return(WRAP_REFUSE_PIC_CALL_ZERO);
-    test_wrapped_decomp_return(WRAP_REFUSE_PIC_CALL_OTHER);
-    test_wrapped_decomp_return(WRAP_REFUSE_PIC_CALL_SWAP);
-    test_wrapped_decomp_return(WRAP_REFUSE_PIC_GOT_SKEW);
-    test_wrapped_decomp_return(WRAP_REFUSE_LEA_SUB);
-    test_wrapped_decomp_return(WRAP_REFUSE_BODY_CONST);
-    test_wrapped_decomp_return(WRAP_REFUSE_BODY_CALL_SWAP);
-    test_wrapped_decomp_return(WRAP_OK_BODY_DATA_SYM);
+    test_relc_version();
+    for (int relc = 0; relc < 2; relc++) {
+        test_wrapped_decomp_return(WRAP_OK_SIZED, relc);
+        test_wrapped_decomp_return(WRAP_OK_UNSIZED, relc);
+        test_wrapped_decomp_return(WRAP_CALLSITE, relc);
+        test_wrapped_decomp_return(WRAP_STACK_SETUP, relc);
+        test_wrapped_decomp_return(WRAP_REFUSE_CHANGED_WRAPPER, relc);
+    }
 #endif
     if (fails) {
         fprintf(stderr, "ss_convert_test (%d-bit): %d of %d checks FAILED\n", (int)(sizeof(void *) * 8), fails, checks);

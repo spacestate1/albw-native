@@ -647,7 +647,8 @@ suite_runtime_ss_compile() {
         clang "${cf[@]}" -Werror native/runtime/test/ss_romfs_test.c -o "$TMP/ss_romfs_test_$m" || return 1
         "$TMP/ss_romfs_test_$m" || return 1
         # --defsym aliases take their function's size, not the padding span (GitHub #79); a
-        # misaligned typed access traps (the SYMS trailer is unaligned)
+        # misaligned typed access traps (the SYMS trailer is unaligned); relocation-record (RELC)
+        # code comparison on both bitnesses, legacy + RELC wrapper returns end to end on -m32
         clang "${cf[@]}" -Werror -fsanitize=alignment -fsanitize-trap=alignment \
             native/runtime/test/ss_convert_test.c -o "$TMP/ss_convert_test_$m" || return 1
         "$TMP/ss_convert_test_$m" || return 1

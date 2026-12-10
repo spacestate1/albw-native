@@ -13,12 +13,15 @@
  *   SYMS  the binary's allocated sections and its symbol table (.symtab + .strtab)
  *   RODA  the binary's .rodata (string literals have no symbols: matched by content)
  *   CODE  the code of every function with a return address on a saved stack
+ *   RELC  the relocations inside those functions (a binary linked with --emit-relocs: relc_build)
  * Loading a state of another build converts it in memory before the normal load:
  *   - every word that points into the old binary is mapped to the same symbol + offset in this one
  *     (locals keyed by source file + name). In heap-like memory only exact function starts count as
  *     code pointers (a random word hits one of ~65,000 addresses, not a 9 MB range); on stacks and in
  *     register contexts return addresses map by offset when the function is unchanged (same size,
- *     same bytes except relocated operands); a CHANGED function that was mid-call refuses the load;
+ *     same bytes except relocated operands: with RELC exactly the recorded relocations, naming the
+ *     same symbols - same_code_rel); a CHANGED function that was mid-call maps only after the same
+ *     call with the same frame setup (callsite_rel), else refuses the load;
  *   - static data moves symbol by symbol into this build's ranges (ranges at the same fixed
  *     address, and the named ranges, whole);
  *   - pointers to string literals are matched by the string's bytes.
@@ -49,6 +52,8 @@ typedef struct { uint32_t addr, size, flags; char name[24]; } Sec;   /* the SYMS
 /* dup: key not unique; sized: st_size != 0, or the size of a co-located sized symbol (an alias);
  * typed: STT_FUNC / STT_OBJECT; shndx: the symbol's section; idx: its symbol-table index */
 typedef struct { uint32_t addr, size; const char *name, *file; uint8_t exec, sized, dup, local, typed; uint16_t shndx; uint32_t idx; } Sym;
+/* a relocation: off (r_offset, or relative to its function), ELF32 r_info, .rodata extent (RELC) */
+typedef struct { uint32_t off, info, ext; } RelE;
 typedef struct {
     Sec sec[SS_MAX_SECS];
     int nsec;
@@ -61,6 +66,19 @@ typedef struct {
     /* old image only: code of the functions on the saved stacks */
     const uint8_t *code;
     size_t code_n;
+    /* the raw symbol table (relocations name symbols by index): Elf32_Sym entries, strings */
+    const void *rsym;
+    uint32_t rsym_n;
+    const char *rstr;
+    uint32_t rstr_n;
+    int32_t *by_idx;   /* symbol-table index -> sym[] position, -1 = not there */
+    uint32_t got;      /* _GLOBAL_OFFSET_TABLE_ (image_got_init) */
+    /* current image: the static relocations of its code (--emit-relocs), off = r_offset, ascending */
+    RelE *rel;
+    uint32_t nrel;
+    /* old image: the state's RELC section (relc_build) */
+    const uint8_t *relc;
+    size_t relc_n;
 } Image;
 
 SS_UNUSED static uint32_t fnv(const char *a, const char *b) {
@@ -194,6 +212,14 @@ SS_UNUSED static int image_syms_any(Image *im, const void *st, uint32_t n, int e
         }
         if (!im->hash[h]) im->hash[h] = (uint32_t)i + 1;
     }
+    im->rsym = st;
+    im->rsym_n = n;
+    im->rstr = str;
+    im->rstr_n = strn;
+    im->by_idx = malloc((n ? n : 1) * sizeof *im->by_idx);
+    if (!im->by_idx) return -1;
+    for (uint32_t i = 0; i < n; i++) im->by_idx[i] = -1;
+    for (int i = 0; i < im->nsym; i++) im->by_idx[im->sym[i].idx] = i;
     return 0;
 }
 SS_UNUSED static int image_syms(Image *im, const Elf32_Sym *st, uint32_t n, const char *str, uint32_t strn) {
@@ -228,6 +254,623 @@ SS_UNUSED static int sym_at(const Image *im, uint32_t a, int *first) {
     return r - f + 1;
 }
 
+/* ------------------------------------------------------------------ relocations
+ * tools/link.sh links with --emit-relocs: the executable keeps the static relocations of its code
+ * (.rel.text: REL, the addend implicit in the linked bytes) next to .symtab. A state records, for
+ * every function of its CODE section, the relocations inside it (the RELC trailer section,
+ * relc_build). An old function and the current one then compare exactly (same_code_rel): the bytes
+ * outside the relocated fields equal, the fields at the same offsets with the same types, each
+ * pair naming the same thing (rel_ref / ref_same) - no byte heuristic decides what was relocated.
+ * States without RELC (every earlier release) or a binary without relocations compare as before
+ * (legacy_same_code / legacy_callsite_map). Shared with the 64-bit test build: the comparison
+ * works on Fn views (bytes + addresses), not on this process's memory. */
+#ifndef SHT_REL
+#define SHT_REL 9
+#endif
+#ifndef STT_SECTION
+#define STT_SECTION 3
+#endif
+#ifndef ELF32_R_SYM
+#define ELF32_R_SYM(i) ((i) >> 8)
+#define ELF32_R_TYPE(i) ((unsigned char)(i))
+#endif
+#ifndef R_386_32
+#define R_386_32 1
+#define R_386_PC32 2
+#define R_386_GOT32 3
+#define R_386_PLT32 4
+#define R_386_GOTOFF 9
+#define R_386_GOTPC 10
+#endif
+#ifndef R_386_16
+#define R_386_16 20
+#define R_386_PC16 21
+#define R_386_8 22
+#define R_386_PC8 23
+#endif
+#ifndef R_386_GOT32X
+#define R_386_GOT32X 43
+#endif
+#define SS_RELC_VERSION 1u
+#define SS_ANON_MAX 0x10000u   /* the most bytes of an anonymous .rodata object compared */
+
+SS_UNUSED static uint16_t rd16(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
+SS_UNUSED static uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+SS_UNUSED static void wr32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
+
+/* _GLOBAL_OFFSET_TABLE_ (GOTOFF / GOTPC / GOT32 relocations are relative to it): the symbol, else
+ * the start of .got.plt, else of .got */
+SS_UNUSED static void image_got_init(Image *im) {
+    im->got = 0;
+    for (int i = 0; i < im->nsym; i++)
+        if (!strcmp(im->sym[i].name, "_GLOBAL_OFFSET_TABLE_")) { im->got = im->sym[i].addr; return; }
+    for (int i = 0; i < im->nsec; i++) if (!strcmp(im->sec[i].name, ".got.plt")) { im->got = im->sec[i].addr; return; }
+    for (int i = 0; i < im->nsec; i++) if (!strcmp(im->sec[i].name, ".got")) { im->got = im->sec[i].addr; return; }
+}
+
+/* a function of one build as the comparison sees it */
+typedef struct {
+    const Image *im;
+    uint32_t addr, size;     /* where it is in its build, how many bytes compare */
+    const uint8_t *code;     /* its bytes (old: the CODE record; current: memory) */
+    RelE *r;                 /* the relocations inside it: off relative to addr, ascending */
+    uint32_t nr;
+} Fn;
+
+SS_UNUSED static uint32_t rel_width(uint32_t type) {
+    switch (type) {
+    case R_386_16: case R_386_PC16: return 2;
+    case R_386_8: case R_386_PC8: return 1;
+    default: return 4;
+    }
+}
+SS_UNUSED static int rel_addressed(uint32_t type) {
+    return type == R_386_32 || type == R_386_PC32 || type == R_386_PLT32 || type == R_386_GOTPC ||
+           type == R_386_GOT32 || type == R_386_GOT32X || type == R_386_GOTOFF;
+}
+
+/* the value S + A of a relocated 32-bit field (bytes p at address pa) and the address T it
+ * designates: S + A, but for a branch (R_386_PC32 / PLT32 in code: the rel32 field ends its
+ * instruction) the target, S + A + 4. 0 = a type without an address, or no GOT to resolve it */
+SS_UNUSED static int rel_xt(const Image *im, uint32_t type, const uint8_t *p, uint32_t pa, int exec,
+                            uint32_t *x, uint32_t *t) {
+    uint32_t v = rd32(p);
+    switch (type) {
+    case R_386_32: *x = *t = v; return 1;
+    case R_386_PC32: case R_386_PLT32: *x = v + pa; *t = *x + (exec ? 4u : 0u); return 1;
+    case R_386_GOTPC: *x = *t = v + pa; return 1;
+    case R_386_GOT32: case R_386_GOT32X: case R_386_GOTOFF:
+        if (!im->got) return 0;
+        *x = *t = v + im->got;
+        return 1;
+    }
+    return 0;
+}
+
+/* a name from the raw string table ("" when it would run past it) */
+SS_UNUSED static const char *raw_name(const Image *im, uint32_t off) {
+    if (!im->rstr || off >= im->rstr_n) return "";
+    const char *s = im->rstr + off;
+    return memchr(s, 0, im->rstr_n - off) ? s : "";
+}
+
+/* PLT entries and GOT slots: one per symbol (by the linker), entry size */
+SS_UNUSED static uint32_t slot_stride(const char *sec) {
+    if (!strcmp(sec, ".plt.got")) return 8;
+    if (!strcmp(sec, ".plt") || !strcmp(sec, ".plt.sec") || !strcmp(sec, ".iplt")) return 16;
+    if (!strcmp(sec, ".got") || !strcmp(sec, ".got.plt") || !strcmp(sec, ".igot") || !strcmp(sec, ".igot.plt")) return 4;
+    return 0;
+}
+
+/* what a relocated field names */
+enum { REF_RAW = 1, /* a type without an address: name + type + the field's bytes */
+       REF_GOT,     /* GOTPC: _GLOBAL_OFFSET_TABLE_ + a */
+       REF_SYM,     /* a defined symbol + a (by key across builds) */
+       REF_UND,     /* an undefined symbol (no PLT / GOT entry): name + a */
+       REF_SLOT,    /* the PLT entry / GOT slot of a symbol: name, section, offset in the entry */
+       REF_SELF,    /* an address inside the function itself: offset aux */
+       REF_OBJ,     /* (section symbol) inside a sized symbol: key + offset aux */
+       REF_ANON };  /* (section symbol) an anonymous .rodata object at t: by content */
+typedef struct { int kind; const Sym *sym; const char *name, *sec; int32_t a; uint32_t t, aux; } Ref;
+
+/* an i386 x87 pop adapter tools/x87check.py --patch redirected a direct call to (after the link:
+ * the relocation still names the callee) */
+SS_UNUSED static const Sym *x87_adapter(const Image *im, uint32_t t, const char *nm) {
+    size_t l = strlen(nm);
+    int f, k = sym_at(im, t, &f);
+    for (int i = 0; i < k; i++) {
+        const Sym *s = &im->sym[f + i];
+        if (s->addr == t && s->exec && !strncmp(s->name, nm, l) && !strcmp(s->name + l, "__x87pop")) return s;
+    }
+    return NULL;
+}
+
+/* a reference by address alone (a section symbol - string literals, jump tables, constants and
+ * statics the assembler made section-relative - or a symbol the table leaves out): inside the
+ * function itself; inside a sized symbol with a unique key; an anonymous .rodata object (compared
+ * by content, anon_same); else unprovable (0) */
+SS_UNUSED static int addr_ref(const Fn *f, uint32_t t, Ref *r) {
+    const Image *im = f->im;
+    if (t - f->addr < f->size) { r->kind = REF_SELF; r->aux = t - f->addr; return 1; }
+    int first, k = sym_at(im, t, &first);
+    for (int i = 0; i < k; i++) {
+        const Sym *x = &im->sym[first + i];
+        if (!x->sized || x->dup || t - x->addr >= x->size) continue;
+        r->kind = REF_OBJ;
+        r->sym = x;
+        r->aux = t - x->addr;
+        return 1;
+    }
+    if (im->ro && t - im->ro_addr < im->ro_size) { r->kind = REF_ANON; return 1; }
+    return 0;
+}
+
+/* what relocation e of f names. 0 = cannot tell (no symbol table, no GOT, an address no symbol
+ * or .rodata covers) */
+SS_UNUSED static int rel_ref(const Fn *f, const RelE *e, Ref *r) {
+    const Image *im = f->im;
+    memset(r, 0, sizeof *r);
+    uint32_t type = ELF32_R_TYPE(e->info), idx = ELF32_R_SYM(e->info), x, t;
+    if (!im->rsym || idx >= im->rsym_n) return 0;
+    SymIn rs = sym_in(im->rsym, idx, 0);
+    const char *nm = raw_name(im, rs.name);
+    if (!rel_addressed(type)) { r->kind = REF_RAW; r->name = nm; r->aux = type; return 1; }
+    if (e->off > f->size || f->size - e->off < 4) return 0;
+    if (!rel_xt(im, type, f->code + e->off, f->addr + e->off, 1, &x, &t)) return 0;
+    r->t = t;
+    if (type == R_386_GOTPC) { r->kind = REF_GOT; r->a = (int32_t)(x - im->got); return im->got != 0; }
+    int32_t at = im->by_idx ? im->by_idx[idx] : -1;
+    const Sym *s = at >= 0 && at < im->nsym ? &im->sym[at] : NULL;
+    int und = ELF32_ST_TYPE(rs.info) != STT_SECTION && rs.shndx == SHN_UNDEF && *nm;
+    if (!s && !und) return addr_ref(f, t, r);
+    const Sec *ts = sec_of(im, t);
+    uint32_t stride = ts ? slot_stride(ts->name) : 0;
+    if (stride && !(s && sec_of(im, s->addr) == ts)) {
+        r->kind = REF_SLOT;
+        r->name = nm;
+        r->sec = ts->name;
+        r->aux = (t - ts->addr) % stride;
+        return 1;
+    }
+    if (type == R_386_PC32 || type == R_386_PLT32) {
+        const Sym *ad = x87_adapter(im, t, nm);
+        if (ad) { r->kind = REF_SYM; r->sym = ad; r->a = -4; return 1; }
+    }
+    if (s) { r->kind = REF_SYM; r->sym = s; r->a = (int32_t)(x - s->addr); return 1; }
+    r->kind = REF_UND;
+    r->name = nm;
+    r->a = (int32_t)x;
+    return 1;
+}
+
+/* two references of one build the same (callsite_rel counts the calls to one callee) */
+SS_UNUSED static int ref_eq(const Ref *a, const Ref *b) {
+    if (a->kind != b->kind || a->a != b->a || a->aux != b->aux) return 0;
+    switch (a->kind) {
+    case REF_SYM: case REF_OBJ: return a->sym->addr == b->sym->addr;
+    case REF_UND: return !strcmp(a->name, b->name);
+    case REF_SLOT: return !strcmp(a->name, b->name) && !strcmp(a->sec, b->sec);
+    case REF_ANON: return a->t == b->t;
+    case REF_RAW: return 0;
+    }
+    return 1;
+}
+
+/* an anonymous .rodata object the same: old at to (ext: the saving build's extent - up to the next
+ * symbol or relocation target in .rodata, relc_build), new at tn. Every byte of the extent equal,
+ * except a 4-byte word that is a label of the function itself at the same offset in both (a jump
+ * table: absolute, or GOT-relative in PIC code). A string running past the extent (the head of a
+ * literal whose tail other code points at) compares through its NUL. Strings, jump tables and
+ * constants therefore compare by what they hold, not by where the linker put them. */
+SS_UNUSED static int anon_same(const Fn *fo, uint32_t to, uint32_t ext, const Fn *fn, uint32_t tn) {
+    const Image *oi = fo->im, *ni = fn->im;
+    if (!ext || ext > SS_ANON_MAX || !oi->ro || !ni->ro) return 0;
+    if (to - oi->ro_addr >= oi->ro_size || tn - ni->ro_addr >= ni->ro_size) return 0;
+    const uint8_t *op = oi->ro + (to - oi->ro_addr), *np = ni->ro + (tn - ni->ro_addr);
+    uint32_t lim = oi->ro_size - (to - oi->ro_addr), nroom = ni->ro_size - (tn - ni->ro_addr);
+    if (nroom < lim) lim = nroom;
+    if (lim > SS_ANON_MAX) lim = SS_ANON_MAX;
+    if (ext > lim) return 0;
+    int label = 0, nul = 0;
+    uint32_t i = 0;
+    while (i < ext) {
+        if (i % 4 == 0 && ext - i >= 4 && memcmp(op + i, np + i, 4)) {
+            uint32_t wo = rd32(op + i), wn = rd32(np + i), lo = wo - fo->addr, ln = wn - fn->addr;
+            int ok = lo < fo->size && ln == lo && ln < fn->size;
+            if (!ok && oi->got && ni->got) {
+                lo = wo + oi->got - fo->addr;
+                ln = wn + ni->got - fn->addr;
+                ok = lo < fo->size && ln == lo && ln < fn->size;
+            }
+            if (!ok) return 0;
+            label = 1;
+            i += 4;
+            continue;
+        }
+        if (op[i] != np[i]) return 0;
+        if (!op[i]) nul = 1;
+        i++;
+    }
+    if (nul || label) return 1;
+    for (; i < lim; i++) {
+        if (op[i] != np[i]) return 0;
+        if (!op[i]) return 1;
+    }
+    return 0;
+}
+
+/* old reference a (relocation ea of fo) and new reference b (eb of fn) name the same thing:
+ *  - a symbol: the old symbol's key resolved in the current build (find_key) is the new symbol
+ *    (or an alias at its address) with the same addend; a call / function address only at the
+ *    function's start; an interior data offset (a != 0) only into an object of unchanged size;
+ *  - an undefined symbol, a PLT entry / GOT slot: the same name (the linker keeps one entry per
+ *    symbol), section and offset in the entry;
+ *  - the GOT (GOTPC): the same addend; the function itself: the same offset;
+ *  - an anonymous .rodata object: the same content (anon_same);
+ *  - a type without an address: the same name and field bytes. */
+SS_UNUSED static int ref_same(const Fn *fo, const RelE *ea, const Ref *a, const Fn *fn, const RelE *eb, const Ref *b) {
+    if (a->kind != b->kind) return 0;
+    switch (a->kind) {
+    case REF_RAW:
+        return a->aux == b->aux && !strcmp(a->name, b->name) &&
+               !memcmp(fo->code + ea->off, fn->code + eb->off, rel_width(a->aux));
+    case REF_GOT: return a->a == b->a;
+    case REF_SYM: case REF_OBJ: {
+        const Sym *e = find_key(fn->im, a->sym);
+        int32_t ao = a->kind == REF_SYM ? a->a : (int32_t)a->aux, bo = b->kind == REF_SYM ? b->a : (int32_t)b->aux;
+        if (!e || ao != bo || b->sym->addr != e->addr) return 0;
+        if (a->sym->exec) return ao == 0 || (a->kind == REF_SYM && ao == -4);
+        return ao == 0 || a->sym->size == e->size;
+    }
+    case REF_UND: return a->a == b->a && !strcmp(a->name, b->name);
+    case REF_SLOT: return a->aux == b->aux && !strcmp(a->name, b->name) && !strcmp(a->sec, b->sec);
+    case REF_SELF: return a->aux == b->aux;
+    case REF_ANON: return anon_same(fo, a->t, ea->ext, fn, b->t);
+    }
+    return 0;
+}
+
+SS_UNUSED static uint32_t g_same_code_fail;   /* ALBW_SS_CONVERT_LOG: where the last failed same_code stopped */
+
+/* fo and fn the same over [0, end) with their first n relocations each: the bytes outside the
+ * relocated fields equal; the fields at the same offsets with the same types, inside the range,
+ * naming the same things (ref_same) */
+SS_UNUSED static int same_rel_range(const Fn *fo, const Fn *fn, uint32_t end, uint32_t n) {
+    uint32_t pos = 0;
+    if (end > fo->size || end > fn->size) { g_same_code_fail = 0; return 0; }
+    for (uint32_t i = 0; i < n; i++) {
+        const RelE *ea = &fo->r[i], *eb = &fn->r[i];
+        uint32_t ty = ELF32_R_TYPE(ea->info), w = rel_width(ty);
+        if (ea->off != eb->off || ty != ELF32_R_TYPE(eb->info) || ea->off < pos || ea->off > end || w > end - ea->off) {
+            g_same_code_fail = ea->off < end ? ea->off : pos;
+            return 0;
+        }
+        for (; pos < ea->off; pos++)
+            if (fo->code[pos] != fn->code[pos]) { g_same_code_fail = pos; return 0; }
+        Ref a, b;
+        if (!rel_ref(fo, ea, &a) || !rel_ref(fn, eb, &b) || !ref_same(fo, ea, &a, fn, eb, &b)) {
+            g_same_code_fail = ea->off;
+            return 0;
+        }
+        pos = ea->off + w;
+    }
+    for (; pos < end; pos++)
+        if (fo->code[pos] != fn->code[pos]) { g_same_code_fail = pos; return 0; }
+    return 1;
+}
+
+/* the whole function the same up to relocation: same size, the same relocation set */
+SS_UNUSED static int same_code_rel(const Fn *fo, const Fn *fn) {
+    if (fo->size != fn->size || fo->nr != fn->nr) {
+        uint32_t i = 0;
+        while (i < fo->nr && i < fn->nr && fo->r[i].off == fn->r[i].off) i++;
+        g_same_code_fail = i < fo->nr ? fo->r[i].off : i < fn->nr ? fn->r[i].off : 0;
+        return 0;
+    }
+    return same_rel_range(fo, fn, fo->size, fo->nr);
+}
+
+/* x86-32 instruction length decoder for the frame setup (rel_prologue): the end of the
+ * instruction at pos, its 32-bit fields (disp32, imm32 / rel32 / moffs32: where relocations can
+ * sit), whether it is a plain direct call (E8 rel32) or another relative branch, and its
+ * displacement. 0 = truncated or not decodable. */
+typedef struct { uint32_t next, f[2]; int nf, call, br; int32_t rel; } Insn;
+SS_UNUSED static int x86_insn(const uint8_t *code, uint32_t len, uint32_t pos, Insn *d) {
+    uint32_t p = pos;
+    int p66 = 0, p67 = 0, npfx = 0;
+    memset(d, 0, sizeof *d);
+    while (p < len && npfx < 14) {
+        uint8_t b = code[p];
+        if (b == 0x66) p66 = 1;
+        else if (b == 0x67) p67 = 1;
+        else if (!(b == 0xF0 || b == 0xF2 || b == 0xF3 || b == 0x26 || b == 0x2E ||
+                   b == 0x36 || b == 0x3E || b == 0x64 || b == 0x65)) break;
+        p++;
+        npfx++;
+    }
+    if (p >= len) return 0;
+    uint8_t op = code[p++];
+    int has_modrm = 0, imm = 0, rel = 0, grp3 = 0;
+    if (op == 0x0F) {
+        if (p >= len) return 0;
+        uint8_t op2 = code[p++];
+        if (op2 == 0x38 || op2 == 0x3A) {
+            if (p >= len) return 0;
+            p++;
+            has_modrm = 1;
+            imm = op2 == 0x3A;
+        } else if (op2 >= 0x80 && op2 <= 0x8F) {
+            if (p66) return 0;
+            imm = 4;
+            rel = 1;
+        } else if ((op2 >= 0x70 && op2 <= 0x73) || op2 == 0xA4 || op2 == 0xAC || op2 == 0xBA ||
+                   op2 == 0xC2 || op2 == 0xC4 || op2 == 0xC5 || op2 == 0xC6) {
+            has_modrm = 1;
+            imm = 1;
+        } else if (!((op2 >= 0x05 && op2 <= 0x09) || op2 == 0x0B || (op2 >= 0x30 && op2 <= 0x35) ||
+                     op2 == 0x77 || op2 == 0xA0 || op2 == 0xA1 || op2 == 0xA2 || op2 == 0xA8 ||
+                     op2 == 0xA9 || op2 == 0xAA || (op2 >= 0xC8 && op2 <= 0xCF))) {
+            has_modrm = 1;
+        }
+    } else if (op < 0x40) {
+        uint8_t l = op & 7u;
+        if (l <= 3u) has_modrm = 1;
+        else if (l == 4u) imm = 1;
+        else if (l == 5u) imm = p66 ? 2 : 4;
+    } else if (op < 0x60) {
+        /* inc / dec / push / pop r32 */
+    } else if (op < 0x70) {
+        if (op == 0x62 || op == 0x63) has_modrm = 1;
+        else if (op == 0x68) imm = p66 ? 2 : 4;
+        else if (op == 0x69) { has_modrm = 1; imm = p66 ? 2 : 4; }
+        else if (op == 0x6A) imm = 1;
+        else if (op == 0x6B) { has_modrm = 1; imm = 1; }
+    } else if (op < 0x80) {
+        imm = 1;
+        rel = 1;
+    } else if (op < 0x90) {
+        has_modrm = 1;
+        if (op == 0x80 || op == 0x82 || op == 0x83) imm = 1;
+        else if (op == 0x81) imm = p66 ? 2 : 4;
+    } else if (op < 0xA0) {
+        if (op == 0x9A) imm = p66 ? 4 : 6;
+    } else if (op < 0xB0) {
+        if (op <= 0xA3) imm = p67 ? 2 : 4;
+        else if (op == 0xA8) imm = 1;
+        else if (op == 0xA9) imm = p66 ? 2 : 4;
+    } else if (op < 0xC0) {
+        imm = op < 0xB8 ? 1 : p66 ? 2 : 4;
+    } else if (op < 0xD0) {
+        if (op == 0xC0 || op == 0xC1 || op == 0xC6) { has_modrm = 1; imm = 1; }
+        else if (op == 0xC2 || op == 0xCA) imm = 2;
+        else if (op == 0xC4 || op == 0xC5) has_modrm = 1;
+        else if (op == 0xC7) { has_modrm = 1; imm = p66 ? 2 : 4; }
+        else if (op == 0xC8) imm = 3;
+        else if (op == 0xCD) imm = 1;
+    } else if (op < 0xE0) {
+        if (op <= 0xD3 || op >= 0xD8) has_modrm = 1;
+        else if (op == 0xD4 || op == 0xD5) imm = 1;
+    } else if (op < 0xF0) {
+        if (op <= 0xE3 || op == 0xEB) { imm = 1; rel = 1; }
+        else if (op <= 0xE7) imm = 1;
+        else if (op == 0xE8 || op == 0xE9) { if (p66) return 0; imm = 4; rel = 1; }
+        else if (op == 0xEA) imm = p66 ? 4 : 6;
+    } else {
+        if (op == 0xF6 || op == 0xF7 || op == 0xFE || op == 0xFF) has_modrm = 1;
+        grp3 = op == 0xF6 || op == 0xF7;
+    }
+    if (has_modrm) {
+        if (p >= len) return 0;
+        uint8_t modrm = code[p++], mod = modrm >> 6, rm = modrm & 7u;
+        uint32_t disp = 0;
+        if (!p67) {
+            uint8_t base = rm;
+            if (mod != 3 && rm == 4u) {
+                if (p >= len) return 0;
+                base = code[p++] & 7u;
+            }
+            if ((mod == 0 && base == 5u) || mod == 2) disp = 4;
+            else if (mod == 1) disp = 1;
+        } else {
+            if ((mod == 0 && rm == 6u) || mod == 2) disp = 2;
+            else if (mod == 1) disp = 1;
+        }
+        if (disp > len - p) return 0;
+        if (disp == 4) d->f[d->nf++] = p;
+        p += disp;
+        if (grp3 && ((modrm >> 3) & 7u) <= 1u) imm = op == 0xF6 ? 1 : p66 ? 2 : 4;
+    }
+    if ((uint32_t)imm > len - p) return 0;
+    if (imm == 4) d->f[d->nf++] = p;
+    if (rel) {
+        d->rel = imm == 4 ? (int32_t)rd32(code + p) : (int8_t)code[p];
+        if (op == 0xE8 && npfx == 0) d->call = 1;
+        else d->br = 1;
+    }
+    d->next = p + (uint32_t)imm;
+    return 1;
+}
+
+/* the relocation's symbol is a PIC thunk (__x86.get_pc_thunk.bx: loads the return address) */
+SS_UNUSED static int rel_is_thunk(const Fn *f, const RelE *e) {
+    uint32_t idx = ELF32_R_SYM(e->info);
+    if (!f->im->rsym || idx >= f->im->rsym_n) return 0;
+    return !strncmp(raw_name(f->im, sym_in(f->im->rsym, idx, 0).name), "__x86.get_pc_thunk.", 19);
+}
+
+/* a direct call's relocation: R_386_PC32 / PLT32 right after an E8 opcode (a relocated rel32 is
+ * preceded by its opcode: E8 call, E9 jmp, 0F 8x jcc - so never a stray E8 byte of another
+ * instruction) */
+SS_UNUSED static int rel_is_call(const Fn *f, const RelE *e) {
+    uint32_t ty = ELF32_R_TYPE(e->info);
+    return (ty == R_386_PC32 || ty == R_386_PLT32) && e->off >= 1 && e->off <= f->size &&
+           f->size - e->off >= 4 && f->code[e->off - 1] == 0xE8;
+}
+
+/* a function's frame setup in a build with relocations: its instructions from the start up to the
+ * first real call - one with a relocation that is not to a __x86.get_pc_thunk.*, or a direct call
+ * without one that is not the PIC `call .+5` - so every push / sub / lea / add / and on %esp
+ * before it (also `lea -16(%esp), %esp; add $-n, %esp` and frames set up after a PIC thunk call).
+ * Decoded with x86_insn: every relocation in it must sit on a decoded 32-bit field, and every
+ * branch in it without one must land inside the function (size) and its other version (other).
+ * *pl = the offset of that call, at most limit. 0 = no such call, or not decodable. */
+SS_UNUSED static int rel_prologue(const Fn *f, uint32_t limit, uint32_t other, uint32_t *pl) {
+    uint32_t pos = 0, ri = 0;
+    while (pos <= limit && pos < f->size) {
+        Insn d;
+        if (!x86_insn(f->code, f->size, pos, &d)) return 0;
+        const RelE *cr = NULL;
+        int relin = 0;
+        for (; ri < f->nr && f->r[ri].off < d.next; ri++) {
+            const RelE *e = &f->r[ri];
+            if (e->off < pos || !((d.nf > 0 && e->off == d.f[0]) || (d.nf > 1 && e->off == d.f[1])) ||
+                rel_width(ELF32_R_TYPE(e->info)) != 4)
+                return 0;
+            relin = 1;
+            if (d.call && e->off == pos + 1) cr = e;
+        }
+        if (d.call) {
+            if (cr ? !rel_is_thunk(f, cr) : d.rel != 0) { *pl = pos; return 1; }
+        } else if (d.br && !relin) {
+            int64_t t = (int64_t)d.next + d.rel;
+            if (t < 0 || t >= (int64_t)f->size || t >= (int64_t)other) return 0;
+        }
+        pos = d.next;
+    }
+    return 0;
+}
+
+/* callsite_map for a state with relocations (RELC) and a binary with them: the return address at
+ * offset off of old function fo follows a call with a relocation (rel_is_call: a stray E8 inside
+ * another instruction never counts); the frame setups (rel_prologue) end at the same offset and
+ * are the same up to relocation (same_rel_range); the return goes after the new function's k-th
+ * relocated call naming the same callee as the old k-th (k counted from the start). A direct call
+ * without a relocation names a static function of the same section, never a callee a relocated
+ * call names. 0 = no safe mapping. */
+SS_UNUSED static uint32_t callsite_rel(const Fn *fo, const Fn *fn, uint32_t off) {
+    if (off < 5 || off > fo->size) return 0;
+    const RelE *ce = NULL;
+    for (uint32_t i = 0; i < fo->nr; i++)
+        if (fo->r[i].off == off - 4) { ce = &fo->r[i]; break; }
+    if (!ce || !rel_is_call(fo, ce)) return 0;
+    uint32_t plo, pln, no = 0, nn = 0;
+    if (!rel_prologue(fo, off - 5, fn->size, &plo) || !rel_prologue(fn, fn->size, fo->size, &pln) || plo != pln)
+        return 0;
+    while (no < fo->nr && fo->r[no].off < plo) no++;
+    while (nn < fn->nr && fn->r[nn].off < pln) nn++;
+    if (no != nn || !same_rel_range(fo, fn, plo, no)) return 0;
+    Ref cref, r;
+    if (!rel_ref(fo, ce, &cref) || cref.kind == REF_RAW || cref.kind == REF_SELF || cref.kind == REF_ANON) return 0;
+    uint32_t ord = 0, seen = 0;
+    for (const RelE *e = fo->r; e < ce; e++)
+        if (rel_is_call(fo, e) && rel_ref(fo, e, &r) && ref_eq(&r, &cref)) ord++;
+    for (uint32_t i = 0; i < fn->nr; i++) {
+        const RelE *e = &fn->r[i];
+        if (rel_is_call(fn, e) && rel_ref(fn, e, &r) && ref_same(fo, ce, &cref, fn, e, &r) && seen++ == ord)
+            return fn->addr + e->off + 4;
+    }
+    return 0;
+}
+
+/* the relocations of im (im->rel: absolute r_offset, ascending) inside [addr, addr + size):
+ * the first's index, the count */
+SS_UNUSED static uint32_t rel_range(const Image *im, uint32_t addr, uint32_t size, uint32_t *first) {
+    uint32_t lo = 0, hi = im->nrel, n = 0;
+    while (lo < hi) {
+        uint32_t m = lo + (hi - lo) / 2;
+        if (im->rel[m].off < addr) lo = m + 1;
+        else hi = m;
+    }
+    while (lo + n < im->nrel && im->rel[lo + n].off - addr < size) n++;
+    *first = lo;
+    return n;
+}
+
+/* the function at addr (size bytes, at code) of the current build, with its relocations */
+SS_UNUSED static int fn_view(const Image *im, uint32_t addr, uint32_t size, const uint8_t *code, Fn *f) {
+    uint32_t lo, n = rel_range(im, addr, size, &lo);
+    memset(f, 0, sizeof *f);
+    f->r = malloc((n ? n : 1) * sizeof *f->r);
+    if (!f->r) return 0;
+    for (uint32_t k = 0; k < n; k++) f->r[k] = (RelE){im->rel[lo + k].off - addr, im->rel[lo + k].info, 0};
+    f->im = im;
+    f->addr = addr;
+    f->size = size;
+    f->code = code;
+    f->nr = n;
+    return 1;
+}
+
+/* the old function at addr (its CODE record: size bytes at code) with the relocations the state
+ * recorded for it (im->relc). 0 = the state has none for it, or a damaged record */
+SS_UNUSED static int fn_relc(const Image *im, uint32_t addr, const uint8_t *code, uint32_t size, Fn *f) {
+    memset(f, 0, sizeof *f);
+    const uint8_t *p = im->relc;
+    if (!p || im->relc_n < 8 || rd32(p) != SS_RELC_VERSION) return 0;
+    const uint8_t *e = p + im->relc_n;
+    uint32_t nf = rd32(p + 4);
+    p += 8;
+    for (uint32_t i = 0; i < nf; i++) {
+        if ((size_t)(e - p) < 12) return 0;
+        uint32_t a = rd32(p), sz = rd32(p + 4), n = rd32(p + 8);
+        p += 12;
+        if ((size_t)n > (size_t)(e - p) / 12) return 0;
+        if (a != addr) { p += (size_t)n * 12; continue; }
+        if (sz != size) return 0;
+        f->r = malloc((n ? n : 1) * sizeof *f->r);
+        if (!f->r) return 0;
+        for (uint32_t k = 0; k < n; k++) {
+            f->r[k] = (RelE){rd32(p + 12 * (size_t)k), rd32(p + 12 * (size_t)k + 4), rd32(p + 12 * (size_t)k + 8)};
+            if (f->r[k].off >= size || (k && f->r[k].off <= f->r[k - 1].off)) { free(f->r); f->r = NULL; return 0; }
+        }
+        f->im = im;
+        f->addr = addr;
+        f->size = size;
+        f->code = code;
+        f->nr = n;
+        return 1;
+    }
+    return 0;
+}
+
+/* the RELC trailer section: u32 version, u32 nfunc, per function u32 addr, u32 size, u32 n,
+ * n x {u32 offset in the function, u32 r_info (symbol: index into the SYMS symbol table; type),
+ * u32 extent}. extent: for a field designating .rodata, the bytes from there up to the next
+ * object start in .rodata (starts[], ascending: symbol starts and relocation targets) or its end,
+ * else 0. The function list is the CODE section's (fa / fs / fc: address, size, bytes). Returns
+ * the section's size; out NULL: only that. */
+SS_UNUSED static size_t relc_build(const Image *im, size_t nfn, const uint32_t *fa, const uint32_t *fs,
+                                   const uint8_t *const *fc, const uint32_t *starts, uint32_t nstarts, uint8_t *out) {
+    size_t o = 8;
+    if (out) { wr32(out, SS_RELC_VERSION); wr32(out + 4, (uint32_t)nfn); }
+    for (size_t k = 0; k < nfn; k++) {
+        uint32_t lo, n = rel_range(im, fa[k], fs[k], &lo);
+        if (out) { wr32(out + o, fa[k]); wr32(out + o + 4, fs[k]); wr32(out + o + 8, n); }
+        o += 12;
+        for (uint32_t i = 0; i < n; i++, o += 12) {
+            if (!out) continue;
+            const RelE *e = &im->rel[lo + i];
+            uint32_t off = e->off - fa[k], x, t, ext = 0;
+            if (fs[k] - off >= 4 && im->ro &&
+                rel_xt(im, ELF32_R_TYPE(e->info), fc[k] + off, e->off, 1, &x, &t) &&
+                t - im->ro_addr < im->ro_size) {
+                uint32_t a = 0, b = nstarts, end = im->ro_addr + im->ro_size;
+                while (a < b) {   /* the first start past t */
+                    uint32_t m = a + (b - a) / 2;
+                    if (starts[m] <= t) a = m + 1;
+                    else b = m;
+                }
+                if (a < nstarts && starts[a] < end) end = starts[a];
+                ext = end - t;
+            }
+            wr32(out + o, off);
+            wr32(out + o + 4, e->info);
+            wr32(out + o + 8, ext);
+        }
+    }
+    return o;
+}
+
 #if UINTPTR_MAX == 0xFFFFFFFFu
 #define SS_MAX_BLOBS 512   /* >= 16 fixed + SS_MAX_RANGES (256) + 2*64 threads */
 extern char albw_data[] __attribute__((weak));   /* the game's .data (tools/gen_data.py, .albw_rw) */
@@ -236,6 +879,96 @@ static Image g_self;
 static int g_self_ok = -1;
 static int g_self_sec_overflow;
 static uint8_t *g_self_file;   /* .symtab / .strtab / section names of this binary */
+static size_t g_self_file_n;
+static int g_self_symtab;      /* .symtab's section index */
+
+/* a static relocation section of this binary (--emit-relocs: not loaded, against .symtab) whose
+ * entries lie inside the file; its target section */
+static const Elf32_Shdr *self_rel_sec(const Elf32_Shdr *sh, int nsh, int i) {
+    const Elf32_Shdr *r = &sh[i];
+    if (r->sh_type != SHT_REL || (r->sh_flags & SHF_ALLOC) || (int)r->sh_link != g_self_symtab ||
+        r->sh_info == 0 || r->sh_info >= (uint32_t)nsh || r->sh_offset > g_self_file_n ||
+        r->sh_size > g_self_file_n - r->sh_offset)
+        return NULL;
+    return &sh[r->sh_info];
+}
+static int cmp_rel(const void *a, const void *b) {
+    const RelE *x = a, *y = b;
+    if (x->off != y->off) return x->off < y->off ? -1 : 1;
+    return x->info < y->info ? -1 : x->info > y->info;
+}
+
+/* this binary's code relocations (g_self.rel): every static relocation section that applies to an
+ * executable section, R_386_NONE left out. None (a build without --emit-relocs): nrel 0 */
+static void self_rels(const Elf32_Ehdr *eh, const Elf32_Shdr *sh) {
+    size_t n = 0;
+    if (eh->e_machine != 3) return;   /* EM_386: the R_386_* types rel_ref reads */
+    for (int i = 0; i < eh->e_shnum; i++) {
+        const Elf32_Shdr *t = self_rel_sec(sh, eh->e_shnum, i);
+        if (t && (t->sh_flags & SHF_EXECINSTR) && (t->sh_flags & SHF_ALLOC)) n += sh[i].sh_size / 8;
+    }
+    if (!n || n > SIZE_MAX / sizeof *g_self.rel || !(g_self.rel = malloc(n * sizeof *g_self.rel))) return;
+    uint32_t k = 0;
+    for (int i = 0; i < eh->e_shnum; i++) {
+        const Elf32_Shdr *t = self_rel_sec(sh, eh->e_shnum, i);
+        if (!t || !(t->sh_flags & SHF_EXECINSTR) || !(t->sh_flags & SHF_ALLOC)) continue;
+        for (size_t j = 0; j + 8 <= sh[i].sh_size; j += 8) {
+            const uint8_t *q = g_self_file + sh[i].sh_offset + j;
+            uint32_t off = rd32(q), info = rd32(q + 4);
+            if (ELF32_R_TYPE(info) == 0 || off - t->sh_addr >= t->sh_size) continue;
+            g_self.rel[k++] = (RelE){off, info, 0};
+        }
+    }
+    qsort(g_self.rel, k, sizeof *g_self.rel, cmp_rel);
+    g_self.nrel = k;
+}
+
+static int cmp_u32(const void *a, const void *b) {
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+/* the object starts in this binary's .rodata (RELC extents, relc_build): its symbols' starts and
+ * the addresses every static relocation (code and data) designates there; ascending, unique */
+static uint32_t *g_ro_starts;
+static uint32_t g_ro_nstarts;
+static int self_ro_starts(void) {
+    static int done = -1;
+    if (done >= 0) return done;
+    done = 0;
+    if (!g_self.ro || !g_self.nrel) return 0;
+    const Elf32_Ehdr *eh = (const Elf32_Ehdr *)g_self_file;
+    const Elf32_Shdr *sh = (const Elf32_Shdr *)(g_self_file + eh->e_shoff);
+    size_t cap = (size_t)g_self.nsym;
+    for (int i = 0; i < eh->e_shnum; i++)
+        if (self_rel_sec(sh, eh->e_shnum, i)) cap += sh[i].sh_size / 8;
+    uint32_t *a = malloc((cap ? cap : 1) * sizeof *a), n = 0;
+    if (!a) return 0;
+    for (int i = 0; i < g_self.nsym; i++)
+        if (g_self.sym[i].addr - g_self.ro_addr < g_self.ro_size) a[n++] = g_self.sym[i].addr;
+    for (int i = 0; i < eh->e_shnum; i++) {
+        const Elf32_Shdr *t = self_rel_sec(sh, eh->e_shnum, i);
+        if (!t || t->sh_type == SHT_NOBITS || !(t->sh_flags & SHF_ALLOC)) continue;
+        for (size_t j = 0; j + 8 <= sh[i].sh_size; j += 8) {
+            const uint8_t *q = g_self_file + sh[i].sh_offset + j;
+            uint32_t off = rd32(q), info = rd32(q + 4), in = off - t->sh_addr, x, tg;
+            if (in >= t->sh_size || t->sh_size - in < 4 || t->sh_offset > g_self_file_n ||
+                in > g_self_file_n - t->sh_offset || g_self_file_n - t->sh_offset - in < 4)
+                continue;
+            if (rel_xt(&g_self, ELF32_R_TYPE(info), g_self_file + t->sh_offset + in, off,
+                       (t->sh_flags & SHF_EXECINSTR) != 0, &x, &tg) &&
+                tg - g_self.ro_addr < g_self.ro_size)
+                a[n++] = tg;
+        }
+    }
+    qsort(a, n, sizeof *a, cmp_u32);
+    uint32_t u = 0;
+    for (uint32_t i = 0; i < n; i++) if (!u || a[u - 1] != a[i]) a[u++] = a[i];
+    g_ro_starts = a;
+    g_ro_nstarts = u;
+    done = 1;
+    return 1;
+}
 
 static int self_image(void) {
     if (g_self_ok >= 0) return g_self_ok;
@@ -245,9 +978,11 @@ static int self_image(void) {
     fseek(f, 0, SEEK_END);
     long n = ftell(f);
     fseek(f, 0, SEEK_SET);
+    if (n <= 0) { fclose(f); return 0; }
     g_self_file = malloc((size_t)n);
     if (!g_self_file || fread(g_self_file, 1, (size_t)n, f) != (size_t)n) { fclose(f); return 0; }
     fclose(f);
+    g_self_file_n = (size_t)n;
     const Elf32_Ehdr *eh = (const Elf32_Ehdr *)g_self_file;
     if (memcmp(eh->e_ident, ELFMAG, SELFMAG) || eh->e_ident[EI_CLASS] != ELFCLASS32) return 0;
     const Elf32_Shdr *sh = (const Elf32_Shdr *)(g_self_file + eh->e_shoff);
@@ -255,7 +990,7 @@ static int self_image(void) {
     const Elf32_Shdr *sym = NULL, *str = NULL;
     for (int i = 0; i < eh->e_shnum; i++) {
         const char *nm = shs + sh[i].sh_name;
-        if (sh[i].sh_type == SHT_SYMTAB) { sym = &sh[i]; str = &sh[sh[i].sh_link]; }
+        if (sh[i].sh_type == SHT_SYMTAB) { sym = &sh[i]; str = &sh[sh[i].sh_link]; g_self_symtab = i; }
         if ((sh[i].sh_flags & SHF_ALLOC) && sh[i].sh_addr && sh[i].sh_size) {
             if (g_self.nsec >= SS_MAX_SECS) {
                 g_self_sec_overflow = 1;
@@ -275,6 +1010,8 @@ static int self_image(void) {
     if (image_syms_any(&g_self, g_self_file + sym->sh_offset, sym->sh_size / sizeof(Elf32_Sym), 0,
                        (const char *)g_self_file + str->sh_offset, str->sh_size))
         return 0;
+    image_got_init(&g_self);
+    self_rels(eh, sh);
     g_self_ok = 1;
     return 1;
 }
@@ -289,12 +1026,10 @@ typedef struct {
     size_t rngs_off, rngs_end;        /* the RNGS part */
     int nr;                           /* ranges in it */
     size_t body_end;                  /* where the trailer starts */
-    const uint8_t *xlay, *rnga, *syms, *roda, *code;
-    size_t xlay_n, rnga_n, syms_n, roda_n, code_n;
+    const uint8_t *xlay, *rnga, *syms, *roda, *code, *relc;
+    size_t xlay_n, rnga_n, syms_n, roda_n, code_n, relc_n;
 } Parse;
 
-static uint16_t rd16(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
-static uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 int albw_mem_ss_region(int i, uint8_t **base, uint32_t *committed);
 
 static int add_blob(Parse *ps, size_t off, size_t len, int pol, uint32_t addr, uint32_t tag) {
@@ -378,6 +1113,7 @@ static int parse_body(const uint8_t *p, size_t n, const Lay *L, Parse *ps, char 
         if (tag == TAG('S', 'Y', 'M', 'S')) { ps->syms = d; ps->syms_n = len; continue; }
         if (tag == TAG('R', 'O', 'D', 'A')) { ps->roda = d; ps->roda_n = len; continue; }
         if (tag == TAG('C', 'O', 'D', 'E')) { ps->code = d; ps->code_n = len; continue; }
+        if (tag == TAG('R', 'E', 'L', 'C')) { ps->relc = d; ps->relc_n = len; continue; }
         /* VRAM holds pixels; the small structured records may hold return addresses (contexts) */
         int pol = tag == TAG('V', 'R', 'A', 'M') ? P_SKIP
                 : (tag == TAG('M', 'T', 'L', 'S') || tag == TAG('O', 'S', 'K', '1')) ? P_STACK : P_HEAP;
@@ -463,9 +1199,32 @@ void ss_convert_write_trailer(SsBuf *b, const SsLayout *lay, const SsRangeInfo *
     size_t sn = 4 + g_self.nsec * sizeof(Sec) + 4 + sym->sh_size + 4 + str->sh_size;
     uint8_t *ra = calloc(1, ra_n ? ra_n : 1), *sp = malloc(sn), *ro = malloc(4 + g_self.ro_size);
     uint8_t *cd = malloc(code_bytes ? code_bytes : 1);
-    if (!ra || !sp || !ro || !cd) {
+    /* RELC: the relocations inside the CODE functions (relc_build). A binary without relocations
+     * (linked without --emit-relocs) writes none: a later build compares this state's code the
+     * legacy way */
+    uint32_t *fsz = NULL;
+    const uint8_t **fcode = NULL;
+    uint8_t *rl = NULL;
+    size_t rl_n = 0;
+    int rl_err = 0;
+    if (g_self.nrel) {
+        self_ro_starts();   /* none (out of memory): extents run to .rodata's end, refused on load */
+        fsz = malloc((nfn ? nfn : 1) * sizeof *fsz);
+        fcode = malloc((nfn ? nfn : 1) * sizeof *fcode);
+        if (fsz && fcode) {
+            for (size_t k = 0; k < nfn; k++) {
+                uint32_t st;
+                fsz[k] = self_func_of(fn[k], &st);
+                fcode[k] = (const uint8_t *)(uintptr_t)fn[k];
+            }
+            rl_n = relc_build(&g_self, nfn, fn, fsz, fcode, g_ro_starts, g_ro_nstarts, NULL);
+            rl = malloc(rl_n);
+        }
+        rl_err = !fsz || !fcode || !rl;
+    }
+    if (!ra || !sp || !ro || !cd || rl_err) {
         fprintf(stderr, "ss_convert: ERROR: out of memory for the conversion trailer\n");
-        free(ra); free(sp); free(ro); free(cd); free(fn);
+        free(ra); free(sp); free(ro); free(cd); free(fn); free(fsz); free(fcode); free(rl);
         b->err = 1;
         return;
     }
@@ -508,6 +1267,13 @@ void ss_convert_write_trailer(SsBuf *b, const SsLayout *lay, const SsRangeInfo *
     }
     put_sec(b, TAG('C', 'O', 'D', 'E'), cd, (size_t)(q - cd));
     free(cd);
+    if (rl) {
+        relc_build(&g_self, nfn, fn, fsz, fcode, g_ro_starts, g_ro_nstarts, rl);
+        put_sec(b, TAG('R', 'E', 'L', 'C'), rl, rl_n);
+    }
+    free(rl);
+    free(fsz);
+    free(fcode);
     free(fn);
 }
 
@@ -551,293 +1317,38 @@ static const uint8_t *old_code(const Conv *c, uint32_t start, uint32_t *size) {
     return NULL;
 }
 
-/* same code except relocated operands (same_range below): every differing byte lies in a 32-bit
- * relocatable field of a decoded instruction whose old and new values name the same callee or
- * object in their builds (call / jump targets, absolute and GOT-relative addresses, the GOT base
- * offset `add $imm, %ebx`). A changed constant, struct offset or callee does not pass. */
-static uint32_t g_same_code_fail;   /* ALBW_SS_CONVERT_LOG: where the last failed same_code stopped */
+/* ---- states without relocations (RELC): every release up to this one. Unchanged from before the
+ * relocation records, so their states convert exactly as they always have. */
 
-/* Lockstep x86-32 instruction length + relocatable 32-bit field locator (at most 2 fields per
- * instruction: disp32 and imm32/rel32/moffs32). Returns end offset > pos, or 0 if truncated.
- * Prefixes, opcodes, ModRM, SIB, disp8/16, imm8/16/rel8, stack-frame displacements (mod == 2
- * with %esp/%ebp), mov $imm32, %esp (0xBC), and stack-pointer imm32 (81 mod=3 rm=4) are never
- * marked relocatable so stack-frame or opcode edits cannot pass as relocations. */
-static uint32_t x86_step(const uint8_t *code, uint32_t len, uint32_t pos, uint32_t reloc[2], int *nreloc) {
-    uint32_t p = pos;
-    int p66 = 0, p67 = 0, npfx = 0;
-    *nreloc = 0;
-    while (p < len && npfx < 14) {
-        uint8_t b = code[p];
-        if (b == 0x66) { p66 = 1; p++; npfx++; continue; }
-        if (b == 0x67) { p67 = 1; p++; npfx++; continue; }
-        if (b == 0xF0 || b == 0xF2 || b == 0xF3 || b == 0x26 || b == 0x2E ||
-            b == 0x36 || b == 0x3E || b == 0x64 || b == 0x65) { p++; npfx++; continue; }
-        break;
-    }
-    if (p >= len) return 0;
-    uint8_t op = code[p++], op2 = 0, modrm = 0;
-    int in_0f = 0, has_modrm = 0, imm = 0, imm_reloc = 0, is_grpf = 0;
-    if (op == 0x0F) {
-        in_0f = 1;
-        if (p >= len) return 0;
-        op2 = code[p++];
-        if (op2 == 0x38 || op2 == 0x3A) {
-            if (p >= len) return 0;
-            p++;
-            has_modrm = 1;
-            imm = (op2 == 0x3A) ? 1 : 0;
-        } else if ((op2 >= 0x80 && op2 <= 0x8F)) {
-            imm = p66 ? 2 : 4;
-            imm_reloc = !p66;
-        } else if ((op2 >= 0x70 && op2 <= 0x73) || op2 == 0xA4 || op2 == 0xAC ||
-                   op2 == 0xBA || op2 == 0xC2 || op2 == 0xC4 || op2 == 0xC5 || op2 == 0xC6) {
-            has_modrm = 1;
-            imm = 1;
-        } else if ((op2 >= 0x05 && op2 <= 0x09) || op2 == 0x0B || (op2 >= 0x30 && op2 <= 0x35) ||
-                   op2 == 0x77 || op2 == 0xA0 || op2 == 0xA1 || op2 == 0xA2 ||
-                   op2 == 0xA8 || op2 == 0xA9 || op2 == 0xAA || (op2 >= 0xC8 && op2 <= 0xCF)) {
-            has_modrm = 0;
-        } else {
-            has_modrm = 1;
-        }
-    } else if (op < 0x40) {
-        uint8_t l = op & 7u;
-        if (l <= 3u) has_modrm = 1;
-        else if (l == 4u) imm = 1;
-        else if (l == 5u) { imm = p66 ? 2 : 4; imm_reloc = !p66; }
-    } else if (op < 0x60) {
-        /* inc/dec/push/pop r32 */
-    } else if (op < 0x70) {
-        if (op == 0x62 || op == 0x63) has_modrm = 1;
-        else if (op == 0x68) { imm = p66 ? 2 : 4; imm_reloc = !p66; }
-        else if (op == 0x69) { has_modrm = 1; imm = p66 ? 2 : 4; }
-        else if (op == 0x6A) imm = 1;
-        else if (op == 0x6B) { has_modrm = 1; imm = 1; }
-    } else if (op < 0x80) {
-        imm = 1;
-    } else if (op < 0x90) {
-        has_modrm = 1;
-        if (op == 0x80 || op == 0x82 || op == 0x83) imm = 1;
-        else if (op == 0x81) { imm = p66 ? 2 : 4; imm_reloc = !p66; }
-    } else if (op < 0xA0) {
-        if (op == 0x9A) imm = p66 ? 4 : 6;
-    } else if (op < 0xB0) {
-        if (op <= 0xA3) { imm = p67 ? 2 : 4; imm_reloc = !p67; }
-        else if (op == 0xA8) imm = 1;
-        else if (op == 0xA9) { imm = p66 ? 2 : 4; imm_reloc = !p66; }
-    } else if (op < 0xC0) {
-        if (op < 0xB8) imm = 1;
-        else { imm = p66 ? 2 : 4; imm_reloc = !p66 && op != 0xBC; }
-    } else if (op < 0xD0) {
-        if (op == 0xC0 || op == 0xC1 || op == 0xC6) { has_modrm = 1; imm = 1; }
-        else if (op == 0xC2 || op == 0xCA) imm = 2;
-        else if (op == 0xC4 || op == 0xC5) has_modrm = 1;
-        else if (op == 0xC7) { has_modrm = 1; imm = p66 ? 2 : 4; imm_reloc = !p66; }
-        else if (op == 0xC8) imm = 3;
-        else if (op == 0xCD) imm = 1;
-    } else if (op < 0xE0) {
-        if (op <= 0xD3 || op >= 0xD8) has_modrm = 1;
-        else if (op == 0xD4 || op == 0xD5) imm = 1;
-    } else if (op < 0xF0) {
-        if (op <= 0xE7 || op == 0xEB) imm = 1;
-        else if (op == 0xE8 || op == 0xE9) { imm = p66 ? 2 : 4; imm_reloc = !p66; }
-        else if (op == 0xEA) imm = p66 ? 4 : 6;
-    } else {
-        if (op == 0xF6 || op == 0xF7 || op == 0xFE || op == 0xFF) has_modrm = 1;
-        if (op == 0xF6 || op == 0xF7) is_grpf = 1;
-    }
-    if (has_modrm) {
-        if (p >= len) return 0;
-        modrm = code[p++];
-        uint8_t mod = modrm >> 6, rm = modrm & 7u;
-        int disp = 0, disp_reloc = 0;
-        if (!p67) {
-            int base = (int)rm;
-            if (mod != 3 && rm == 4u) {
-                if (p >= len) return 0;
-                uint8_t sib = code[p++];
-                base = (int)(sib & 7u);
-            }
-            if ((mod == 0 && base == 5) || mod == 2) {
-                disp = 4;
-                /* mod==0 disp32 is an absolute address; mod==2 disp32(%esp/%ebp) is a stack-frame slot offset */
-                disp_reloc = (mod == 0) || (base != 4 && base != 5);
-            } else if (mod == 1) disp = 1;
-        } else {
-            if ((mod == 0 && rm == 6u) || mod == 2) disp = 2;
-            else if (mod == 1) disp = 1;
-        }
-        if (disp == 4 && disp_reloc && *nreloc < 2) reloc[(*nreloc)++] = p;
-        if ((uint32_t)disp > len - p) return 0;
-        p += (uint32_t)disp;
-        if (is_grpf && ((modrm >> 3) & 7u) <= 1u) imm = (op == 0xF6) ? 1 : (p66 ? 2 : 4);
-        if (!in_0f && op == 0x81 && (modrm & 0xC7u) == 0xC4u) imm_reloc = 0;   /* never relocate %esp imm32 */
-    }
-    if (imm == 4 && imm_reloc && *nreloc < 2) reloc[(*nreloc)++] = p;
-    if ((uint32_t)imm > len - p) return 0;
-    return p + (uint32_t)imm;
-}
-
-static int is_prefix(uint8_t b) {
-    return b == 0x66 || b == 0x67 || b == 0xF0 || b == 0xF2 || b == 0xF3 || b == 0x26 || b == 0x2E ||
-           b == 0x36 || b == 0x3E || b == 0x64 || b == 0x65;
-}
-
-/* does the decoded instruction [pos, next) allocate stack by writing %esp (sub/or/adc/sbb/xor $imm
- * or %reg into %esp, mov/lea into %esp, mov $imm32, %esp, xchg with %esp)? Not push/pop/call/ret,
- * not stack alignment (`and $-n, %esp`) and not cdecl cleanup (`add $n, %esp`). */
-static int allocates_esp(const uint8_t *code, uint32_t pos, uint32_t next) {
-    uint32_t p = pos;
-    while (p < next && is_prefix(code[p])) p++;
-    if (p >= next) return 0;
-    uint8_t op = code[p];
-    if (op == 0xBC || op == 0x94) return 1;   /* mov $imm32, %esp; xchg %eax, %esp */
-    if (p + 1 >= next) return 0;
-    uint8_t m = code[p + 1], mod = m >> 6, reg = (m >> 3) & 7u, rm = m & 7u;
-    switch (op) {
-    case 0x81: case 0x83: return mod == 3 && rm == 4 && reg != 0 && reg != 4 && reg != 7;   /* not add/and/cmp */
-    case 0x09: case 0x11: case 0x19: case 0x29: case 0x31: case 0x89: case 0xC7:
-        return mod == 3 && rm == 4;
-    case 0x0B: case 0x13: case 0x1B: case 0x2B: case 0x33: case 0x8B: case 0x8D:
-        return reg == 4;
-    case 0x87: return reg == 4 || (mod == 3 && rm == 4);
-    }
-    return 0;
-}
-
-/* frame setup: the bytes up to the end of the later of (a) the first instruction in the first 64
- * that allocates stack through %esp (allocates_esp) and (b) the first `sub $imm, %esp` (83 EC ib /
- * 81 EC id) in the first 32, both before any ret. Covers `sub $n, %esp`, `lea -n(%esp), %esp;
- * sub $m, %esp`, and register-sized frames (`mov $n, %eax; [call ___chkstk_ms;] sub %eax, %esp`).
- * 0 = none. */
-static uint32_t prologue_len(const uint8_t *code, uint32_t sz) {
-    uint32_t pos = 0, alloc = 0, sub = 0, reloc[2];
-    int nreloc;
-    while (pos < 64 && pos < sz && !(alloc && sub)) {
-        uint32_t next = x86_step(code, sz, pos, reloc, &nreloc);
-        if (!next || code[pos] == 0xC3 || code[pos] == 0xC2) break;
-        if (!alloc && allocates_esp(code, pos, next)) alloc = next;
-        if (!sub && pos < 32 && ((next - pos == 3 && code[pos] == 0x83 && code[pos + 1] == 0xEC) ||
-                                 (next - pos == 6 && code[pos] == 0x81 && code[pos + 1] == 0xEC))) sub = next;
-        pos = next;
-    }
-    return alloc > sub ? alloc : sub;
-}
-
-/* the section of an image containing a; -1 = none */
-static int sec_at(const Image *im, uint32_t a) {
-    for (int i = 0; i < im->nsec; i++)
-        if (a - im->sec[i].addr < im->sec[i].size) return i;
-    return -1;
-}
-
-/* the GOT base of an image (.got.plt, else .got); 0 = none */
-static uint32_t got_base(const Image *im) {
-    uint32_t got = 0;
-    for (int i = 0; i < im->nsec; i++) {
-        if (!strcmp(im->sec[i].name, ".got.plt")) return im->sec[i].addr;
-        if (!strcmp(im->sec[i].name, ".got")) got = im->sec[i].addr;
-    }
-    return got;
-}
-
-/* is address na in the current build the relocated counterpart of address oa in the old build?
- * A symbol start, or an offset inside a sized symbol, whose key names a symbol in the current build
- * at the same offset decides. Otherwise: for a call / jump target (code), both in a PLT section
- * (stubs are stack neutral); for data, both in sections of the same name (unnamed objects such as
- * string literals). A different callee, a callee without a symbol, or a changed constant fails. */
-static int same_addr(const Conv *c, uint32_t oa, uint32_t na, int code) {
-    int f, k = sym_at(&c->old, oa, &f), mapped = 0;
-    for (int i = 0; i < k; i++) {
-        const Sym *os = &c->old.sym[f + i];
-        uint32_t off = oa - os->addr;
-        if (off && (!os->sized || off >= os->size)) continue;
-        const Sym *nt = find_key(c->cur, os);
-        if (!nt) continue;
-        if (nt->addr + off == na) return 1;
-        mapped = 1;
-    }
-    if (mapped) return 0;
-    int so = sec_at(&c->old, oa), sn = sec_at(c->cur, na);
-    if (so < 0 || sn < 0) return 0;
-    const char *a = c->old.sec[so].name, *b = c->cur->sec[sn].name;
-    if (code) return !strncmp(a, ".plt", 4) && !strncmp(b, ".plt", 4);
-    return !strcmp(a, b);
-}
-
-/* old code o (function at oaddr) and new code n (at naddr) the same over [from, to) - instruction
- * boundaries of o - up to relocation. Instructions are decoded in lockstep (x86_step); bytes
- * outside 32-bit relocatable fields must match. A relocatable field may differ only as a
- * relocation can:
- *  - call / jmp / jcc rel32: a target inside the function at the same offset in the new one, else
- *    the same callee (same_addr; never to / from an unsymbolized target);
- *  - the -fPIC GOT offset `add $imm32, %reg` (81 C0+r, r != esp): moved by exactly the GOT's move
- *    relative to the function;
- *  - any other address (disp32, moffs32, imm32): the same object (same_addr), absolute or
- *    GOT-relative.
- * strict (frame setup): register immediates (mov/alu $imm32, %reg) must match byte for byte as
- * well - `sub %reg, %esp` can size the frame with them. */
-static int same_range(const Conv *c, uint32_t oaddr, const uint8_t *o, uint32_t naddr, const uint8_t *n,
-                      uint32_t from, uint32_t to, uint32_t flen, int strict) {
-    uint32_t pos = from, got_o = got_base(&c->old), got_n = got_base(c->cur);
-    while (pos < to) {
-        uint32_t reloc[2];
-        int nreloc = 0;
-        uint32_t next = x86_step(o, to, pos, reloc, &nreloc);
-        if (!next) {
-            if (o[pos] != n[pos]) { g_same_code_fail = pos; return 0; }
-            pos++;
-            continue;
-        }
-        uint32_t opi = pos;
-        while (opi + 1 < next && is_prefix(o[opi])) opi++;
-        uint8_t op = o[opi], m = opi + 1 < next ? o[opi + 1] : 0;
-        int is_branch = ((op == 0xE8 || op == 0xE9) && next - opi == 5) ||
-                        (op == 0x0F && (m & 0xF0u) == 0x80u && next - opi == 6);
-        int is_got = (op == 0x81 && next - opi == 6 && (m & 0xF8u) == 0xC0u && (m & 7u) != 4u);
-        int reg_imm = strict && !is_got &&
-                      ((op >= 0xB8 && op <= 0xBF) || (op < 0x40 && (op & 7u) == 5u) ||
-                       (op == 0x81 && (m >> 6) == 3) || (op == 0xC7 && (m >> 6) == 3) || op == 0x69);
-        for (uint32_t k = pos; k < next;) {
-            int is_rel = !reg_imm && ((nreloc > 0 && k == reloc[0]) || (nreloc > 1 && k == reloc[1]));
-            if (is_rel && k + 4 <= next) {
-                uint32_t ro = rd32(o + k), rn = rd32(n + k);
-                if (ro != rn) {
-                    int ok;
-                    if (is_branch) {
-                        uint32_t ot = oaddr + next + ro, nt = naddr + next + rn;
-                        if (ot - oaddr < flen) ok = (nt - naddr == ot - oaddr);
-                        else ok = same_addr(c, ot, nt, 1);
-                    } else if (is_got) {
-                        ok = got_o && got_n && rn - ro == (got_n - got_o) - (naddr - oaddr);
-                    } else {
-                        ok = same_addr(c, ro, rn, 0) ||
-                             (got_o && got_n && same_addr(c, got_o + ro, got_n + rn, 0));
-                    }
-                    if (!ok) { g_same_code_fail = k; return 0; }
-                }
-                k += 4;
-            } else {
-                if (o[k] != n[k]) { g_same_code_fail = k; return 0; }
-                k++;
+/* same code except relocated operands: every differing byte lies in a 4-byte operand whose value
+ * moved by an address-sized amount (call / jump targets, absolute addresses, the GOT base offset
+ * `add $imm, %ebx` and GOT-relative data offsets: they all shift with the layout). A same-size
+ * change of an instruction or a small constant can pass; it keeps the frame layout, which is
+ * what resuming needs. */
+static int legacy_same_code(const Conv *c, const uint8_t *o, const uint8_t *n, uint32_t len) {
+    (void)c;
+    for (uint32_t i = 0; i < len; i++) {
+        if (o[i] == n[i]) continue;
+        /* a 32-bit field (call rel32, a GOT offset, an address) that moved: of the 4-byte windows
+         * holding byte i, take the one with the smallest difference - the window on the field itself.
+         * The first plausible window could start a byte or two early (a shifted delta can look small
+         * too) and leave the field's top byte unexplained: user slot 10 was refused for a
+         * `call rel32` at the very end of albw_os_ss_park_all after an unrelated rebuild */
+        uint32_t best_j = 0, best_d = 0;
+        int ok = 0;
+        for (uint32_t j = i >= 3 ? i - 3 : 0; j <= i && j + 4 <= len; j++) {
+            int32_t d = (int32_t)(rd32(n + j) - rd32(o + j));
+            if (d != 0 && d > -0x1000000 && d < 0x1000000) {
+                int clean = 1;   /* the bytes before j in this window's reach are equal */
+                for (uint32_t k = j; k < i; k++) if (o[k] != n[k]) { clean = 0; break; }
+                uint32_t ad = d < 0 ? (uint32_t)-d : (uint32_t)d;
+                if (clean && (!ok || ad < best_d)) { ok = 1; best_j = j; best_d = ad; }
             }
         }
-        pos = next;
+        if (!ok) { g_same_code_fail = i; return 0; }
+        i = best_j + 3;
     }
     return 1;
-}
-
-/* the frame setups (prologue_len bytes) of an old and a new function the same: same_range, strict */
-static int same_prologue(const Conv *c, uint32_t oaddr, const uint8_t *o, uint32_t naddr, const uint8_t *n,
-                         uint32_t len, uint32_t flen) {
-    return same_range(c, oaddr, o, naddr, n, 0, len, flen, 1);
-}
-
-/* the whole function the same up to relocation (same_range), its frame setup strictly */
-static int same_code(const Conv *c, uint32_t oaddr, const uint8_t *o, uint32_t naddr, const uint8_t *n, uint32_t len) {
-    uint32_t pl = prologue_len(o, len);
-    return same_range(c, oaddr, o, naddr, n, 0, pl, len, 1) &&
-           same_range(c, oaddr, o, naddr, n, pl, len, len, 0);
 }
 
 /* does the old code have a call instruction ending right before a? */
@@ -850,18 +1361,36 @@ static int after_call(const uint8_t *code, uint32_t start, uint32_t size, uint32
     return 0;
 }
 
+/* the prologues of an old and a new function the same, but for the immediate of `add $imm32, %reg`
+ * (81 C0+r id, r != esp): the -fPIC GOT offset after `call 0; pop %ebx`, which changes whenever code
+ * placed after the function grows (a later compilefix) without the frame changing. Everything that
+ * shapes the frame (pushes, `sub $n, %esp`) must still match byte for byte. */
+static int legacy_same_prologue(const uint8_t *o, const uint8_t *n, uint32_t len) {
+    for (uint32_t i = 0; i < len; i++) {
+        if (i + 6 <= len && o[i] == 0x81 && n[i] == 0x81 && o[i + 1] == n[i + 1] &&
+            (o[i + 1] & 0xF8) == 0xC0 && (o[i + 1] & 7) != 4) { i += 5; continue; }
+        if (o[i] != n[i]) return 0;
+    }
+    return 1;
+}
+
 /* A return address into a function that changed: if it follows a direct call (E8 rel32), return
  * after the same call in the new code - the k-th call to the same callee (by symbol), k counted
  * from the start of the function in both versions - provided the prologue (pushes + stack frame
  * size, the bytes up to and including the first `sub $imm, %esp`) is byte-identical, so the saved
  * frame still fits. 0 = no safe mapping. (Edits elsewhere in a function that is on a saved stack,
  * e.g. plat_end_frame where states are taken, no longer refuse every older state.) */
-static uint32_t callsite_map(Conv *c, const Sym *s, const Sym *n, const uint8_t *oc, uint32_t osz, uint32_t v) {
+static uint32_t legacy_callsite_map(Conv *c, const Sym *s, const Sym *n, const uint8_t *oc, uint32_t osz, uint32_t v) {
     uint32_t off = v - s->addr;
     if (off < 5 || off > osz || oc[off - 5] != 0xE8) return 0;
     const uint8_t *nc = (const uint8_t *)(uintptr_t)n->addr;
-    uint32_t pl = prologue_len(oc, osz);
-    if (!pl || pl > n->size || !same_prologue(c, s->addr, oc, n->addr, nc, pl, osz)) return 0;
+    /* prologue: up to the first sub $imm8/$imm32, %esp (83 EC ib / 81 EC id) within 32 bytes */
+    uint32_t pl = 0;
+    for (uint32_t i = 0; i + 2 < 32 && i + 2 < osz; i++) {
+        if (oc[i] == 0x83 && oc[i + 1] == 0xEC) { pl = i + 3; break; }
+        if (oc[i] == 0x81 && oc[i + 1] == 0xEC) { pl = i + 6; break; }
+    }
+    if (!pl || pl > n->size || !legacy_same_prologue(oc, nc, pl)) return 0;
     uint32_t otgt = v + (uint32_t)rd32(oc + off - 4);
     int f, k = sym_at(&c->old, otgt, &f);
     const Sym *ot = NULL;
@@ -877,6 +1406,38 @@ static uint32_t callsite_map(Conv *c, const Sym *s, const Sym *n, const uint8_t 
             if ((int)seen++ == ord) return n->addr + i + 5;
         }
     return 0;
+}
+
+/* ---- the comparison map_word uses: exact (relocation records) when the state recorded its
+ * relocations (RELC) and this binary has its own (--emit-relocs), else the legacy rules above */
+static int rel_mode(const Conv *c) { return c->old.relc && c->cur->nrel; }
+
+/* old function s (CODE record oc, osz bytes) the same as current function t, up to relocation */
+static int code_same(Conv *c, const Sym *s, const uint8_t *oc, uint32_t osz, const Sym *t) {
+    const uint8_t *tc = (const uint8_t *)(uintptr_t)t->addr;
+    if (!rel_mode(c)) return legacy_same_code(c, oc, tc, osz);
+    Fn fo, fn;
+    memset(&fn, 0, sizeof fn);
+    g_same_code_fail = 0;
+    int ok = fn_relc(&c->old, s->addr, oc, osz, &fo) && fn_view(c->cur, t->addr, osz, tc, &fn) &&
+             same_code_rel(&fo, &fn);
+    free(fo.r);
+    free(fn.r);
+    return ok;
+}
+
+/* the return address v into old function s after the same call in current function t: 0 = none */
+static uint32_t code_callsite(Conv *c, const Sym *s, const Sym *t, const uint8_t *oc, uint32_t osz, uint32_t v) {
+    if (!rel_mode(c)) return legacy_callsite_map(c, s, t, oc, osz, v);
+    Fn fo, fn;
+    memset(&fn, 0, sizeof fn);
+    uint32_t na = 0;
+    if (fn_relc(&c->old, s->addr, oc, osz, &fo) &&
+        fn_view(c->cur, t->addr, t->size, (const uint8_t *)(uintptr_t)t->addr, &fn))
+        na = callsite_rel(&fo, &fn, v - s->addr);
+    free(fo.r);
+    free(fn.r);
+    return na;
 }
 
 /* The save-state entry albw_ss_frame_point itself changed (its frame size too, so callsite_map
@@ -1252,7 +1813,7 @@ static uint32_t map_word(Conv *c, const uint8_t *at, uint32_t v, int pol) {
                 return na;
             }
         }
-        if (n->size != osz || !same_code(c, s->addr, oc, n->addr, (const uint8_t *)(uintptr_t)n->addr, osz)) {
+        if (n->size != osz || !code_same(c, s, oc, osz, n)) {
             /* Wrapped function (native/wraps.txt): when <name>__decomp exists in c->cur, check only
              * <name>__decomp (ret-decomp then ret-decomp-callsite) and refuse if neither matches —
              * never callsite_map onto a changed wrapper n whose saved registers can differ. */
@@ -1265,14 +1826,13 @@ static uint32_t map_word(Conv *c, const uint8_t *at, uint32_t v, int pol) {
                 d = find_key(c->cur, &dk);
             }
             if (d) {
-                if (d->exec && (d->sized ? d->size == osz : d->size >= osz) &&
-                    same_code(c, s->addr, oc, d->addr, (const uint8_t *)(uintptr_t)d->addr, osz)) {
+                if (d->exec && (d->sized ? d->size == osz : d->size >= osz) && code_same(c, s, oc, osz, d)) {
                     c->code++;
                     logw(c, at, v, d->addr + off, "ret-decomp", d->name, off);
                     return d->addr + off;
                 }
                 if (d->exec) {
-                    uint32_t da = callsite_map(c, s, d, oc, osz, v);
+                    uint32_t da = code_callsite(c, s, d, oc, osz, v);
                     if (da) {
                         c->code++;
                         logw(c, at, v, da, "ret-decomp-callsite", d->name, off);
@@ -1280,7 +1840,7 @@ static uint32_t map_word(Conv *c, const uint8_t *at, uint32_t v, int pol) {
                     }
                 }
             } else {
-                uint32_t na = callsite_map(c, s, n, oc, osz, v);
+                uint32_t na = code_callsite(c, s, n, oc, osz, v);
                 if (na) {
                     c->code++;
                     logw(c, at, v, na, "ret-callsite", s->name, off);
@@ -1508,6 +2068,12 @@ static int old_image(Conv *c, const Parse *ps) {
     }
     c->old.code = ps->code;
     c->old.code_n = ps->code_n;
+    /* relocation records of a version this build reads (fn_relc), else the legacy comparison */
+    if (ps->relc && ps->relc_n >= 8 && rd32(ps->relc) == SS_RELC_VERSION) {
+        c->old.relc = ps->relc;
+        c->old.relc_n = ps->relc_n;
+    }
+    image_got_init(&c->old);
     return 0;
 }
 
@@ -1756,6 +2322,7 @@ out:
     if (c->log) fclose(c->log);
     free(c->old.sym);
     free(c->old.hash);
+    free(c->old.by_idx);
     free(c);
     free(ps);
     return rc;

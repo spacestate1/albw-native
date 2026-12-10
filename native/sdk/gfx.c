@@ -1838,8 +1838,9 @@ __attribute__((noinline)) void albw_gfx_mark_early_submission(uint32_t top_dbuf_
     int report = 0;
     bool gl = on_gl_thread();
     lock();
-    /* recorded on the list (saved with it) only when the early 00601390 fired irq_on_done */
-    if (G.bound) G.bound->early_cb_fired = G.bound->req_run > 0 && G.bound->irq_on_done;
+    /* recorded on the list (saved with it) only when the early 00601390 fired irq_on_done: as in
+     * kick(), that needs a completion callback too (irq_on_done with no callback fires nothing) */
+    if (G.bound) G.bound->early_cb_fired = G.bound->req_run > 0 && G.bound->irq_on_done && G.bound->callback;
     uint64_t presents = gl ? G.presents : 0;
     g_early.seq++;
     g_early.top = top_dbuf_id;

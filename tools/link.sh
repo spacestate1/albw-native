@@ -296,7 +296,12 @@ if [[ $ARCH == android ]]; then
         -o $OUT "${NATIVE[@]}" $B/native/stubs.o $B/albw_game.o $B/native/hf_thunks.o $SDL -lm -lz -llog -landroid -lEGL -ldl \
         $(cat $B/hf_wrap.txt) "${NAMES[@]}" -Wl,-Map=$OUT.map
 else
-clang "${MFLAGS[@]}" -no-pie "${LDSAN[@]}" -o $OUT "${NATIVE[@]}" $B/native/stubs.o $B/albw_game.o $SDL -lm -lz -rdynamic "${NAMES[@]}" -Wl,-Map=$OUT.map
+# i386: keep the static relocations of the code (.rel.text etc., not loaded): a save state records
+# those of the functions on its stacks and a later build compares them exactly
+# (native/runtime/ss_convert.c same_code_rel / callsite_rel). Also the Windows payload (build/win/albw).
+EMIT_RELOCS=()
+[[ $ARCH == x86 ]] && EMIT_RELOCS=(-Wl,--emit-relocs)
+clang "${MFLAGS[@]}" -no-pie "${EMIT_RELOCS[@]}" "${LDSAN[@]}" -o $OUT "${NATIVE[@]}" $B/native/stubs.o $B/albw_game.o $SDL -lm -lz -rdynamic "${NAMES[@]}" -Wl,-Map=$OUT.map
 fi
 # i386 only: float results come back in x87 st(0); direct calls that ignore one (void/int
 # prototype of a float-returning function) would leak x87 slots until every float is NaN.
@@ -304,8 +309,23 @@ fi
 if [[ $ARCH == x86 && "${ALBW_X87FIX:-1}" != 0 ]]; then
     python3 tools/x87check.py --thunks $OUT > $B/x87pop.s 2>/dev/null
     clang --target=i686-linux-gnu -c $B/x87pop.s -o $B/native/x87pop.o
-    clang -m32 -no-pie "${LDSAN[@]}" -o $OUT "${NATIVE[@]}" $B/native/stubs.o $B/albw_game.o $B/native/x87pop.o $SDL -lm -lz -rdynamic "${NAMES[@]}" -Wl,-Map=$OUT.map
+    clang -m32 -no-pie "${EMIT_RELOCS[@]}" "${LDSAN[@]}" -o $OUT "${NATIVE[@]}" $B/native/stubs.o $B/albw_game.o $B/native/x87pop.o $SDL -lm -lz -rdynamic "${NAMES[@]}" -Wl,-Map=$OUT.map
     python3 tools/x87check.py --patch $OUT
+fi
+# the code relocations save-state conversion compares (see EMIT_RELOCS above): GNU ld and lld both
+# keep them with --emit-relocs; a link that dropped them would silently fall back to the legacy
+# comparison for every state saved by this build
+if [[ $ARCH == x86 ]]; then
+    # only the code's relocations and the native data's are read (ss_convert.c self_rels /
+    # self_ro_starts): the debug-info, unwind and generated-game-data ones are dropped again (size;
+    # v0.4.1's .text has ~410k relocated fields: ~3.5 MB of .rel.text on a 31 MB binary)
+    llvm-objcopy --wildcard --remove-section='.rel.debug*' --remove-section=.rel.eh_frame \
+        --remove-section='.rel.albw_*' $OUT || exit 1
+    RE=$(command -v llvm-readelf || command -v readelf || true)
+    if [[ -n $RE ]] && ! "$RE" -SW $OUT | grep -q ' \.rel\.text '; then
+        echo "link: ERROR: $OUT has no .rel.text (linked without --emit-relocs?)" >&2
+        exit 1
+    fi
 fi
 # Android: hard-float fixes patched into the linked library in place (an integer argument Ghidra typed
 # float; tools/armpatch.py): nothing moves, so save states of the previous build keep loading

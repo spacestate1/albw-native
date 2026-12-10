@@ -76,6 +76,19 @@ A relink moves code and native statics. Loading a state of another build rewrite
   objects / string starts count; stacks and register contexts also map return addresses, when the
   function is unchanged (same size; differences only in relocated operands). String literals are
   matched by their bytes.
+- **Relocation records (RELC):** the i386 build links with `--emit-relocs` (tools/link.sh keeps
+  `.rel.text` and the native data's relocations, drops the debug / unwind / game-data ones), and the
+  trailer gains a RELC section: the relocations inside every function in CODE (offset, type,
+  symbol-table index, and for a .rodata target the object's extent). When both the state and this
+  binary have them, "unchanged" is exact (`same_code_rel`): identical bytes outside the relocated
+  fields, the same fields with the same types, each naming the same symbol + addend by key (an
+  anonymous .rodata object - string literal, jump table, constant - by its bytes, jump-table labels
+  relative to the function; PLT / GOT entries by symbol name). A changed function maps a return
+  address only after the k-th relocated call to the same callee when everything up to its first real
+  call (the frame setup: pushes, `lea` / `add` / `sub` on %esp, the PIC thunk sequence) is the same
+  up to relocation and no branch there leaves either version (`callsite_rel`). States without RELC
+  (every release up to v0.4.1) or a binary without relocations convert with the earlier rules
+  (`legacy_same_code` / `legacy_callsite_map`), unchanged.
 - Static data moves symbol by symbol into this build's ranges; the fixed game data and the named
   ranges (sound voices) move whole.
 - `frame_point_tail()` (`albw_ss_fp_tail`, logged as `ret-fp-tail`) runs before `same_code()` so

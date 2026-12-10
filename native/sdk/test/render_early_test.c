@@ -39,6 +39,7 @@ static uint64_t g_next_ser;
 typedef struct {
     uint32_t req_used, req_run;
     int irq_on_done;
+    int callback;              /* nonzero: the list has a completion callback (CmdList.callback) */
     int req_is_dma[16];
 } SimList;
 static struct {
@@ -81,7 +82,7 @@ static void sim_kick(void) {
             else g_sim.prep_dma_exec++;
         }
     }
-    if (done && g_sim.list.irq_on_done && !early_done) {
+    if (done && g_sim.list.irq_on_done && g_sim.list.callback && !early_done) {
         if (g_sim.cur_thread == 1) g_sim.main_cbs++;
         else g_sim.prep_cbs++;
     }
@@ -172,8 +173,9 @@ uint64_t albw_gfx_dbuf_serial(uint32_t dbuf_id) {
 }
 void albw_gfx_mark_early_submission(uint32_t top, uint32_t bot) {
     log_call(C_MARK, top, bot);
-    /* mirrors sdk/gfx.c: marked only when the early run fired irq_on_done */
-    if (g_sim.active) g_sim.early_cb_fired = g_sim.list.req_run > 0 && g_sim.list.irq_on_done;
+    /* mirrors sdk/gfx.c: marked only when the early run fired irq_on_done (which needs a callback) */
+    if (g_sim.active)
+        g_sim.early_cb_fired = g_sim.list.req_run > 0 && g_sim.list.irq_on_done && g_sim.list.callback;
 }
 
 /* ------------------------------------------------------------------ helpers */
@@ -388,6 +390,7 @@ static void test_loader_append_stopped(void) {
     g_pending_top_slot = 1;
     g_pending_bot_slot = 1;
     g_sim.list.irq_on_done = 1;
+    g_sim.list.callback = 1;
     g_sim.list.req_used = 2;
     g_sim.list.req_run = 0;
 
@@ -469,6 +472,7 @@ static void test_irq_enabled_during_wait(void) {
         g_pending_top_slot = 1;
         g_pending_bot_slot = 1;
         g_sim.list.irq_on_done = 0;
+        g_sim.list.callback = 1;
         g_sim.list.req_used = 2;
         g_sim.list.req_run = 0;
         func_0032259C(g_self, 0x11, 0x22);
@@ -479,6 +483,42 @@ static void test_irq_enabled_during_wait(void) {
         if (restored == 1) g_sim.early_cb_fired = saved;   /* saved before the enable */
         g_sim.list.irq_on_done = 1;
         if (restored == 2) g_sim.early_cb_fired = saved;   /* saved after the enable */
+        g_sim.cur_thread = 2;
+        uint32_t idx = g_sim.list.req_used++;
+        g_sim.list.req_is_dma[idx] = 1;
+        sim_kick();
+        CHECK(g_sim.prep_cbs == 0);
+        g_sim.cur_thread = 1;
+        func_00601390();
+        CHECK(g_sim.list.req_run == 3);
+        CHECK(g_sim.main_cbs == 1);
+    }
+}
+
+/* irq_on_done on but no completion callback during the early run (kick() fires nothing), one
+ * registered during the unlocked wait: the early run must not be recorded as having fired, so the
+ * post-wait run fires the callback once - live and after restoring a state saved in the wait. */
+static void test_callback_set_during_wait(void) {
+    for (int restored = 0; restored < 2; restored++) {
+        reset();
+        g_sim.active = 1;
+        g_sim.sim_decomp = 1;
+        g_sim.cur_thread = 1;
+        g_self[0x49] = 1;
+        g_self[0x53] = 2;
+        g_pending_top_slot = 1;
+        g_pending_bot_slot = 1;
+        g_sim.list.irq_on_done = 1;
+        g_sim.list.callback = 0;
+        g_sim.list.req_used = 2;
+        g_sim.list.req_run = 0;
+        func_0032259C(g_self, 0x11, 0x22);
+        CHECK(g_sim.list.req_run == 2);
+        CHECK(g_sim.main_cbs == 0);
+        CHECK(g_sim.early_cb_fired == 0);   /* nothing fired: nothing to suppress */
+        int saved = g_sim.early_cb_fired;
+        g_sim.list.callback = 1;
+        if (restored) g_sim.early_cb_fired = saved;
         g_sim.cur_thread = 2;
         uint32_t idx = g_sim.list.req_used++;
         g_sim.list.req_is_dma[idx] = 1;
@@ -502,6 +542,7 @@ int main(void) {
     test_multitick_rotation();
     test_loader_append_stopped();
     test_irq_enabled_during_wait();
+    test_callback_set_during_wait();
     if (g_fail) {
         fprintf(stderr, "render_early_test: %d failure(s)\n", g_fail);
         return 1;
