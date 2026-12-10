@@ -1013,6 +1013,17 @@ static uint32_t map_word(Conv *c, const uint8_t *at, uint32_t v, int pol) {
                                                        these waits on the render lock: the render.c entry points only
                                                        TRY it (lock_try) and fall back */
                                                     "interp_texture_mutated", "rrp_samp",
+                                                    /* audit (review 4): the modified game-thread producers
+                                                       render_display_register / _unregister (render lock),
+                                                       render_fog_lut_set (fog registry mutex), h3d_forget_range,
+                                                       h3d_blob_set / _drop / _set_texaddr, h3d_vtx_new and the
+                                                       H3D memory hook (h3d mutex), fraglight_lut_set / _import
+                                                       (LUT registry mutex) all take a BLOCKING mutex: a game
+                                                       thread can park inside them, so they must never be listed
+                                                       here. Their only interpolation callee, interp_notify_inval,
+                                                       is listed above. The review 4 helpers (first-bind checks,
+                                                       fog upload commit, fence drain) are static, not noinline,
+                                                       inside functions already listed or GL-thread only */
                                                     NULL };
         for (int i = 0; never_blocks[i]; i++)
             if (!strcmp(s->name, never_blocks[i])) return v;
