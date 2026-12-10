@@ -695,9 +695,14 @@ SS_UNUSED static uint32_t g_same_code_fail;   /* ALBW_SS_CONVERT_LOG: where the 
 /* x86-32 instruction length decoder (fn_decode): the end of the instruction at pos, its 32-bit
  * fields (disp32, imm32 / rel32 / moffs32: where relocations can sit), whether it is a plain direct
  * call (E8 rel32), another relative branch (rf / rw: its displacement field, 4 or 1 bytes, the
- * instruction's last) or an indirect call (ff /2), and the displacement. 0 = truncated or not
- * decodable. */
-typedef struct { uint32_t next, f[2], rf, rw; int nf, call, br, icall; int32_t rel; } Insn;
+ * instruction's last), an indirect call (ff /2) or an indirect jump (ff /4, ff /5: a jump table or
+ * computed target, callsite_rel cannot follow it), and the displacement. 0 = truncated, or not an
+ * instruction this decoder knows the length of: VEX / EVEX / XOP encodings (c4 / c5 / 62 / 8f with
+ * a register-form or non-zero reg byte after them: the bytes that follow are not a ModRM, and read
+ * as one they invent instructions - `vpshufd $0xe8` decoded as LDS + jo + a call ending inside the
+ * next mov), 3DNow!, xbegin / xabort, and the opcodes undefined in 32-bit code. Refusing is always
+ * safe: the comparison then refuses too. */
+typedef struct { uint32_t next, f[2], rf, rw; int nf, call, br, icall, ijmp; int32_t rel; } Insn;
 SS_UNUSED static int x86_insn(const uint8_t *code, uint32_t len, uint32_t pos, Insn *d) {
     uint32_t p = pos;
     int p66 = 0, p67 = 0, npfx = 0;
@@ -714,9 +719,22 @@ SS_UNUSED static int x86_insn(const uint8_t *code, uint32_t len, uint32_t pos, I
     if (p >= len) return 0;
     uint8_t op = code[p++];
     int has_modrm = 0, imm = 0, rel = 0, grp3 = 0;
+    /* VEX (c4 / c5), EVEX (62) and XOP (8f): LES / LDS / BOUND / POP r/m only with a memory ModRM
+     * (8f: reg 0); anything else starts a vector encoding this decoder does not measure */
+    if (op == 0xC4 || op == 0xC5 || op == 0x62 || op == 0x8F) {
+        if (p >= len) return 0;
+        if (op == 0x8F ? ((code[p] >> 3) & 7u) != 0 : (code[p] >> 6) == 3) return 0;
+    }
+    if (op == 0xD6 || op == 0xF1) return 0;   /* salc, int1: never compiled */
     if (op == 0x0F) {
         if (p >= len) return 0;
         uint8_t op2 = code[p++];
+        /* undefined / reserved in 32-bit code, 3DNow! (0f 0f: an opcode byte after the operand),
+         * GETSEC; nothing a compiler emits */
+        if (op2 == 0x04 || op2 == 0x0A || op2 == 0x0C || op2 == 0x0E || op2 == 0x0F ||
+            (op2 >= 0x24 && op2 <= 0x27) || (op2 >= 0x36 && op2 <= 0x37) || op2 == 0x39 ||
+            (op2 >= 0x3B && op2 <= 0x3F) || op2 == 0x7A || op2 == 0x7B || op2 == 0xA6 || op2 == 0xA7)
+            return 0;
         if (op2 == 0x38 || op2 == 0x3A) {
             if (p >= len) return 0;
             p++;
@@ -801,8 +819,12 @@ SS_UNUSED static int x86_insn(const uint8_t *code, uint32_t len, uint32_t pos, I
         if (disp > len - p) return 0;
         if (disp == 4) d->f[d->nf++] = p;
         p += disp;
-        if (grp3 && ((modrm >> 3) & 7u) <= 1u) imm = op == 0xF6 ? 1 : p66 ? 2 : 4;
-        if (op == 0xFF && ((modrm >> 3) & 7u) == 2u) d->icall = 1;
+        uint8_t reg = (modrm >> 3) & 7u;
+        if (grp3 && reg <= 1u) imm = op == 0xF6 ? 1 : p66 ? 2 : 4;
+        if ((op == 0xC6 || op == 0xC7) && reg != 0) return 0;   /* xabort / xbegin (a rel32 branch) */
+        if (op == 0xFF && reg == 2u) d->icall = 1;
+        if (op == 0xFF && (reg == 3u || reg == 7u)) return 0;   /* far call; undefined */
+        if (op == 0xFF && (reg == 4u || reg == 5u)) d->ijmp = 1;
     }
     if ((uint32_t)imm > len - p) return 0;
     if (imm == 4) d->f[d->nf++] = p;

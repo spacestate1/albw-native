@@ -576,6 +576,44 @@ static void test_scan_fallback(void) {
     rimg_free(&rn);
 }
 
+/* I1: the decoder refuses encodings it cannot measure instead of reading them as legacy opcodes:
+ * `vpshufd $0xe8,%xmm0,%xmm1; mov $0x44332211,%eax` (c5 f9 70 c8 e8 | b8 ..) read as LDS + jo + an
+ * E8 "call" ending inside the mov; with identical old and new bytes callsite_rel mapped a return
+ * address after that call */
+static void test_decoder(void) {
+    static Image oi, ni;
+    memset(&oi, 0, sizeof oi);
+    memset(&ni, 0, sizeof ni);
+    static const uint8_t vex[] = {0xC5, 0xF9, 0x70, 0xC8, 0xE8, 0xB8, 0x11, 0x22, 0x33, 0x44, 0xC3};
+    uint8_t ob[sizeof vex], nb[sizeof vex];
+    memcpy(ob, vex, sizeof vex);
+    memcpy(nb, vex, sizeof vex);
+    Fn fo = {&oi, 0x1000, sizeof ob, ob, NULL, 0}, fn = {&ni, 0x2000, sizeof nb, nb, NULL, 0};
+    CHECK_EQ(fn_decode(&fo, sizeof ob, NULL, NULL, NULL), 0u, "I1: VEX (c5, register ModRM) not decoded");
+    CHECK_EQ(callsite_rel(&fo, &fn, 9), 0u, "I1: no call invented inside a VEX instruction + mov");
+    struct { uint8_t b[8]; uint32_t n, want; const char *what; } cs[] = {
+        {{0xC4, 0xE2, 0x79, 0x18, 0xC0}, 5, 0, "VEX3 (c4, register ModRM)"},
+        {{0x62, 0xF1, 0x7C, 0x48, 0x28, 0xC1}, 6, 0, "EVEX (62, register ModRM)"},
+        {{0x8F, 0xE8, 0x78, 0xC2, 0xC0, 0x01}, 6, 0, "XOP (8f, reg != 0)"},
+        {{0x0F, 0x0F, 0xC1, 0xB4}, 4, 0, "3DNow! (0f 0f)"},
+        {{0xC7, 0xF8, 0x00, 0x00, 0x00, 0x00}, 6, 0, "xbegin rel32"},
+        {{0xD6}, 1, 0, "salc"},
+        {{0xFF, 0x18}, 2, 0, "far call"},
+        {{0xC4, 0x06}, 2, 2, "les (%esi),%eax"},
+        {{0x8F, 0x00}, 2, 2, "pop (%eax)"},
+        {{0x62, 0x06}, 2, 2, "bound (%esi),%eax"},
+        {{0xC7, 0xC0, 0x01, 0x00, 0x00, 0x00}, 6, 6, "mov $1,%eax (c7 /0)"},
+    };
+    for (size_t k = 0; k < sizeof cs / sizeof *cs; k++) {
+        Fn f = {&oi, 0x1000, cs[k].n, cs[k].b, NULL, 0};
+        CHECK_EQ(fn_decode(&f, cs[k].n, NULL, NULL, NULL), cs[k].want, cs[k].what);
+    }
+    Insn d;
+    static const uint8_t jt[] = {0xFF, 0x24, 0x85, 0, 0, 0, 0}, jr[] = {0xFF, 0xE1};
+    CHECK(x86_insn(jt, sizeof jt, 0, &d) && d.ijmp && d.next == 7);
+    CHECK(x86_insn(jr, sizeof jr, 0, &d) && d.ijmp && d.next == 2);
+}
+
 /* anonymous .rodata rules (anon_same) on raw bytes: old .rodata at 0x1000, new at 0x2000, the
  * object at +0x10 in both; o / n: the bytes there; ext: the recorded extent */
 static int anon_case(const char *o, const char *n, uint32_t len, uint32_t ext) {
@@ -1083,6 +1121,7 @@ int main(void) {
     test_tables(0);
     test_tables(1);
     test_relc_compare();
+    test_decoder();
     test_anon_rules();
     test_scan_fallback();
     test_relc_roundtrip();
