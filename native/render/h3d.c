@@ -631,9 +631,10 @@ static void ibuf_upload(Ibuf *b) {
     int fresh = !b->ibo;
     if (fresh) glGenBuffers(1, &b->ibo);
     if (!b->ibo) return;   /* no name: never specify through whatever is bound (dirty: asked for again) */
-    glBindVertexArray(0);
     /* specified through GL_COPY_WRITE_BUFFER: GL_ELEMENT_ARRAY_BUFFER is VAO state, and binding / specifying it
-       with VAO 0 is an error on desktop GL 3.3 core (draw() binds it inside the layout's VAO) */
+       with VAO 0 is an error on desktop GL 3.3 core (draw() binds it inside the layout's VAO). GL_COPY_WRITE_BUFFER
+       is not VAO state: the bound VAO is left alone, so render.c's VAO shadow stays true on every return here (a
+       dropped draw never reaches render_draw_bind, which would invalidate it) */
     GLint prev_cw = 0;   /* context state: the binding found is put back (the upload leaves no trace in it) */
     glGetIntegerv(0x8F37 /* GL_COPY_WRITE_BUFFER (binding) */, &prev_cw);
     glBindBuffer(0x8F37 /* GL_COPY_WRITE_BUFFER */, b->ibo);
@@ -652,11 +653,28 @@ static void ibuf_upload(Ibuf *b) {
     g_st.ibo_uploads++;
 }
 
-static void vtx_upload(H3dVtx *v, uint32_t verts) {
-    if (!v->vao) glGenVertexArrays(1, &v->vao);
-    if (!v->vbo) glGenBuffers(1, &v->vbo);
-    glBindVertexArray(v->vao);
+/* 0: nothing uploaded (no name, or a fresh name's first bind rejected), the draw is dropped and v stays dirty */
+static int vtx_upload(H3dVtx *v, uint32_t verts) {
+    int fresh_vao = !v->vao, fresh_vbo = !v->vbo;
+    if (fresh_vao) glGenVertexArrays(1, &v->vao);
+    if (fresh_vbo) glGenBuffers(1, &v->vbo);
+    if (!v->vao || !v->vbo) { v->dirty = 1; return 0; }
+    /* a fresh name's first bind is checked by a binding query before anything is written through it (GL keeps the
+       previous binding when it rejects a bind: the data / attribute pointers would land in render.c's stream VBO or
+       VAO). The buffer first: GL_ARRAY_BUFFER is not VAO state, so a rejected buffer leaves the bound VAO (and
+       render.c's VAO shadow) as found; a rejected VAO bind leaves it too */
     glBindBuffer(GL_ARRAY_BUFFER, v->vbo);
+    if (fresh_vbo) {
+        GLint cur = 0;
+        glGetIntegerv(0x8894 /* GL_ARRAY_BUFFER_BINDING */, &cur);
+        if ((GLuint)cur != v->vbo) { glDeleteBuffers(1, &v->vbo); v->vbo = 0; v->dirty = 1; return 0; }
+    }
+    glBindVertexArray(v->vao);
+    if (fresh_vao) {
+        GLint cur = 0;
+        glGetIntegerv(0x85B5 /* GL_VERTEX_ARRAY_BINDING */, &cur);
+        if ((GLuint)cur != v->vao) { v->vao = 0; v->dirty = 1; return 0; }   /* the name is dropped (gl.h has no glDeleteVertexArrays) and made again */
+    }
     /* the game's vertex buffers, one after the other in the GL buffer (usually just one) */
     int nb = h3d_vtx_ext(v) && v->nbuffers > 1 ? (v->nbuffers < H3D_MAX_VBUF ? v->nbuffers : H3D_MAX_VBUF) : 1;
     int dyn = h3d_vtx_ext(v) && v->dynamic;
@@ -711,6 +729,7 @@ static void vtx_upload(H3dVtx *v, uint32_t verts) {
     v->verts = verts;
     v->dirty = 0;
     g_st.vbo_uploads++;
+    return 1;
 }
 
 /* Index buffer address of a draw: the PICA index word (0x227) holds a 28-bit offset from the
@@ -1041,8 +1060,9 @@ static void draw(const ROp *op) {
     int need_sh = shadow_on();
     if (ib->dirty || dyn || (need_sh && !ib->shadow)) ibuf_upload(ib);
     if (!ib->ibo) { pthread_mutex_unlock(&g_mx); g_st.dropped++; return; }   /* no index buffer object (ibuf_upload) */
-    if (v->dirty || dyn || v->verts < ib->max_index + 1 || (need_sh && !vsh_find(v)))
-        vtx_upload(v, v->verts > ib->max_index + 1 && !v->dirty && !dyn ? v->verts : ib->max_index + 1);
+    if ((v->dirty || dyn || v->verts < ib->max_index + 1 || (need_sh && !vsh_find(v))) &&
+        !vtx_upload(v, v->verts > ib->max_index + 1 && !v->dirty && !dyn ? v->verts : ib->max_index + 1)) {
+        pthread_mutex_unlock(&g_mx); g_st.dropped++; return; }   /* no vertex buffer / VAO (vtx_upload) */
     /* the model's own program: the material's DefaultShader variant, unless a shader bind of an
        h3d program (ROP_PROGRAM with a registered DVLE) selected one since */
     /* flag 2: a draw of a live-translated block (nw::eft, sdk/h3d.c h3d_translate_live) keeps the

@@ -179,6 +179,8 @@ static unsigned g_copy_write_specs;   /* glBuffer(Sub)Data through GL_COPY_WRITE
 static int g_inject_fresh_cw_bind;      /* the next first bind of a fresh buffer name to GL_COPY_WRITE_BUFFER: rejected */
 static int g_inject_genvao_zero;        /* next glGenVertexArrays: no name (0) and GL_OUT_OF_MEMORY */
 static int g_inject_fresh_vao_bind;     /* the next first bind of a fresh VAO name: GL_INVALID_OPERATION, unchanged */
+/* closure re-check #2 injections */
+static int g_inject_fresh_ab_bind;      /* the next first bind of a fresh buffer name to GL_ARRAY_BUFFER: rejected */
 static unsigned g_reattach;   /* an FBO attachment re-pointed at another texture (the renderer attaches once per FBO) */
 static GLint g_max_tex = 64;       /* GL_MAX_TEXTURE_SIZE */
 
@@ -531,6 +533,7 @@ static GLuint *buf_binding(GLenum t) {
 }
 static void mk_glBindBuffer(GLenum t, GLuint b) {
     if (g_inject_fresh_cw_bind && t == 0x8F37 && b && b < MAXN && !g_buf[b].bound_once) { g_inject_fresh_cw_bind = 0; g_gl_error = 0x0502; return; }
+    if (g_inject_fresh_ab_bind && t == 0x8892 && b && b < MAXN && !g_buf[b].bound_once) { g_inject_fresh_ab_bind = 0; g_gl_error = 0x0502; return; }
     if (b && b < MAXN) g_buf[b].bound_once = 1;
     GLuint *p = buf_binding(t);
     if (p) *p = b;
@@ -3327,6 +3330,44 @@ static void test_rc_h3d_ibo_bind(void) {
     diff_run(scen_h3d_ibo_bind, 2, r);   /* forked: each child's first index upload is a fresh name's */
 }
 
+/* closure re-check #2 (CRITICAL 1, IMPORTANT 6): a regular draw, then an H3D draw dropped because a fresh name's first
+   bind was rejected (0: the index buffer's, 1: the model VAO's, 2: its vertex buffer's), then a regular draw. The
+   dropped draw never reaches render_draw_bind (which invalidates render.c's VAO shadow), so it must leave the bound VAO
+   as found: the third draw runs in render.c's VAO. Nothing is written through the binding that stayed (render.c's VAO
+   keeps its attribute pointers, its stream VBO its size and bytes); the next frame uploads and draws the model */
+static void scen_h3d_fresh_binds(int v) {
+    draw_quad((uintptr_t)g_main, 0, 0, 0);
+    GLuint rv = G.vao, ab = G.array_buf;
+    CHECK(rv != 0 && ab != 0);
+    MVao vao0 = g_vao[rv];
+    size_t abn = g_buf[ab].n;
+    uint64_t abh = abn ? h_bytes(1, g_buf[ab].b, abn) : 0;
+    H3dStats st0 = h3d_stats();
+    if (v == 0) g_inject_fresh_cw_bind = 1;
+    if (v == 1) g_inject_fresh_vao_bind = 1;
+    if (v == 2) g_inject_fresh_ab_bind = 1;
+    h3d_call();
+    CHECK(!g_inject_fresh_cw_bind && !g_inject_fresh_vao_bind && !g_inject_fresh_ab_bind);   /* the H3D binds were hit */
+    g_inject_fresh_cw_bind = g_inject_fresh_vao_bind = g_inject_fresh_ab_bind = 0;
+    CHECK(h3d_stats().dropped - st0.dropped == 1);
+    CHECK(G.vao == rv);
+    CHECK(!memcmp(&g_vao[rv], &vao0, offsetof(MVao, alive)));
+    CHECK(g_buf[ab].n == abn && (abn ? h_bytes(1, g_buf[ab].b, abn) : 0) == abh);
+    (void)mk_glGetError();   /* the rejected bind's error (no capture open) */
+    draw_quad((uintptr_t)g_main, 0, 0, 0);
+    CHECK(G.vao == rv);   /* not left in VAO 0 / the model's VAO by a stale shadow */
+    render_frame_end();
+    st0 = h3d_stats();
+    game_frame(0);
+    CHECK(h3d_stats().dropped == st0.dropped);   /* uploaded and drawn */
+    render_frame_end();
+}
+static void test_rc2_h3d_fresh_binds(void) {
+    if (!g_h3d_on) return;
+    DResult r[3];
+    diff_run(scen_h3d_fresh_binds, 3, r);   /* forked: each child's first H3D upload uses fresh names */
+}
+
 /* (same class, canonical) a fresh combined colour + depth framebuffer whose first bind is rejected: nothing is attached
    through the framebuffer still bound (the previous target's), and it is never cached */
 static uint8_t g_rc_c[TOP_W * TOP_H * 4], g_rc_d[TOP_W * TOP_H * 4];
@@ -3512,6 +3553,7 @@ static int run_suite(void) {
 
     test_r4_first_replay();   /* forks: each child's replay is its process's first */
     test_rc_h3d_ibo_bind();   /* forks: each child's first H3D index upload */
+    test_rc2_h3d_fresh_binds();   /* forks: each child's first H3D index / vertex upload */
     test_sandbox_and_exactness();
     test_c_identical_without_b();
     test_uncaptured_dependencies();
