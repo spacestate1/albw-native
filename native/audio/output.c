@@ -412,7 +412,9 @@ void aud_out_stats_frame(uint64_t enter_ns, uint64_t frame_ns) {
     }
     if (!g_stats) return;
     uint64_t now = mono_ns();
-    pthread_mutex_lock(&g_mu);
+    char line[320];
+    line[0] = 0;
+    pthread_mutex_lock(&g_mu);   /* the device callback takes g_mu: format here, print after unlock */
     if (!g_st_t0_ns) g_st_t0_ns = now;
     if (g_st_last_push_ns && now - g_st_last_push_ns > g_st_max_gap_ns) g_st_max_gap_ns = now - g_st_last_push_ns;
     g_st_last_push_ns = now;
@@ -420,19 +422,20 @@ void aud_out_stats_frame(uint64_t enter_ns, uint64_t frame_ns) {
     if (frame_ns > g_st_max_frame_ns) g_st_max_frame_ns = frame_ns;
     g_st_frames++;
     if (now - g_st_t0_ns >= 1000000000ull) {
-        fprintf(stderr,
-                "audio-stats: %.2f s %llu frames, %llu callbacks, %llu underruns (%llu silent samples), "
-                "min level %lld, level %zu, max push gap %.1f ms, max enter %.1f ms, max frame %.1f ms\n",
-                (double)(now - g_st_t0_ns) / 1e9, (unsigned long long)g_st_frames, (unsigned long long)g_st_cb,
-                (unsigned long long)g_st_underrun_ev, (unsigned long long)g_st_silent,
-                g_st_min_level == (size_t)-1 ? -1LL : (long long)g_st_min_level, g_count,
-                (double)g_st_max_gap_ns / 1e6, (double)g_st_max_enter_ns / 1e6, (double)g_st_max_frame_ns / 1e6);
+        snprintf(line, sizeof line,
+                 "audio-stats: %.2f s %llu frames, %llu callbacks, %llu underruns (%llu silent samples), "
+                 "min level %lld, level %zu, max push gap %.1f ms, max enter %.1f ms, max frame %.1f ms\n",
+                 (double)(now - g_st_t0_ns) / 1e9, (unsigned long long)g_st_frames, (unsigned long long)g_st_cb,
+                 (unsigned long long)g_st_underrun_ev, (unsigned long long)g_st_silent,
+                 g_st_min_level == (size_t)-1 ? -1LL : (long long)g_st_min_level, g_count,
+                 (double)g_st_max_gap_ns / 1e6, (double)g_st_max_enter_ns / 1e6, (double)g_st_max_frame_ns / 1e6);
         g_st_t0_ns = now;
         g_st_frames = g_st_cb = g_st_underrun_ev = g_st_silent = 0;
         g_st_min_level = (size_t)-1;
         g_st_max_gap_ns = g_st_max_enter_ns = g_st_max_frame_ns = 0;
     }
     pthread_mutex_unlock(&g_mu);
+    if (line[0]) fputs(line, stderr);
 }
 
 void aud_out_push(const float *frame, int samples) {

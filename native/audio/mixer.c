@@ -342,7 +342,7 @@ bool aud_voice_busy(int v) { return valid(v) && g_v[v].qcount > 0; }
 /* ------------------------------------------------------------------ global */
 void aud_set_master_volume(float vol) {
     aud_lock();
-    g_master = vol >= 0.0f ? vol : 0.0f;
+    g_master = vol >= 0.0f && isfinite(vol) ? vol : 0.0f;
     aud_unlock();
 }
 float aud_get_master_volume(void) { return g_master; }
@@ -425,11 +425,12 @@ static void mix_voice(Voice *v, float *main_l, float *main_r, float aux[2][4][AU
     if (step > 64.0) step = 64.0;
     if (!(step >= 0.0)) step = 0.0;
     /* sanitised again here: a save state restores the voice bytes without the setters */
+    /* and the products: finite gains can overflow to inf, and 0 * inf = NaN (review of PR #107) */
     float vol = gain_or_0(v->volume), ag[2][4];
     for (int b = 0; b < 2; b++)
-        for (int c = 0; c < 4; c++) ag[b][c] = vol * gain_or_0(v->mix[4 + 4 * b + c]);
-    float gl = vol * (gain_or_0(v->mix[0]) + gain_or_0(v->mix[2]));
-    float gr = vol * (gain_or_0(v->mix[1]) + gain_or_0(v->mix[3]));
+        for (int c = 0; c < 4; c++) ag[b][c] = gain_or_0(vol * gain_or_0(v->mix[4 + 4 * b + c]));
+    float gl = gain_or_0(vol * (gain_or_0(v->mix[0]) + gain_or_0(v->mix[2])));
+    float gr = gain_or_0(vol * (gain_or_0(v->mix[1]) + gain_or_0(v->mix[3])));
     for (int i = 0; i < AUD_FRAME; i++) {
         float s = interp(v, (float)v->frac);
         v->frac += step;
@@ -441,6 +442,7 @@ static void mix_voice(Voice *v, float *main_l, float *main_r, float aux[2][4][AU
             v->h[3] = fetch(v);
         }
         if (v->mono_en) {
+            if (!isfinite(v->mono_y)) v->mono_y = 0.0f;   /* history restored by a save state */
             v->mono_y = (1.0f - v->mono_a) * s + v->mono_a * v->mono_y;
             s = v->mono_y;
         }
@@ -465,6 +467,7 @@ static void mix_voice(Voice *v, float *main_l, float *main_r, float aux[2][4][AU
 }
 
 static int32_t to_i32(float x) {
+    if (x != x) return 0;   /* NaN: lrintf gives INT_MIN on i386, which the reverb then rings out */
     if (x > 2.0e9f) return 2000000000;
     if (x < -2.0e9f) return -2000000000;
     return (int32_t)lrintf(x);
