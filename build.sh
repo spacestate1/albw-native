@@ -126,10 +126,17 @@ if [[ $DEPS == 1 ]]; then say "installing packages"; install_deps; fi
 # unversioned tools in /usr/lib/llvm-N/bin: the newest one goes first in PATH, and build/llvm_bin
 # remembers it for tools/link.sh run on its own.
 clang_major() { "$1" --version 2>/dev/null | sed -nE 's/.*clang version ([0-9]+).*/\1/p' | head -1; }
-best=$(command -v clang || true); best_v=$( [[ -n $best ]] && clang_major "$best" || echo 0)
-for d in $(ls -d /usr/lib/llvm-[0-9]*/bin 2>/dev/null); do
-    v=$(clang_major "$d/clang"); [[ -n $v && $v -gt ${best_v:-0} ]] && { best=$d/clang; best_v=$v; }
-done
+if [[ -n ${ALBW_LLVM:-} ]]; then
+    # a pinned major (tools/release.sh passes tools/llvm_version, the version CI tests with)
+    best=/usr/lib/llvm-$ALBW_LLVM/bin/clang; best_v=$(clang_major "$best")
+    [[ ${best_v:-} == "$ALBW_LLVM" ]] || {
+        echo "ALBW_LLVM=$ALBW_LLVM: $best not found (apt.llvm.org: clang-$ALBW_LLVM lld-$ALBW_LLVM llvm-$ALBW_LLVM)"; exit 1; }
+else
+    best=$(command -v clang || true); best_v=$( [[ -n $best ]] && clang_major "$best" || echo 0)
+    for d in $(ls -d /usr/lib/llvm-[0-9]*/bin 2>/dev/null); do
+        v=$(clang_major "$d/clang"); [[ -n $v && $v -gt ${best_v:-0} ]] && { best=$d/clang; best_v=$v; }
+    done
+fi
 if [[ -z $best || ${best_v:-0} -lt 19 ]]; then
     echo "clang ${best_v:-?} found; the game needs clang 19 or newer (with lld and llvm tools)."
     echo "Debian/Ubuntu: sudo apt install clang-19 lld-19 llvm-19 (or newer), then rerun."
