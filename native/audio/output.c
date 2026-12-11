@@ -435,7 +435,7 @@ void aud_out_stats_frame(uint64_t enter_ns, uint64_t frame_ns) {
         g_st_max_gap_ns = g_st_max_enter_ns = g_st_max_frame_ns = 0;
     }
     pthread_mutex_unlock(&g_mu);
-    if (line[0]) fprintf(stderr, "%s", line);   /* not fputs: the Windows loader does not provide it */
+    if (line[0]) fwrite(line, 1, strlen(line), stderr);   /* not fputs (clang turns fprintf "%s" into it): the Windows loader lacks it */
 }
 
 void aud_out_push(const float *frame, int samples) {
