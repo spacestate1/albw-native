@@ -179,6 +179,94 @@ int main(void) {
     }
     aud_set_aux_return(0, 1.0f);
 
+    /* review (PR #107): finite gains whose product overflows. Silent PCM, volume 2, aux send FLT_MAX:
+     * vol * send = inf, 0 * inf = NaN on the aux bus. The output must stay finite, bounded and free
+     * of the INT_MIN reverb tail, i.e. the same as the run with that send 0. */
+    {
+        static int16_t silence[N];
+        float mix_big[12], mix_z[12];
+        memcpy(mix_big, mix_ok, sizeof mix_big);
+        mix_big[4] = 3.4e38f;
+        memcpy(mix_z, mix_ok, sizeof mix_z);
+        mix_z[4] = 0.0f;
+        int16_t keep[N];
+        memcpy(keep, g_sine, sizeof keep);
+        memcpy(g_sine, silence, sizeof g_sine);
+        render(ref, frames, 2.0f, mix_z);
+        render(got, frames, 2.0f, mix_big);
+        memcpy(g_sine, keep, sizeof g_sine);
+        if (!same(ref, got, n, &at)) {
+            fprintf(stderr, "  overflowing aux send: sample %zu %g, send 0 gives %g\n", at, got[at], ref[at]);
+            check(0, "silent voice with an overflowing aux gain: same output as gain 0");
+        }
+    }
+
+    /* review: an infinite master volume with nothing playing is silence, not NaN */
+    {
+        for (int v = 0; v < AUD_VOICES; v++) aud_voice_reset(v);
+        aud_set_aux_fx(0, 0, NULL);
+        aud_set_master_volume(INFINITY);
+        aud_mix_frame(got);
+        aud_set_master_volume(1.0f);
+        int ok = 1;
+        for (int i = 0; i < AUD_FRAME * 2; i++) ok &= got[i] == 0.0f;
+        check(ok, "infinite master volume, no voices: silent output");
+    }
+
+    /* review: NaN effect parameters (the CPU-effect attach path copies the game's object fields
+     * unchecked) act like 0, not as a reverb whose lines fill with NaN -> INT_MIN */
+    {
+        AudFxConfig good = {.type = AUD_FX_REVERB, .early_ms = 60, .fused_ms = 4000, .predelay_ms = 20,
+                            .filter_size = {3040, 3680, 2080}};
+        AudFxConfig bad = good;
+        bad.coloration = bad.rv_damping = bad.early_gain = bad.fused_gain = NAN;
+        static const float dry_aux[12] = {0.5f, 0.5f, 0, 0, 0.5f, 0.5f, 0, 0, 0, 0, 0, 0};
+        float *runs[2] = {ref, got};
+        const AudFxConfig *cfgs[2] = {&good, &bad};
+        for (int r = 0; r < 2; r++) {
+            for (int v = 0; v < AUD_VOICES; v++) aud_voice_reset(v);
+            aud_set_aux_fx(0, 0, NULL);
+            aud_set_aux_fx(0, 0, cfgs[r]);
+            aud_set_aux_return(0, 1.0f);
+            voice_setup(0, 0.25f, dry_aux);
+            for (int f = 0; f < frames; f++) aud_mix_frame(runs[r] + (size_t)f * AUD_FRAME * 2);
+        }
+        if (!same(ref, got, n, &at)) {
+            fprintf(stderr, "  NaN reverb parameters: sample %zu %g, parameters 0 give %g\n", at, got[at], ref[at]);
+            check(0, "NaN effect parameters: same output as parameters 0");
+        }
+    }
+
+    /* review: a NaN in the one-pole filter history (restored by a save state) must not leak into
+     * the mix through a zero gain (0 * NaN = NaN). mono_y follows mono_a in the voice; find mono_a
+     * as the one float that changes with the cut-off. */
+    {
+        static const float mix_z[12] = {0};
+        render(ref, frames, 0.0f, mix_z);
+        for (int v = 0; v < AUD_VOICES; v++) aud_voice_reset(v);
+        aud_set_aux_fx(0, 0, NULL);
+        voice_setup(1, 0.0f, mix_z);
+        size_t vsz = g_voices_size / AUD_VOICES, hits = 0, off = 0;
+        uint8_t *v1 = g_voices + vsz, *snap = malloc(vsz);
+        aud_voice_set_mono_filter(1, true, 1000);
+        memcpy(snap, v1, vsz);
+        aud_voice_set_mono_filter(1, true, 3000);
+        for (size_t o = 0; o + 2 * sizeof(float) <= vsz; o += 4)
+            if (memcmp(snap + o, v1 + o, 4)) { off = o; hits++; }
+        free(snap);
+        check(hits == 1, "found the one-pole coefficient in the save-state range");
+        if (hits == 1) {
+            const float q = NAN;
+            memcpy(v1 + off + sizeof(float), &q, sizeof q);   /* mono_y */
+            int ok = 1;
+            for (int f = 0; f < 8; f++) {
+                aud_mix_frame(got);
+                for (int i = 0; i < AUD_FRAME * 2; i++) ok &= got[i] == 0.0f;
+            }
+            check(ok, "NaN one-pole history behind a zero gain: silent output");
+        }
+    }
+
     free(ref);
     free(got);
     if (!g_fail) printf("mixer_nonfinite_test: ok\n");
