@@ -216,12 +216,10 @@ static void gstate_get(GState *out) { memcpy(out, &G, sizeof G); }
 static int gstate_eq(const GState *a, const GState *b) { return !memcmp(a, b, sizeof *a); }
 
 /* B accounting */
-static int g_in_b;               /* the test is between interp_replay_frame's begin and end (render_replaying) */
 static unsigned g_live_writes, g_replay_writes, g_b_draws, g_draws;
 static uint64_t g_draw_trace;    /* sequence hash of every draw (digest + destination) */
 static uint64_t g_canon_trace;   /* the same, canonical draws only (not render_replaying) */
 static unsigned g_canon_draws;
-static GLuint g_deleted_last;
 
 static int in_replay(void) { return render_replaying(); }
 
@@ -401,7 +399,6 @@ static void mk_glDeleteTextures(GLsizei n, const GLuint *ids) {
         g_tex[t].px = NULL;
         g_tex[t].alive = 0;
         g_tex[t].deleted = 1;
-        g_deleted_last = t;
         for (int u = 0; u < 8; u++) { if (G.t2d[u] == t) G.t2d[u] = 0; if (G.tcube[u] == t) G.tcube[u] = 0; }
     }
 }
@@ -1376,7 +1373,6 @@ static int g_b_out_w = 400, g_b_out_h = 240;   /* the replay's scan-out size */
 static InterpStatus run_b(InterpFallback *why) {
     g_live_writes = g_replay_writes = g_b_draws = 0;
     g_hook_calls = 0;
-    g_in_b = 1;
     g_live_param_writes = 0;
     GLuint samp0[8];
     memcpy(samp0, G.samp, sizeof samp0);
@@ -1384,7 +1380,6 @@ static InterpStatus run_b(InterpFallback *why) {
     memcpy(ga0, G.ga, sizeof ga0);
     uint64_t vao0 = vao_hash();
     InterpStatus s = interp_replay_frame(1.0f, g_b_out_w, g_b_out_h, why);
-    g_in_b = 0;
     /* the generic attribute values (context state) and every VAO the replay did not create: exactly as found */
     CHECK(!memcmp(ga0, G.ga, sizeof ga0));
     CHECK(vao_hash() == vao0);
