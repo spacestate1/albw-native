@@ -37,7 +37,8 @@ Keep these repository-specific rules in mind when modifying native C code, decom
 - **Line endings (`.gitattributes`):** `.gitattributes` enforces `* text=auto eol=lf` across all tracked text files (and `binary` on assets/archives/binaries), and `tools/run_host_tests.sh` (`scripts_and_metadata`) fails if any tracked text file contains a `\r` (CR) byte. Windows editors (`edit_file`) may write `\r\n`, so always strip `\r` bytes before WSL builds and run `git diff --cached --check` before committing (`core.autocrlf=input`).
 - **WSL environment:** Use `wsl -d mac-recomp -u root`; do not `rsync` the 30k-file checkout over `/mnt/c` (clone locally inside WSL and fetch commits over `/mnt/c`).
 - **GPU & live user data isolation:** Verify `Get-Process -Name 'ALBW*' -ErrorAction SilentlyContinue` is empty before launching `ALBW.exe`; never run concurrent GPU instances; isolate smoke runs via `HOME`, `XDG_*`, `ALBW_ROM`, `ALBW_STATE_DIR`, `ALBW_SAVE_DIR`, `ALBW_LAYOUT_CFG`, `ALBW_TEXTURE_PACK`, `ALBW_PROGRAM_CACHE`, and `ALBW_PROGRAM_BIN` so live user saves (`~/.local/share/albw-port`) and configs (`~/.config/albw-port`) are never touched.
-- **Remotes (`origin` vs `upstream` vs `public-pr`):**
-  - `origin`: Private fork `AbstractMonkey/albw-native-dev` (active unified `master` and day-to-day pushes/builds).
-  - `upstream`: `spacestate1/albw-native` (read-only upstream sync source; **never** push directly).
-  - `public-pr`: `AbstractMonkey/albw-native` (public PR bridge holding open upstream PRs; **only** push clean release/PR branches here when intentionally bundling changes for upstream).
+- **Remotes:**
+  - `spacestate1/albw-native` is the canonical repo, and we are contributors on it (the repo owner granted write access). Push feature branches there and open PRs against its `master`. Change `master` only by merging a reviewed PR; never push to it directly.
+  - `AbstractMonkey/albw-native-dev` is the private fork. It mirrors `spacestate1/albw-native` `master`: after merges, fast-forward it (never force-push), and use it for private experiments that should not be public.
+  - `AbstractMonkey/albw-native` is the public fork. It's no longer needed for upstream PRs, because branches now go to `spacestate1/albw-native` directly.
+  - Remote names differ between checkouts (a Windows checkout's `origin` may be `spacestate1/albw-native`). Check `git remote -v` before pushing, and go by the repo URL rather than the remote name.
