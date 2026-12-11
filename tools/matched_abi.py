@@ -321,7 +321,7 @@ def ghidra_regs(sig):
     """ARM argument registers a Ghidra prototype names: param_N is the core register r(N-1)
     (N <= 4; Ghidra keeps the name when it types an integer register as float), fparam_K is sK;
     None when a parameter has another name."""
-    m = re.search(r"\((.*)\)\s*$", sig)
+    m = re.search(r"\((.*)\)\s*$", sig, re.S)
     if not m:
         return None
     out = set()
@@ -342,7 +342,7 @@ def ghidra_regs(sig):
 
 # Ghidra prototypes (build_decomp's sigs: 'ret func_X(type name, ...)') -> kinds
 def ghidra_kinds(sig):
-    m = re.search(r"\((.*)\)\s*$", sig)
+    m = re.search(r"\((.*)\)\s*$", sig, re.S)
     if not m:
         return None
     ps = [p.strip() for p in split_top(m.group(1))]
@@ -909,9 +909,16 @@ def native_source_overrides(root=ROOT):
     return out
 
 
+def one_line(params):
+    """A Ghidra parameter list on one line: Ghidra wraps long ones (004FBA18's definition breaks after
+    param_5), and a line break inside the prototype made ghidra_kinds() give up, so the layout check
+    skipped every call into such a callee (00263D84, the Ice Hinox death, PR #90)."""
+    return " ".join(params.split())
+
+
 def ghidra_row_defs(text):
     """{func_X: (return type, parameter text)} of a Ghidra text's non-static definitions."""
-    return {m.group(2): (m.group(1).strip(), m.group(3).strip()) for m in RE_SNAP_DEF.finditer(text)}
+    return {m.group(2): (m.group(1).strip(), one_line(m.group(3))) for m in RE_SNAP_DEF.finditer(text)}
 
 
 def snapshot_owners(snap, ir_dir=None, jobs=None):
@@ -997,9 +1004,9 @@ def snapshot_sigs(snap):
         t = open(f, encoding="utf-8", errors="replace").read()
         for m in RE_SNAP_DEF.finditer(t):
             if m.group(2) == own:
-                defs[own] = "%s %s(%s)" % (m.group(1).strip(), own, m.group(3).strip())
+                defs[own] = "%s %s(%s)" % (m.group(1).strip(), own, one_line(m.group(3)))
         for m in RE_SNAP_EXT.finditer(t):
-            exts[m.group(2)]["%s %s(%s)" % (m.group(1).strip(), m.group(2), m.group(3).strip())] += 1
+            exts[m.group(2)]["%s %s(%s)" % (m.group(1).strip(), m.group(2), one_line(m.group(3)))] += 1
     sigs = {k: c.most_common(1)[0][0] for k, c in exts.items()}
     sigs.update(defs)
     sys.path.insert(0, os.path.join(ROOT, "tools"))
