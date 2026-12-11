@@ -834,6 +834,17 @@ suite_hot() {
         "$H/func_002973C4.c" "$H/func_0048F288.c" || return 1
 }
 
+# --- native/audio: mixer guards (no SDL; mixer.c + fx.c) ---
+suite_audio() {
+    local A=native/audio arch
+    for arch in "${ARCHES[@]}"; do
+        clang -m"$arch" -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -Werror \
+            "$A/test/mixer_nonfinite_test.c" "$A/mixer.c" "$A/fx.c" -lm -lpthread \
+            -o "$TMP/mixer_nonfinite$arch" || return 1
+        "$TMP/mixer_nonfinite$arch" || return 1
+    done
+}
+
 # --- 10. native/refs/lms tests ---
 suite_lms() {
     if [[ "$NO_32BIT" != 1 ]]; then
@@ -870,6 +881,7 @@ run_suite "native/framework" suite_framework
 run_suite "native/gameplay" suite_gameplay
 run_suite "native/hot" suite_hot
 run_suite "native/refs/lms" suite_lms
+run_suite "native/audio (mixer_nonfinite: NaN voice volume / gains, user crackle 2026-12-10)" suite_audio
 
 # Optional differential tests requiring build/decomp/shared/include and git history at fed0c5f3.
 if [[ "$NO_32BIT" != 1 && -d build/decomp/shared/include ]] && \
