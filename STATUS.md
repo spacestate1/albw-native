@@ -151,7 +151,7 @@ See [ISSUES_TRIAGE.md](ISSUES_TRIAGE.md) for the full GitHub issue table. Active
 
 Open feature requests: stereoscopic 3D (#1), ARM64 Linux / iOS (#2, #64), 120+ FPS (#3), launcher
 window (#6), ultrawide 21:9 / 32:9 (#22), cheats (#28), compressed ROMs (#32), saturation slider
-(#40), hide HUD hearts/energy for OLED (#65), auto-hide mouse cursor on controller use (#84).
+(#40), hide HUD hearts/energy for OLED (#65).
 
 Not bugs, but old save states: states saved by much older builds can carry stale data; playing from
 an in-game save fixes it.
@@ -182,9 +182,8 @@ an in-game save fixes it.
   `ALBW_FCONV_INTERIM=0 ALBW_JOBS=2 tools/link.sh`.
 - **Experiments go to a separate binary:** `ALBW_LINK_OUT=build/albw-dbg tools/link.sh` so an active
   play session's `build/albw` is not overwritten mid-session.
-- **Save-state compatibility:** avoid changing functions that threads park in (thread start
-  `0067628C`, `sdk/h3d.c` `dec_finish` / `dec_write`, `sdk/gfx.c` `wait_vblank` / `present_maybe`,
-  `platform.c` `plat_end_frame`, `savestate.c` `albw_ss_frame_point` / `do_save`). See [AGENTS.md](AGENTS.md).
+- **Save-state compatibility:** same-build save / load is required; loading a state made by another
+  build is best-effort since v0.5.0 (PR #96). See [AGENTS.md](AGENTS.md) and [native/SAVESTATES.md](native/SAVESTATES.md).
 - **Test harness:** `ALBW_ROUTE="at 60;load N;..."` (`load` is 0-based: user slot N = `load N-1`),
   `SDL_VIDEO_DRIVER=offscreen`, `ALBW_SHOT=<frames>` + `ALBW_SHOT_DIR`, `ALBW_KEEP_AFTER_SCANOUT=1`,
   `ALBW_RECORD` / `ALBW_REPLAY`.
@@ -204,5 +203,5 @@ an in-game save fixes it.
    graphical bugs, #74 PICA fog follow-ups).
 3. Resume the paused Tower of Hera floating-block merge camera and remaining lost-stack-store /
    visual polish items.
-4. Evaluate top open feature requests (#84 auto-hide mouse cursor, #65 HUD hide, #40 saturation,
+4. Evaluate top open feature requests (#65 HUD hide, #40 saturation,
    #22 ultrawide, #3 120+ FPS, #2 / #64 ARM64).
