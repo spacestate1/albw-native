@@ -317,6 +317,11 @@ def regs_passed(kinds):
     return {l for locs in a for l in locs if not l.startswith("stk")}
 
 
+def uncomment(p):
+    """One Ghidra parameter without /* */ comments, whitespace collapsed."""
+    return " ".join(re.sub(r"/\*.*?\*/", " ", p, flags=re.S).split())
+
+
 def ghidra_regs(sig):
     """ARM argument registers a Ghidra prototype names: param_N is the core register r(N-1)
     (N <= 4; Ghidra keeps the name when it types an integer register as float), fparam_K is sK;
@@ -326,7 +331,7 @@ def ghidra_regs(sig):
         return None
     out = set()
     for p in split_top(m.group(1)):
-        p = p.strip()
+        p = uncomment(p)
         if p in ("", "void", "..."):
             continue
         n = re.search(r"\b(f?)param_(\d+)$", p)
@@ -345,7 +350,7 @@ def ghidra_kinds(sig):
     m = re.search(r"\((.*)\)\s*$", sig, re.S)
     if not m:
         return None
-    ps = [p.strip() for p in split_top(m.group(1))]
+    ps = [uncomment(p) for p in split_top(m.group(1))]
     if ps in ([], ["void"]):
         return []
     out = []

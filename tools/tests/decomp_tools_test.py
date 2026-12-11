@@ -1030,6 +1030,26 @@ class MatchedAbiShippedCallLayouts(unittest.TestCase):
         self.assertEqual(st["ir_failed"], 0)
         self.assertEqual(flagged, {})
 
+    def test_call_values_in_ghidra_order(self):
+        # the layout check above sees types, not values: pin the values each slot carries, checked
+        # against the ARM call (r0-r3, s0/s1, stack) the matched source was proved on
+        want = {"00263D84": ["func_004FBA18(self, 9, 10, -1, 16, 1, 0x7fff, 0.4f, 0.0f);",
+                             "func_004FBA18(self, 11, 12, -1, 16, 0, 0x7fff, 0.4f, 0.0f);"],
+                "002AE550": ["func_002AFEF0(p,0,w,1,0,0.0f);"]}
+        for a, calls in want.items():
+            text = open(os.path.join(ROOT, "decomp", "src", self.SHIPPED[a])).read()
+            for c in calls:
+                self.assertIn(c, text, a)
+
+
+class MatchedAbiGhidraPrototypeParsing(unittest.TestCase):
+    """Comments inside a Ghidra parameter list do not change a parameter's kind or register."""
+
+    def test_comment_inside_parameter(self):
+        sig = "void func_00400700(int param_1,float /* scale */ fparam_0,\n    int /* n */ param_2)"
+        self.assertEqual(matched_abi.ghidra_kinds(sig), ["i", "f", "i"])
+        self.assertEqual(matched_abi.ghidra_regs(sig), {"r0", "s0", "r1"})
+
 
 class MatchedAbiAllowlist(unittest.TestCase):
     """ALLOW_DEF_LIVEIN stays tight: every entry names a function whose livein2 entry still has
