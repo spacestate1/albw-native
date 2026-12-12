@@ -41,7 +41,9 @@ $envs = @{
     ALBW_LAYOUT_CFG = (Join-Path $home_ 'layout.cfg'); ALBW_PROGRAM_CACHE = (Join-Path $work 'prog')
     ALBW_PROGRAM_BIN = (Join-Path $work 'progbin'); ALBW_TEXTURE_PACK = (Join-Path $work 'none')
     ALBW_SHOT = "$Frame"; ALBW_SHOT_DIR = $shots; ALBW_NO_UPDATE_CHECK = '1'; ALBW_NO_POPUP = '1'; ALBW_AUDIO = '0'
+    ALBW_PERF_INTERVAL = '1'   # a 1 s summary window: a low -Frame cannot end the run before the first perf: line
 }
+$perfRe = '(?m)^perf: t=[0-9]+ n=[0-9]+ fps=[0-9.]+ p50='   # a perf: summary line (SPEC-perf-metrics D11)
 # nothing inherited may point the game at a player's folders: ALBW_DATA_DIR / XDG_CONFIG_HOME outrank HOME
 # (windows/update_check.h), and the launcher deletes update.req in that folder (windows/loader.c)
 foreach ($k in @($psi.Environment.Keys)) {
@@ -51,8 +53,10 @@ foreach ($k in $envs.Keys) { $psi.Environment[$k] = $envs[$k] }
 $sw = [Diagnostics.Stopwatch]::StartNew()
 $p = [Diagnostics.Process]::Start($psi)
 $bottom = Join-Path $shots "shot_${Frame}_bottom.ppm"
+$log = Join-Path $exe.DirectoryName 'albw.log'   # stderr, unbuffered (windows/loader.c): the summary shows at once
+# the screenshot and the first perf: summary, within the timeout
 while (-not $p.HasExited -and $sw.Elapsed.TotalSeconds -lt $TimeoutSec) {
-    if ((Test-Path $bottom) -and (Get-Item $bottom).Length -gt 0) { Start-Sleep 2; break }
+    if ((Test-Path $bottom) -and (Get-Item $bottom).Length -gt 0 -and (Test-Path $log) -and ((Get-Content $log -Raw) -match $perfRe)) { Start-Sleep 2; break }
     Start-Sleep 2
 }
 $exited = $p.HasExited; $code = if ($exited) { $p.ExitCode } else { $null }
@@ -64,7 +68,6 @@ $secs = [int]$sw.Elapsed.TotalSeconds
 $report = Join-Path $repo 'build/release/smoke-windows'
 Remove-Item -Recurse -Force $report -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $report | Out-Null
-$log = Join-Path $exe.DirectoryName 'albw.log'
 if (Test-Path $log) { Copy-Item $log $report }
 Copy-Item (Join-Path $shots '*.ppm') $report -ErrorAction SilentlyContinue
 
@@ -105,7 +108,7 @@ $text = if (Test-Path $log) { Get-Content $log -Raw } else { '' }
 if (-not $text) { $why += 'no albw.log next to ALBW.exe' }
 if ($text -notmatch 'OpenGL renderer ready') { $why += 'renderer never ready' }
 # the perf metrics summary (SPEC-perf-metrics D11): the first window always prints; periodic lines only (killed run)
-if ($text -notmatch '(?m)^perf: t=[0-9]+ n=[0-9]+ fps=[0-9.]+ p50=') { $why += 'no perf: summary line' }
+if ($text -notmatch $perfRe) { $why += 'no perf: summary line' }
 $bad = [regex]::Match($text, 'stub .*called|runtime_fatal|Segmentation|SIGSEGV|SIGABRT|Aborted|EXCEPTION_[A-Z_]+')
 if ($bad.Success) { $why += "log: $($bad.Value)" }
 $gl = [regex]::Match($text, 'GL: [^\r\n|]+\|[^\r\n|]+').Value   # 'GL: <vendor> | <renderer>'

@@ -149,9 +149,11 @@ includes in-frame waits (the game's vblank and sync waits); `blocked_ms` separat
 two-core scheduler (`albw_sched_main_thread`, `os.c:317-325`; `g_core[2]`, `os.c:170`). Its waits
 are, besides the swap and pacing:
 
-- gfx.c vblank waits: the loops of `wait_vblank` (`gfx.c:1672`) and `wait_vblank_paced`
-  (`gfx.c:1702`), including `pump(false)` and `gfx.c` `sleep_ns` (`gfx.c:147-152`). In the default
-  pacer the GL thread usually returns at `gfx.c:1700` after the present, so this is small;
+- gfx.c vblank waits: the `gfx.c` `sleep_ns` calls (`gfx.c:147-152`) in the loops of `wait_vblank`
+  (`gfx.c:1672`) and `wait_vblank_paced` (`gfx.c:1702`). The loops' `pump(false)` runs outside the
+  scope: an `os.c` wait reached from the event pump (an `ALBW_ROUTE` step) is then counted once, as
+  `wait_sync` / `sleep` / `sched`, not also as `gfx_wait`. In the default pacer the GL thread usually
+  returns at `gfx.c:1700` after the present, so this is small;
 - svc waits in `os.c`: `sleep_ns` (`os.c:117-123`, svcSleepThread), `arb_wait` (`os.c:376-399`,
   address arbiter), `wait_objects` (`os.c:555-595`, WaitSynchronization1/N);
 - scheduler turns: `sched_preempt_check` (`os.c:263-275`) and `sched_yield_turn`
@@ -186,7 +188,10 @@ which marks the current frame `X` and `V`. A save that fails before commit is no
 documented).
 
 **Speed mode.** When Debug > Speed is not 100 or `ALBW_SPEED` is set (`platform.c:3416-3427`), the
-summary carries `speed=<pct>` and `P` follows the pacer's period. When speed is 0 or less
+summary carries `speed=<pct>` and `P` follows the pacer's period. Each frame takes `P` and its `F`
+flag from the `frame_pace` that paced its interval (recorded by `perf_pace_end`), not from the live
+setting at the present, so a speed change made after the pacer ran (an `ALBW_ROUTE` `speed` step in the
+input pump, the Debug menu) cannot judge an interval paced at 100 % against a 400 % period. When speed is 0 or less
 (unlimited), `P`, `late` and `hitch` are not computed and print as `-` (the pacer's own `missed`
 test also requires `speed > 0`, `platform.c:3262`).
 
@@ -223,7 +228,10 @@ samples **by rank**: the ranks above `floor((N-1) * 0.99)`, plus that rank when 
 it, each valued as the percentiles are. So the tail always holds the right number of frames. Frames
 tied exactly at p99 cannot be told apart inside a bin. The total line then keeps only their share of
 the top 1%, while the window formula above takes every tied frame. Frame times in ns are practically
-never tied, and on continuous data the two agree within one bin (`perfstats_test.c`).
+never tied, and on continuous data the two agree within one bin (`perfstats_test.c`). The top rank is
+the recorded `max` itself and no rank's estimate exceeds it, so a lone stall in the overflow bin counts
+at its exact duration (one 8.9 s frame among 99 x 16 ms gives `low1=0.11`, not the bin midpoint's
+0.18), and frames clustered at the bottom of a bin never give a percentile above `max`.
 
 ### 4.3 Measurement points (all on the main/GL thread unless noted)
 
@@ -237,7 +245,7 @@ charged to `tex_decode` / `tex_upload`; a shader compile inside `render_exec_cmd
 
 | Scope / counter | Where | Notes |
 |---|---|---|
-| `t_pres`, `swap_ms` | `plat_end_frame`, around `SDL_GL_SwapWindow(last)` (`platform.c:3400`) | `perf_present_begin()` (static in `perf.c`, which `platform.c` includes) only stamps `t_pres`. `perf_present_end()`, after the swap returns, stamps the swap's end, samples the off-thread counters and the area (below), builds frame n's record (ending at `t_pres`) and prints. So formatting, printing and a window close's sort never delay the swap. That work falls in frame n+1's wait part, ahead of the pacer |
+| `t_pres`, `swap_ms` | `plat_end_frame`, around `SDL_GL_SwapWindow(last)` (`platform.c:3400`) | `perf_present_snap()` (static in `perf.c`, which `platform.c` includes) runs before `albw_sched_block_begin()`, while the main thread still holds the core: it samples the off-thread counters and the area (below) at the present boundary, so worker reads during the swap go to the next frame and no game thread can change the area mid-read. `perf_present_begin()` only stamps `t_pres`. `plat_end_frame` stamps the swap's return; `perf_present_end(t)` gets that stamp, builds frame n's record (ending at `t_pres`) and prints. So formatting, printing and a window close's sort never delay the swap. That work falls in frame n+1's wait part, ahead of the pacer, and the pacer's fast-swap test (`pace_swap_fast`, 0.5 ms) reads the same swap-return stamp, so the hook's work cannot turn a fast swap into a slow one |
 | `swap0` | `platform.c:3393` (separate-window mode) | blocked |
 | menu/qol pause | `menu_run` / `ne_service` / `plat_qol_frame` (`platform.c:3411-3413`) | an open menu, a name entry or a background pause marks the frame `X` (each ends in `pace_restart`) |
 | `pace_ms` | around `frame_pace(now)` (`platform.c:3428`) | |
@@ -253,9 +261,9 @@ charged to `tex_decode` / `tex_upload`; a shader compile inside `render_exec_cmd
 | `texpack_worker` (worker thread) | `tp_worker`, around its `lookup_hashed` call (`texpack.c:309`), **not** inside `lookup_hashed` (`texpack.c:161`), which the synchronous `texpack_load` (`texpack.c:250`) also calls | `texpack.c` measures the duration with its own `now_ms` (`texpack.c:21`) and adds 32-bit µs with a relaxed `__atomic_fetch_add`; `albw_texpack_worker_us()` reads it. Parallel work, never a main-thread cause |
 | `romfs_n`, `romfs_kb`, `romfs` (any thread) | `File::Read` `func_003C9A84` (`fs.c:1722-1775`) for ROM / VROM handles; `albw_fs_romfs_read` (`fs.c:1230`) | `fs.c` counters: 32-bit atomics in µs, KB and counts, read through `albw_fs_romfs_stats()` |
 | `romfs_main` | the same, when `albw_os_is_main_thread()` (the `os.c` scheduler-record test above) | separate `fs.c` counters (main thread only); blocked |
-| `gfx_wait` | the `for (;;)` loops of `wait_vblank` (`gfx.c:1672`) and `wait_vblank_paced` (`gfx.c:1702`) | blocked (covers `pump(false)` and `gfx.c` `sleep_ns` there) |
+| `gfx_wait` | the `for (;;)` loops of `wait_vblank` (`gfx.c:1672`) and `wait_vblank_paced` (`gfx.c:1702`) | blocked (each `gfx.c` `sleep_ns` there; `pump(false)` runs outside the scope, so an `os.c` wait it reaches is not counted twice) |
 | `wait_sync`, `sleep`, `sched` | `os.c`: `arb_wait` + `wait_objects`; `sleep_ns` past its `ns <= 0` branch; `sched_preempt_check` + `sched_yield_turn` (4.1) | main thread only, outermost wait only; `albw_os_main_waits(uint64_t out[3])` returns the ns totals; blocked |
-| area | dereference the guest pointer stored at `data_00709DF8` (the scene manager), validated like `dbg_guest_ptr` (`debug_spawn.c:28`, `70-76`); course `s8` at `+0x18`, scene `s32` at `+0x1C` | `perf.c` declares its own **strong** `extern char data_00709DF8[]` (the one at `savestate.c:80` is file-local). `platform.c`, and so `perf.c`, links only into the game, which always defines the symbol, and a bare weak undefined is the pattern AGENTS.md section 1 warns against. It is sampled once per present in `perf_present_end`, not in `plat_poll` (which runs on every pump). The "area load pending" marker (`L` flag) needs a field confirmed in Ghidra first; until then `L` is not emitted |
+| area | dereference the guest pointer stored at `data_00709DF8` (the scene manager), validated like `dbg_guest_ptr` (`debug_spawn.c:28`, `70-76`); course `s8` at `+0x18`, scene `s32` at `+0x1C` | `perf.c` declares its own **strong** `extern char data_00709DF8[]` (the one at `savestate.c:80` is file-local). `platform.c`, and so `perf.c`, links only into the game, which always defines the symbol, and a bare weak undefined is the pattern AGENTS.md section 1 warns against. It is sampled once per present in `perf_present_snap`, before the core is released for the swap, not in `plat_poll` (which runs on every pump). The "area load pending" marker (`L` flag) needs a field confirmed in Ghidra first; until then `L` is not emitted |
 
 **Thread safety.** Main-thread scopes and `os.c`'s main-thread totals are plain `uint64_t` ns.
 Counters written by other threads (texpack worker, RomFS readers) are `uint32_t` µs / KB / counts
@@ -464,7 +472,7 @@ name. Phase 1b leaves the GPU and latency columns empty.
 
 | Variable | Default | Effect |
 |---|---|---|
-| `ALBW_PERF` | `1` | `0` turns off the summary, the total line and latency tracking; the scopes stay on only when `ALBW_FRAME_MS` is set (it needs them), otherwise every hook returns on one static flag; `2` prints every summary window |
+| `ALBW_PERF` | `1` | `0` turns off the summary, the total line and latency tracking; the scopes stay on only when `ALBW_FRAME_MS` is set (it needs them), otherwise every hook returns on one static flag; `2` prints every summary window. The off-thread producers (`os.c` main-thread waits, `fs.c` RomFS counters, the texpack worker) keep counting: they call no hook, and gating them would take a flag shared across translation units (4.9) |
 | `ALBW_PERF_INTERVAL` | `10` | summary window in whole seconds, clamped to 1..3600 |
 | `ALBW_FRAME_LOG` | unset | CSV path (4.7) |
 | `ALBW_FRAME_MS` | unset | slow-frame breakdown threshold in ms, 0..100000 (existing name, new format) |
@@ -494,7 +502,10 @@ whitespace-separated tokens and skips a `vsync=off` line, `layout.c:546`; swap i
 the layout's vsync setting, not from speed, `platform.c:1341-1354`), with `ALBW_PERF=0` and with the
 default, median of 3 runs each. A run counts only if its log shows `platform: vsync off: ... no
 vsync` (`platform.c:1370`), i.e. an effective primary swap interval of 0. The default may lose at
-most 1.0% of throughput, `ALBW_FRAME_LOG` at most 2.0%.
+most 1.0% of throughput, `ALBW_FRAME_LOG` at most 2.0%. Both arms run the producers (the two
+`clock_gettime` per blocking main-thread wait, the clock reads and relaxed `fetch_add` per RomFS read or
+texpack job), so the A/B measures the hooks and the summary, not the producers. Their cost is bounded
+per operation and small beside the syscall, sleep or PNG lookup each one times.
 
 **Agreement self-check** (Phase 4): albw's `frame_ms` against PresentMon's `MsBetweenPresents` on
 one run, over the same QPC-aligned interval (4.6). The p50 must agree within 0.1 ms and the p99
@@ -553,7 +564,12 @@ different model family, both families recorded in the merge basis.
   window contents; early window close on a full ring; the print policy (first window, heartbeat,
   late, fps change); nested scopes charge exclusive time, `render_other >= 0`, causes sum to at most
   `busy`, overflow sets `O`; top-cause selection, including a 90 ms primary swap plus 4 ms of game work that must name `swap`; exact strings from the summary, total, frame-ms and
-  CSV formatters (byte limits, percent-encoding, empty GPU and latency fields).
+  CSV formatters (byte limits, percent-encoding, empty GPU and latency fields); a lone overflow-bin
+  stall and a bin-bottom cluster in the session totals; the pacer's period across a speed change.
+- **Wiring** (review round 4): `native/platform/test/perf_wiring_check.py`, run once by
+  `suite_platform_standalone`, checks what the pure tests cannot: the swap-return stamp before
+  `perf_present_end` and handed to the pacer, `perf_present_snap` before `albw_sched_block_begin`, no
+  `pump()` inside a `gfx_wait` scope, and both smoke scripts' summary wait.
 - **Python parity** (Phase 4): `tools/perf_summary.py` joins the `py_compile` list
   (`run_host_tests.sh:205-213`); an inline test checks it reproduces the C numbers on
   `tools/tests/fixtures/frame_log_v1.csv` (with two sessions) and parses a 20-line PresentMon
@@ -563,6 +579,8 @@ different model family, both families recorded in the merge basis.
   (`platform.c:2923-2965`) and the script then sends `TERM` and `KILL` 2 s later
   (`smoke_release.sh:39-43`), so the smoke checks **only periodic lines**: pass if
   `grep -E '^perf: t=[0-9]+ n=[0-9]+ fps=[0-9.]+ p50='` matches (the first window always prints).
+  Both smoke scripts set `ALBW_PERF_INTERVAL=1` and wait for the screenshot **and** that line (within
+  the timeout), so a low `--frame` / `-Frame` cannot stop a healthy run before the first window closes.
   The `perf: total` line and the CSV drain are checked in a separate dev run that ends with
   `ALBW_ROUTE='...;quit'`, not in the release smoke (AGENTS.md section 8). With `ALBW_FRAME_LOG`,
   line 1 starts `# albw-frame-log v1` and line 2 has 42 columns; with `ALBW_PERF=0`, no `perf:` line.
@@ -701,6 +719,23 @@ families are recorded in the merge basis.
 | R3-7 | (low) test gaps: `ps_hist_low1`, session `work99`, the counter-snapshot glue | **Confirmed**. The new `low1` test exposed a real error: 4.21 against an exact 4.07 (3.6%) on 1000 frames with long frames in the tail | `ps_hist_low1` now selects the tail by rank (4.2). `PsCounters` / `ps_counters_in` move the snapshot arithmetic out of `perf.c` into tested code |
 | R3-8 | (low) the "19 suites" commit text is not an error | **Confirmed** (no change) | none |
 
+### Round 4: Codex gpt-6.2-sol, high (2026-12-11)
+
+Reviewer: OpenAI Codex gpt-6.2-sol at high effort (a different model family from the author, Claude), on
+the Phase 1a branch at `be698424`. Adjudicated by Claude against the whole functions and their callers.
+Every confirmed finding was fixed red first: `perfstats_test.c` cases, or the new
+`perf_wiring_check.py` (section 6), or a smoke-script run, failed before the fix and pass after it.
+
+| # | Finding | Ruling | Evidence | Change made |
+|---|---|---|---|---|
+| R4-1 | (high) `perf_present_end`'s work (a window close's sort, a `stderr` write) runs before the pacer's `now`, so a swap back in 0.4 ms can read as 0.6 ms and miss the 0.5 ms fast-swap signal that ends a late start | **Confirmed** | `plat_end_frame` called `perf_present_end()` right after the swap and sampled `now` later; `pace_to` tested `pace_swap_fast(g_work.end, now)` (`pacing.h`, `PACE_SWAP_FAST_NS` 0.5 ms); `self=` max is about 100 µs on llvmpipe, and Windows `stderr` is unbuffered (`loader.c:2436`) | `plat_end_frame` stamps the swap's return before the hook, passes it to `perf_present_end(t)` and through `frame_pace(now, swap_ret)` to `pace_to`'s fast-swap test (the Esc menu's own `pace_to` calls see 0 and use `now`, as before). The rest of the pacer keeps `now` |
+| R4-2 | (medium) counters and the area are sampled after the swap, with the core released: worker activity during the swap lands in the frame that ended, and a course change during it can attach the new area (or a torn `{course, scene}`) to the old frame | **Confirmed** | `albw_sched_block_begin()` ran before the swap and `perf_present_end` read `perf_counters` / `perf_area` after it; the area's `s8` and `s32` are two separate reads of game memory that other game threads write while the main thread is out of the core | `perf_present_snap()` samples both before `albw_sched_block_begin()`, while the main thread holds the core; `perf_present_end` uses that snapshot |
+| R4-3 | (medium) an `os.c` wait reached from `pump(false)` inside a vblank wait is counted as both `gfx_wait` and `wait_sync`, understating `game` / `work99` without raising `O` | **Confirmed** (mechanism); the specific `ALBW_ROUTE` course-change chain to `func_0049D884`'s lock was not traced end to end | both loops (`wait_vblank` and `wait_vblank_paced`; Codex named only the first) kept `PS_GFX_WAIT` open across `pump(false)`; `pump` runs `plat_poll`, which runs `route_step` and `dbg_tick` (game calls such as `dbg_warp`); `os.c`'s main-thread waits are counted independently of the scope stack | The `gfx_wait` scope now covers only each `sleep_ns`; the pump runs outside it (its own time reads as `game`, the untimed glue) |
+| R4-4 | (medium) `ALBW_PERF=0` still pays for the producers' clock reads and atomics, and the off/on A/B leaves that cost out | **Refuted** as a defect (the premise is true) | 4.8 limits `ALBW_PERF=0` to the hooks and the summary; R1-3 made the producers hook-free on purpose (`texpack_async_test` builds `texpack.c` alone); 4.9 budgets them separately ("two `clock_gettime` per wait", "one relaxed `fetch_add` per RomFS read or texpack job"), each beside a syscall, sleep or PNG lookup it times. Gating them needs a flag shared by `os.c`, `fs.c`, `texpack.c` and `perf.c`, i.e. a new exported symbol | No code change. 4.8 and 4.9 now say the producers keep counting and the A/B does not measure them |
+| R4-5 | (medium) the session histogram prices a lone overflow-bin stall at the bin midpoint (8.9 s reads as 5.45 s, `low1` 0.18 instead of 0.11), and bin-bottom clusters give percentiles above `max` | **Confirmed** | `ps_hist_rank` spread every bin's samples to `lo + (j + 0.5) / h * w` with the overflow width `max - 2000`, and `ps_hist_low1` used the same values; the red test gave `low1` 0.1835 (exact 0.1124) and, for 100 frames of 16.00 ms, `p99` 16.049 above `max` 16.00 | The top rank is `max` itself and no estimate exceeds it, in `ps_hist_rank` (percentiles, `work99`) and `ps_hist_low1` (4.2) |
+| R4-6 | (medium) both smoke scripts stop 2 s after the screenshot, which a run with a low frame count reaches before the first 10 s window closes | **Confirmed** for a non-default `--frame` / `-Frame`; the default 900 frames (about 15 s) passes | `smoke_release.sh` and `smoke_release_windows.ps1` broke out of the wait loop on the screenshot alone and then required the summary; red: the old script with `--frame 120` against a stand-in for AppRun failed with `no perf: summary line` | Both set `ALBW_PERF_INTERVAL=1` (an existing switch, AGENTS.md section 8) and wait for the screenshot and the summary, within the timeout |
+| R4-7 | (low) a speed change made in the input pump after the pacer ran (an `ALBW_ROUTE` `speed` step) judges the interval against the new period: 16.67 ms paced at 100 % reads late against a 400 % threshold | **Confirmed** | `route_step` sets `g_dbg_speed` during `plat_poll` (in `present_now` after `plat_end_frame`); `perf_present_end` read the live `perf_period_ns()` / `g_dbg_speed` for the interval that had already been paced | `perf_pace_end` records the period and speed `frame_pace` used (`ps_frame_paced(f, ns, period, speed)`); the next present judges its interval by them, and the live values apply only when no pacer ran (4.1) |
+
 ## 10. Phase 1a implementation notes
 
 Where the code departs from rev 4 as first written (the text above is already updated):
@@ -711,7 +746,9 @@ Where the code departs from rev 4 as first written (the text above is already up
    (`pthread_self() == g_perf.tid`); calls from other threads are ignored. The present, pace and
    frame-start hooks are `static` functions in `perf.c`, which `platform.c` includes; they are not
    `albw_perf_*` symbols.
-3. **Present order** (4.3): only `t_pres` is stamped before the swap. The record is built after it.
+3. **Present order** (4.3): the counters and the area are sampled before the core is released
+   (`perf_present_snap`), only `t_pres` is stamped right before the swap, and the record is built after
+   it from the swap-return stamp that the pacer's fast-swap test also reads (round 4).
 4. **Shader scope placement** (4.3): in the platform GL helpers, not at each `render.c` site. One
    `shader_note(binary, counter)` helper keeps the debug counters and the perf counts together.
 5. **Area pointer** (4.3): a strong `extern`, not weak.
@@ -723,6 +760,8 @@ Where the code departs from rev 4 as first written (the text above is already up
 9. **Session `low1`** (4.2): selected by rank.
 10. **`ALBW_PERF=0` with `ALBW_FRAME_MS`** (4.8): the scopes stay on for the slow-frame line.
 11. **`fs.c`**: an `ALBW_FS_DELAY_US` delay counts as read time.
+12. **`P` per interval** (4.1): from the pacer that paced it, not the setting at the present (round 4).
+13. **`gfx_wait`** (4.3): the vblank loops' `sleep_ns` only; the event pump is outside the scope (round 4).
 
 **Gate results** (WSL, llvmpipe under xvfb, isolated folders):
 
@@ -752,3 +791,11 @@ Where the code departs from rev 4 as first written (the text above is already up
   not run (Sean's GPU was in use).
 - `t_pres` to swap call, measured by a temporary diagnostic in the same `ALBW_FRAME_MS=25` 1500-frame
   run: before the fix, mean 15.0 µs and maximum 133 µs; after it, mean 0.04 µs and maximum 0.13 µs.
+- After the round 4 fixes: host tests 21 passed, 0 failed (`perf_wiring_check` 0 failed, `perfstats_test`
+  156 checks, 0 failed, 32 and 64 bit); no `albw_` / `ALBW_` / `rumble_` stubs; the same five exported
+  `albw_perf_*` hooks. A default `ALBW_ROUTE='wait 900;quit'` run printed `perf:` lines and `perf: total ...
+  self=3.32us/frame selfmax=64us`. `ALBW_SS_AT=300:save:1,600:load:1`: frames 300 and 600 excluded, no
+  negative `frame_ms`. `ALBW_PACING_LEGACY=1` and `ALBW_PERF=0` runs as before. `tools/smoke_release.sh
+  --only x11` against a stand-in for AppRun (`build/albw`, stderr appended to `last-run.log`): the old
+  script at `--frame 120` reported `no perf: summary line`, the new one found nine; the new one at the
+  default frame 900 passed.

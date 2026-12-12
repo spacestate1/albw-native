@@ -123,12 +123,17 @@ static inline double ps_hist_lo(int b) { return b < 2000 ? b * 0.05 : b < PS_HBI
 static inline double ps_hist_width(int b, double max) {
     return b < 2000 ? 0.05 : b < PS_HBINS - 1 ? 1.0 : (max > 2000.0 ? max - 2000.0 : 0.0);
 }
-/* the estimated value of the sample of rank r (0-based): samples spread evenly inside their bin */
-static inline double ps_hist_rank(const uint32_t *h, long r, double max) {
+/* the estimated value of the sample of rank r (0-based) of n: samples spread evenly inside their bin, never
+ * above the recorded max, and the top rank (n - 1) is the max itself (its exact duration is known) */
+static inline double ps_hist_rank(const uint32_t *h, long n, long r, double max) {
+    if (r >= n - 1) return max;
     long cum = 0;
     for (int b = 0; b < PS_HBINS; b++) {
         if (!h[b]) continue;
-        if (r < cum + (long)h[b]) return ps_hist_lo(b) + ((double)(r - cum) + 0.5) / h[b] * ps_hist_width(b, max);
+        if (r < cum + (long)h[b]) {
+            double v = ps_hist_lo(b) + ((double)(r - cum) + 0.5) / h[b] * ps_hist_width(b, max);
+            return v < max ? v : max;
+        }
         cum += h[b];
     }
     return max;
@@ -138,16 +143,17 @@ static inline double ps_hist_pct(const uint32_t *h, long n, double q, double max
     if (n <= 0) return 0.0;
     double k = (double)(n - 1) * q;
     long i = (long)k;
-    double a = ps_hist_rank(h, i, max);
+    double a = ps_hist_rank(h, n, i, max);
     if (i >= n - 1) return a;
-    return a + (k - (double)i) * (ps_hist_rank(h, i + 1, max) - a);
+    return a + (k - (double)i) * (ps_hist_rank(h, n, i + 1, max) - a);
 }
 /* 1% low (avg) from the histogram: 1000 / mean of the samples at or above the type-7 p99, chosen by rank (the
  * ranks above floor((n-1) * 0.99), and that rank too when p99 falls on it), each valued like ps_hist_rank. By
  * rank, not by value, so the tail always holds the right number of samples: prorating the bin that holds p99
  * by value missed by a fraction of a sample, which with a few long frames in the tail moved the mean by
  * several percent. Frames tied exactly at p99 cannot be told apart in a bin: the tail keeps only its share
- * of them (the window's exact formula takes them all). */
+ * of them (the window's exact formula takes them all). The top rank is the recorded max and no estimate
+ * exceeds it (as ps_hist_rank), so one long stall in the tail counts at its exact duration. */
 static inline double ps_hist_low1(const uint32_t *h, long n, double max) {
     if (n <= 0) return 0.0;
     double k = (double)(n - 1) * 0.99;
@@ -155,11 +161,24 @@ static inline double ps_hist_low1(const uint32_t *h, long n, double max) {
     long cnt = n - (k > (double)i ? i + 1 : i);
     double sum = 0.0;
     long need = cnt;
+    int top = 1;
     for (int b = PS_HBINS - 1; b >= 0 && need > 0; b--) {
         if (!h[b]) continue;
         long t = (long)h[b] < need ? (long)h[b] : need;
-        /* the top t of the bin's h[b] samples, at lo + (j + 0.5) / h[b] * w for j = h[b] - t .. h[b] - 1 */
-        sum += (double)t * ps_hist_lo(b) + ps_hist_width(b, max) / h[b] * ((double)t * (2.0 * h[b] - (double)t) / 2.0);
+        double lo = ps_hist_lo(b), w = ps_hist_width(b, max);
+        if (top) {
+            /* the bin holding the max (only its estimates can pass it): its top sample is the max, the
+             * others at lo + (j + 0.5) / h[b] * w capped at the max; at most cnt (1 % of n) iterations */
+            sum += max;
+            for (long j = (long)h[b] - t; j < (long)h[b] - 1; j++) {
+                double v = lo + ((double)j + 0.5) / h[b] * w;
+                sum += v < max ? v : max;
+            }
+            top = 0;
+        } else {
+            /* the top t of the bin's h[b] samples, at lo + (j + 0.5) / h[b] * w for j = h[b] - t .. h[b] - 1 */
+            sum += (double)t * lo + w / h[b] * ((double)t * (2.0 * h[b] - (double)t) / 2.0);
+        }
         need -= t;
     }
     return sum > 0.0 ? 1000.0 / (sum / (double)cnt) : 0.0;
@@ -268,6 +287,9 @@ typedef struct {
     uint64_t t_pres_prev;           /* its stamp */
     uint64_t t_start;               /* this frame's start (end of plat_end_frame); 0 = not seen */
     uint64_t swap_prev_ns, pace_prev_ns;   /* primary swap and frame_pace of the previous present */
+    int paced;                      /* frame_pace ran since the last present: the two below are its own */
+    uint64_t pace_period_ns;        /* the period that pacer used (0 = unlimited) */
+    int pace_speed;                 /* and its Debug > Speed percent */
     uint32_t shader_c, shader_b;    /* shader programs finished since the frame start */
     unsigned pend;                  /* flags for the frame in progress (X, V) */
     int32_t area_prev;
@@ -302,21 +324,32 @@ static inline void ps_frame_start(PsFrameState *f, uint64_t t) {
 static inline void ps_frame_swapped(PsFrameState *f, uint64_t t) {
     f->swap_prev_ns = f->have_prev && t > f->t_pres_prev ? t - f->t_pres_prev : 0;
 }
-static inline void ps_frame_paced(PsFrameState *f, uint64_t ns) { f->pace_prev_ns = ns; }
+/* frame_pace returned: its duration, and the period P and speed it paced this interval with. The interval
+ * that ends at the next present is judged by them (late = 1.5 P, flag F), not by a setting changed after the
+ * pacer ran (an ALBW_ROUTE "speed" step in the input pump, the Debug menu) */
+static inline void ps_frame_paced(PsFrameState *f, uint64_t ns, uint64_t period_ns, int speed) {
+    f->pace_prev_ns = ns;
+    f->paced = 1;
+    f->pace_period_ns = period_ns;
+    f->pace_speed = speed;
+}
 
-/* the primary present (immediately before the swap): frame n's record */
+/* the primary present (immediately before the swap): frame n's record. in->period_ns / in->speed (the live
+ * setting) apply only when no frame_pace ran since the last present */
 static inline void ps_frame_present(PsFrameState *f, uint64_t t, const PsIn *in, PsFrame *o) {
     uint64_t ex[PS_N], inc[4];
     ps_scope_take(&f->sc, t, ex, inc);
+    uint64_t period_ns = f->paced ? f->pace_period_ns : in->period_ns;
+    int speed = f->paced ? f->pace_speed : in->speed;
     memset(o, 0, sizeof *o);
     o->frame = in->frame;
     o->t_pres = t;
     o->flags = f->pend;
-    o->period_ns = in->period_ns;
+    o->period_ns = period_ns;
     o->area = in->area;
     o->area_prev = f->area_prev;
     if (in->area != -1 && f->area_prev != -1 && in->area != f->area_prev) o->flags |= PF_A;
-    if (in->speed != 100) o->flags |= PF_F;
+    if (speed != 100) o->flags |= PF_F;
     int start_ok = f->t_start && f->have_prev && f->t_start >= f->t_pres_prev && f->t_start <= t;
     if (!f->have_prev || !start_ok) o->flags |= PF_X;
     uint64_t frame_ns = f->have_prev && t > f->t_pres_prev ? t - f->t_pres_prev : 0;
@@ -358,7 +391,7 @@ static inline void ps_frame_present(PsFrameState *f, uint64_t t, const PsIn *in,
     for (int i = 0; i < 4; i++) { o->comp_ms[i] = ps_ms(inc[i]); render += inc[i]; }
     o->render_ms = ps_ms(render);
     o->top = ps_top_cause(o->cause_ms, o->busy_ms);
-    o->late = in->period_ns > 0 && frame_ns * 2 > in->period_ns * 3;
+    o->late = period_ns > 0 && frame_ns * 2 > period_ns * 3;
     o->shader_c = f->shader_c;
     o->shader_b = f->shader_b;
     o->tex_n = in->tex_n;
@@ -371,6 +404,7 @@ static inline void ps_frame_present(PsFrameState *f, uint64_t t, const PsIn *in,
     f->t_pres_prev = t;
     f->t_start = 0;
     f->swap_prev_ns = f->pace_prev_ns = 0;
+    f->paced = 0;
     f->shader_c = f->shader_b = 0;
     f->pend = 0;
     if (in->area != -1) f->area_prev = in->area;

@@ -203,6 +203,33 @@ static void test_histogram(void) {
     }
     ps_session_stats(&s2, &s);
     CHECK(NEAR(1000.0 / s.low1, 33.0, 0.05), "tied tail low1 %f exact %f", s.low1, 1000.0 / 33.0);
+    /* review round 4: one 8900 ms stall among 99 x 16 ms. The tail is that one frame, whose exact duration is
+     * the recorded max: low1 is 1000 / 8900, not the overflow bin's midpoint (2000 + 6900 / 2 ms) */
+    memset(&s2, 0, sizeof s2);
+    for (int i = 0; i < 100; i++) {
+        PsFrame f; memset(&f, 0, sizeof f);
+        f.frame_ms = i < 99 ? 16.0 : 8900.0; f.work_ms = i < 99 ? 4.0 : 8800.0; f.top = PC_GAME;
+        ps_session_add(&s2, &f);
+    }
+    ps_session_stats(&s2, &s);
+    CHECK(NEAR(s.low1, 1000.0 / 8900.0, 1e-9), "lone overflow stall low1 %f exact %f", s.low1, 1000.0 / 8900.0);
+    CHECK(NEAR(s.p99, 16.0 + 0.01 * (8900.0 - 16.0), 0.05), "lone overflow stall p99 %f exact %f", s.p99,
+          16.0 + 0.01 * (8900.0 - 16.0));
+    CHECK(NEAR(s.work99, 4.0 + 0.01 * (8800.0 - 4.0), 0.05), "lone overflow stall work99 %f exact %f", s.work99,
+          4.0 + 0.01 * (8800.0 - 4.0));
+    CHECK(s.max == 8900.0 && s.p99 <= s.max, "max %f", s.max);
+    /* frames clustered at the bottom of one bin: no session estimate above the recorded max */
+    memset(&s2, 0, sizeof s2);
+    for (int i = 0; i < 100; i++) {
+        PsFrame f; memset(&f, 0, sizeof f);
+        f.frame_ms = 16.0; f.work_ms = 5.0; f.top = PC_GAME;
+        ps_session_add(&s2, &f);
+    }
+    ps_session_stats(&s2, &s);
+    CHECK(s.p50 <= s.max && s.p95 <= s.max && s.p99 <= s.max, "percentiles above max: p50 %f p95 %f p99 %f max %f",
+          s.p50, s.p95, s.p99, s.max);
+    CHECK(NEAR(s.p99, 16.0, 1e-9) && NEAR(s.low1, 1000.0 / 16.0, 1e-9), "clustered p99 %f low1 %f", s.p99, s.low1);
+    CHECK(s.work99 <= 5.0 + 1e-9, "clustered work99 %f above its max 5.0", s.work99);
     /* bins: 0.05 ms below 100, 1 ms to 2000, then overflow */
     CHECK(ps_hist_bin(0.0) == 0 && ps_hist_bin(0.049) == 0 && ps_hist_bin(0.05) == 1, "first bins");
     CHECK(ps_hist_bin(99.99) == 1999 && ps_hist_bin(100.0) == 2000 && ps_hist_bin(1999.5) == 3899, "1 ms bins");
@@ -274,7 +301,7 @@ static void test_frames(void) {
     ps_frame_present(&st, MS(1000), &in, &f);
     CHECK(f.flags & PF_X, "first present X");
     ps_frame_swapped(&st, MS(1001));
-    ps_frame_paced(&st, MS(4));
+    ps_frame_paced(&st, MS(4), 16666667, 100);
     ps_frame_start(&st, MS(1006));
     ps_frame_scope_push(&st, PS_EXEC, MS(1007));
     ps_frame_scope_pop(&st, PS_EXEC, MS(1010));
@@ -305,7 +332,7 @@ static void test_frames(void) {
     /* a scope open across the present: its time up to the present stays in this frame, the time in the
      * wait part is dropped, the rest goes to the next frame */
     ps_frame_swapped(&st, MS(1021));
-    ps_frame_paced(&st, MS(1));
+    ps_frame_paced(&st, MS(1), 16666667, 100);
     ps_frame_start(&st, MS(1024));
     ps_frame_scope_push(&st, PS_EXEC, MS(1030));
     in = in0(); in.frame = 3; in.area = PS_AREA(3, 14);
@@ -371,6 +398,41 @@ static void test_frames(void) {
     CHECK(!f.late && (f.flags & PF_F), "unlimited: never late, flag F");
 }
 
+/* review round 4: an ALBW_ROUTE "speed 400" step runs in the input pump after the pacer paced the interval
+ * at 100 %. The interval is judged by the period and speed that paced it, not by the live setting */
+static void test_pacer_period(void) {
+    PsFrameState st;
+    ps_frame_init(&st);
+    PsFrame f;
+    PsIn in = in0();
+    ps_frame_present(&st, MS(0), &in, &f);
+    ps_frame_swapped(&st, MS(1));
+    ps_frame_paced(&st, MS(10), 16666667, 100);   /* paced at 100 % */
+    ps_frame_start(&st, MS(12));
+    in.period_ns = 4166667; in.speed = 400;        /* the live setting by the next present */
+    ps_frame_present(&st, MS(16.667), &in, &f);
+    CHECK(!f.late, "on-time 16.67 ms frame paced at 100 %% marked late against the new 400 %% period");
+    CHECK(!(f.flags & PF_F) && f.period_ns == 16666667, "speed flag %#x period %llu: the pacer's, not the live one",
+          f.flags, (unsigned long long)f.period_ns);
+    /* the next interval was paced at 400 %: its own period */
+    ps_frame_swapped(&st, MS(17));
+    ps_frame_paced(&st, MS(1), 4166667, 400);
+    ps_frame_start(&st, MS(18.5));
+    ps_frame_present(&st, MS(16.667) + MS(4.2), &in, &f);
+    CHECK(!f.late && (f.flags & PF_F) && f.period_ns == 4166667, "400 %% interval: late %d flags %#x period %llu", f.late,
+          f.flags, (unsigned long long)f.period_ns);
+    ps_frame_swapped(&st, MS(22));
+    ps_frame_paced(&st, MS(1), 4166667, 400);
+    ps_frame_start(&st, MS(23));
+    ps_frame_present(&st, MS(16.667) + MS(4.2) + MS(16.667), &in, &f);
+    CHECK(f.late, "16.67 ms paced at 400 %% is late");
+    /* no pacer since the last present: the live values (as before) */
+    ps_frame_start(&st, MS(40));
+    in.period_ns = 16666667; in.speed = 100;
+    ps_frame_present(&st, MS(16.667) * 2 + MS(4.2) + MS(30), &in, &f);
+    CHECK(f.late && f.period_ns == 16666667 && !(f.flags & PF_F), "no pacer: live period %llu", (unsigned long long)f.period_ns);
+}
+
 static void test_attribution(void) {
     PsFrameState st;
     PsFrame f;
@@ -379,13 +441,13 @@ static void test_attribution(void) {
     ps_frame_init(&st);
     ps_frame_present(&st, MS(0), &in, &f);
     ps_frame_swapped(&st, MS(90));
-    ps_frame_paced(&st, 0);
+    ps_frame_paced(&st, 0, 16666667, 100);
     ps_frame_start(&st, MS(90));
     ps_frame_present(&st, MS(94), &in, &f);
     CHECK(NEAR(f.frame_ms, 94, 1e-9) && f.top == PC_SWAP, "90 ms swap + 4 ms game: top %s", ps_cause_name[f.top]);
     /* game under half of busy is not a candidate */
     ps_frame_swapped(&st, MS(95));
-    ps_frame_paced(&st, MS(5));
+    ps_frame_paced(&st, MS(5), 16666667, 100);
     ps_frame_start(&st, MS(100));
     ps_frame_scope_push(&st, PS_EXEC, MS(100));
     ps_frame_scope_push(&st, PS_TEXPACK_SYNC, MS(101));
@@ -570,6 +632,7 @@ int main(void) {
     test_histogram();
     test_scopes();
     test_frames();
+    test_pacer_period();
     test_attribution();
     test_windows();
     test_strings();

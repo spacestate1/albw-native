@@ -31,8 +31,10 @@ static struct {
     int gpu_sw;             /* llvmpipe / softpipe */
     int done;               /* the total line was printed */
     long fm_lines;
-    /* counter snapshots: at the last present (any thread) and at the frame start (main thread) */
-    PsCounters c_pres, c_start;
+    /* counter snapshots: at the last present (any thread) and at the frame start (main thread); c_snap and
+     * area_snap are this present's, taken before the core is released for the swap (perf_present_snap) */
+    PsCounters c_pres, c_start, c_snap;
+    int32_t area_snap;
     uint64_t t_pres;        /* the primary present's stamp (taken just before the swap) */
     uint64_t pace_t0;
 } g_perf;
@@ -160,6 +162,17 @@ static void perf_init(void) {
     if (fm >= 0) fprintf(stderr, "platform: perf: slow-frame breakdown over %ld ms (ALBW_FRAME_MS)\n", fm);
 }
 
+/* plat_end_frame, before albw_sched_block_begin: the main thread still holds the app core, so no other game
+ * thread runs. The counters and the area at the present boundary: worker RomFS reads / texpack lookups done
+ * during the swap belong to the next frame, and a course change on a game thread during the swap can neither
+ * land in this frame nor tear the {course, scene} read */
+static void perf_present_snap(void) {
+    if (!g_perf.on) return;
+    uint64_t t = plat_ticks_ns();
+    perf_counters(&g_perf.c_snap);
+    g_perf.area_snap = perf_area();
+    ps_self_add(&g_pself, plat_ticks_ns() - t);
+}
 /* immediately before the primary swap: only the stamp t_pres. Frame n's record is built after the swap returns
  * (perf_present_end), so formatting, printing and a window close's sorting never delay the swap itself */
 static void perf_present_begin(void) {
@@ -167,21 +180,20 @@ static void perf_present_begin(void) {
     ps_self_event(&g_pself);
     g_perf.t_pres = plat_ticks_ns();
 }
-/* after the primary swap returned: frame n's record (it ends at t_pres), the swap's duration, the slow-frame
- * line, the summary window. This work falls in frame n+1's wait part, ahead of the pacer's sleep */
-static void perf_present_end(void) {
+/* after the primary swap returned at t (plat_end_frame's stamp, which the pacer's fast-swap test also reads, so
+ * this hook's own work never delays it): frame n's record (it ends at t_pres) from perf_present_snap's
+ * counters and area, the swap's duration, the slow-frame line, the summary window. This work falls in frame
+ * n+1's wait part, ahead of the pacer's sleep */
+static void perf_present_end(uint64_t t) {
     if (!g_perf.on) return;
-    uint64_t t = plat_ticks_ns();
     PsIn in;
     memset(&in, 0, sizeof in);
     in.frame = g_plat_frames;
-    PsCounters c;
-    perf_counters(&c);
-    ps_counters_in(&c, &g_perf.c_pres, &g_perf.c_start, &in);
-    g_perf.c_pres = c;
-    in.period_ns = perf_period_ns();
+    ps_counters_in(&g_perf.c_snap, &g_perf.c_pres, &g_perf.c_start, &in);
+    g_perf.c_pres = g_perf.c_snap;
+    in.period_ns = perf_period_ns();   /* used only when no frame_pace ran since the last present */
     in.speed = g_dbg_speed;
-    in.area = perf_area();
+    in.area = g_perf.area_snap;
     PsFrame fr;
     ps_frame_present(&g_pf, g_perf.t_pres, &in, &fr);
     ps_frame_swapped(&g_pf, t);
@@ -207,7 +219,8 @@ static void perf_present_end(void) {
     ps_self_add(&g_pself, plat_ticks_ns() - t);
     ps_self_frame(&g_pself);
 }
-/* around frame_pace (the pacer's sleep, spin and late-start delay) */
+/* around frame_pace (the pacer's sleep, spin and late-start delay). At its end, the period and speed it paced
+ * with (g_pace.locked as pace_frame_after saw it): the interval ending at the next present is judged by them */
 static void perf_pace_begin(void) {
     if (!g_perf.on) return;
     ps_self_event(&g_pself);
@@ -217,7 +230,7 @@ static void perf_pace_end(void) {
     if (!g_perf.on) return;
     ps_self_event(&g_pself);
     uint64_t t = plat_ticks_ns();
-    ps_frame_paced(&g_pf, t > g_perf.pace_t0 ? t - g_perf.pace_t0 : 0);
+    ps_frame_paced(&g_pf, t > g_perf.pace_t0 ? t - g_perf.pace_t0 : 0, perf_period_ns(), g_dbg_speed);
 }
 /* the last statement of plat_end_frame, after albw_sched_block_end: the next frame's work starts */
 static void perf_frame_start(void) {

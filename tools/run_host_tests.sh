@@ -490,6 +490,8 @@ suite_platform_standalone() {
     local m
     local -a SDL_CFLAGS=()
     sed -n '/ALBW_RB_BLOCK_BEGIN/,/ALBW_RB_BLOCK_END/p' native/platform/platform.c > "$TMP/rb_block.inc" || return 1
+    # perf metrics: hook placement around the swap, the core and the event pump; smoke summary wait (SPEC 4.3)
+    python3 native/platform/test/perf_wiring_check.py || return 1
     for m in "${ARCHES[@]}"; do
         # render-then-present wrapper of 0032259C (sdk/render_early.c; SPEC-frame-interpolation section 4)
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror \

@@ -402,8 +402,9 @@ static void plat_qol_gl_reset(void);
 static void plat_qol_cursor_show(void);
 /* perf metrics (perf.c, #included after qol_plat.c) */
 static void perf_init(void);
+static void perf_present_snap(void);
 static void perf_present_begin(void);
-static void perf_present_end(void);
+static void perf_present_end(uint64_t t);
 static void perf_pace_begin(void);
 static void perf_pace_end(void);
 static void perf_frame_start(void);
@@ -3169,6 +3170,7 @@ static int g_late_speed = 100;     /* the speed the estimate was measured at */
 static uint64_t g_frame_last;      /* the previous frame's swap return (0: none: a pause) */
 static uint64_t g_late_prev_delay; /* the late start the previous frame took (0: none, or not locked) */
 static uint64_t g_wake_err;        /* the latest wake after a target this trace second */
+static uint64_t g_swap_ret;        /* frame_pace's pace_to only: the primary swap's return (0: none, use now) */
 static struct { uint64_t t0, dmin, dmax, dsum, delay_sum; unsigned n, frames, late; } g_ptrace;
 
 /* the game's frame is submitted (plat_composite_to: the last composite before the swap) */
@@ -3216,8 +3218,10 @@ static __attribute__((noinline)) void pace_to(uint64_t now, int speed) {
         uint64_t d;
         /* the swap came back at once (within 0.5 ms of the submit): it did not wait. After a late-started
          * frame that ends the late start (its delay would pad the frame to about a period), and under
-         * 96 % of the period the frame counts as short (not ALBW_PACING_LEGACY=1: the old lock rule) */
-        int fast_swap = !g_pcfg.legacy && pace_swap_fast(g_work.end, now);
+         * 96 % of the period the frame counts as short (not ALBW_PACING_LEGACY=1: the old lock rule). The
+         * swap's own return when plat_end_frame stamped it: the perf hook after the swap (a summary's sort and
+         * stderr write) must not turn a fast swap into a slow one */
+        int fast_swap = !g_pcfg.legacy && pace_swap_fast(g_work.end, g_swap_ret ? g_swap_ret : now);
         pace_late_check_swap(&g_late, g_late_prev_delay, fast_swap);
         g_late_prev_delay = 0;
         if (pace_lock_step(&g_pace, now, pace_lock_period(g_vsync_k, g_vsync_hz), fast_swap, &d) == PACE_LOCK_LOST) {
@@ -3319,9 +3323,12 @@ static __attribute__((noinline)) void pace_frame_after(void) {
     g_work.start = plat_ticks_ns();
 }
 
-/* plat_end_frame's pacing (Debug > Speed), out of its stack frame */
-static __attribute__((noinline)) void frame_pace(uint64_t now) {
+/* plat_end_frame's pacing (Debug > Speed), out of its stack frame. swap_ret: the primary swap's return (0: no
+ * primary swap), for pace_to's fast-swap test only (the Esc menu's own pace_to calls see 0) */
+static __attribute__((noinline)) void frame_pace(uint64_t now, uint64_t swap_ret) {
+    g_swap_ret = swap_ret;
     pace_to(now, g_dbg_speed);
+    g_swap_ret = 0;
     pace_frame_after();
 }
 
@@ -3413,11 +3420,14 @@ void plat_end_frame(void) {
     }
     /* swap + pacing block the calling thread; when that is a game thread (os.c app-core
      * scheduling) the other game threads run meanwhile, as during a 3DS vblank wait */
+    if (last) perf_present_snap();   /* perf metrics: counters and area while the core is still held */
     albw_sched_block_begin();
+    uint64_t swap_ret = 0;   /* the primary swap's return: the pacer's fast-swap test (pace_to) */
     if (last) {   /* the primary present: a frame ends here (perf metrics) */
         perf_present_begin();
         SDL_GL_SwapWindow(last);
-        perf_present_end();
+        swap_ret = plat_ticks_ns();
+        perf_present_end(swap_ret);
     }
     if (g_want_render_scale && render_ready()) {   /* the start scale, once the renderer is up */
         if (g_want_render_scale != render_get_scale()) plat_apply_render_scale(g_want_render_scale);
@@ -3447,7 +3457,7 @@ void plat_end_frame(void) {
         if (until > 0 && ++nf == until) g_dbg_speed = 100;
     }
     perf_pace_begin();
-    frame_pace(now);
+    frame_pace(now, swap_ret);
     perf_pace_end();
     {   /* Debug > Show FPS: game frames per second in the window title, updated twice a second */
         static uint64_t t0; static int n, shown;

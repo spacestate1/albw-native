@@ -1682,15 +1682,15 @@ static __attribute__((used, noinline)) void wait_vblank(void) {
     if (on_gl_thread()) present_maybe(); /* a swapped frame is shown at this vblank (SwapBuffers) */
     uint64_t t = now_ns() - g_t0;
     uint64_t next = (t / VBLANK_NS + 1) * VBLANK_NS;
-    albw_perf_scope_begin(PS_GFX_WAIT);   /* perf: blocked (the main thread's only; others are ignored) */
     for (;;) {
-        pump(false);
+        pump(false);   /* outside gfx_wait: an os.c wait it reaches (an ALBW_ROUTE step) is counted once */
         t = now_ns() - g_t0;
         if (t >= next) break;
         uint64_t left = next - t;
+        albw_perf_scope_begin(PS_GFX_WAIT);   /* perf: blocked (the main thread's only; others are ignored) */
         sleep_ns(left < PUMP_NS ? left : PUMP_NS);
+        albw_perf_scope_end(PS_GFX_WAIT);
     }
-    albw_perf_scope_end(PS_GFX_WAIT);
 }
 
 /* present_maybe, and whether it presented: plat_end_frame ran (and paced the frame). GL thread only
@@ -1714,14 +1714,14 @@ static __attribute__((noinline)) void wait_vblank_paced(void) {
     }
     if (on_gl_thread() && present_maybe_ret()) return;
     uint64_t n = vbl_count();
-    albw_perf_scope_begin(PS_GFX_WAIT);   /* perf: blocked (the main thread's only; others are ignored) */
     for (;;) {
-        pump(false);
+        pump(false);   /* outside gfx_wait: an os.c wait it reaches (an ALBW_ROUTE step) is counted once */
         uint64_t left = vbl_until(n);
         if (!left) break;
+        albw_perf_scope_begin(PS_GFX_WAIT);   /* perf: blocked (the main thread's only; others are ignored) */
         sleep_ns(left < PUMP_NS ? left : PUMP_NS);
+        albw_perf_scope_end(PS_GFX_WAIT);
     }
-    albw_perf_scope_end(PS_GFX_WAIT);
 }
 
 /* USA 005FF6E4  nngxCheckVSync(display) -> vblank counter of 0x400 / 0x401 (0x402: the older of

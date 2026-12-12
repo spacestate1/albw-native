@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Source checks for the perf-metrics wiring that perfstats_test.c cannot see (docs/specs/SPEC-perf-metrics.md
+4.3, review round 4): where the hooks sit relative to the swap, the scheduler core and the event pump, and the
+smoke scripts' summary wait. Run from the repository root:  python3 native/platform/test/perf_wiring_check.py
+"""
+import re
+import sys
+
+
+def read(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def body(src, head):
+    """the brace-matched body of the first definition that starts with head"""
+    i = src.find(head)
+    if i < 0:
+        return None
+    i = src.find("{", i)
+    depth = 0
+    for j in range(i, len(src)):
+        if src[j] == "{":
+            depth += 1
+        elif src[j] == "}":
+            depth -= 1
+            if depth == 0:
+                return src[i:j + 1]
+    return None
+
+
+fails = []
+plat = read("native/platform/platform.c")
+perf = read("native/platform/perf.c")
+gfx = read("native/sdk/gfx.c")
+
+pef = body(plat, "void plat_end_frame(void)")
+pto = body(plat, "static __attribute__((noinline)) void pace_to(")
+pend = body(perf, "static void perf_present_end(")
+if not (pef and pto and pend):
+    sys.exit("perf wiring: plat_end_frame / pace_to / perf_present_end not found (renamed?)")
+
+# R4-1: the pacer's fast-swap test reads the primary swap's own return, stamped before perf_present_end's
+# telemetry work (sorting, stderr), not a clock read taken after it
+m = re.search(r"SDL_GL_SwapWindow\(last\);\s*(\w+)\s*=\s*plat_ticks_ns\(\);\s*perf_present_end\(\1\);", pef)
+if not m:
+    fails.append("R4-1: plat_end_frame must stamp the swap return right after SDL_GL_SwapWindow(last) and hand "
+                 "it to perf_present_end")
+elif not re.search(r"frame_pace\(now,\s*%s\)" % re.escape(m.group(1)), pef):
+    fails.append("R4-1: frame_pace must receive the swap-return stamp (%s) for the fast-swap test" % m.group(1))
+if re.search(r"pace_swap_fast\(g_work\.end,\s*now\)", pto):
+    fails.append("R4-1: pace_to's fast-swap test reads `now` (taken after the perf hook), not the swap return")
+
+# R4-2: the off-thread counters and the area are sampled at the present boundary while the main thread still
+# holds the core, not after the swap
+snap = pef.find("perf_present_snap();")
+blk = pef.find("albw_sched_block_begin();")
+if snap < 0 or blk < 0 or snap > blk:
+    fails.append("R4-2: perf_present_snap() must run in plat_end_frame before albw_sched_block_begin()")
+if "perf_counters(" in pend or "perf_area(" in pend:
+    fails.append("R4-2: perf_present_end samples counters / the area after the swap (use the snapshot)")
+
+# R4-3: no event pump inside an open gfx_wait scope (an os.c wait reached from the pump would be counted twice)
+n = 0
+for r in re.finditer(r"albw_perf_scope_begin\(PS_GFX_WAIT\);(.*?)albw_perf_scope_end\(PS_GFX_WAIT\);", gfx, re.S):
+    n += 1
+    if "pump(" in r.group(1):
+        line = gfx.count("\n", 0, r.start()) + 1
+        fails.append("R4-3: gfx.c:%d: pump() runs inside the PS_GFX_WAIT scope" % line)
+if n < 2:
+    fails.append("R4-3: expected the gfx_wait scopes of wait_vblank and wait_vblank_paced, found %d" % n)
+
+# R4-6: both smoke scripts ask for a 1 s summary window and wait for the summary as well as the screenshot
+sh = read("tools/smoke_release.sh")
+ps = read("tools/smoke_release_windows.ps1")
+if not re.search(r"\bALBW_PERF_INTERVAL=1\b", sh):
+    fails.append("R4-6: tools/smoke_release.sh does not set ALBW_PERF_INTERVAL=1")
+if not re.search(r"\[\[ -s \$shot \]\][^\n]*PERF_RE", sh):
+    fails.append("R4-6: tools/smoke_release.sh stops on the screenshot without waiting for the perf: summary")
+if not re.search(r"ALBW_PERF_INTERVAL\s*=\s*'1'", ps):
+    fails.append("R4-6: tools/smoke_release_windows.ps1 does not set ALBW_PERF_INTERVAL = '1'")
+if not re.search(r"Test-Path \$bottom[^\n]*\$perfRe", ps):
+    fails.append("R4-6: tools/smoke_release_windows.ps1 stops on the screenshot without waiting for the summary")
+
+for f in fails:
+    print("perf wiring: " + f, file=sys.stderr)
+print("perf_wiring_check: %d failed" % len(fails))
+sys.exit(1 if fails else 0)
