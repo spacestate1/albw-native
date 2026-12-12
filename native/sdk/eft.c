@@ -182,10 +182,8 @@ uint64_t func_0026EB74(uint32_t fog, uint32_t p) {
     uint64_t r = func_0026EB74__decomp(fog, p);
     uint32_t end = (uint32_t)r;
     {   /* debug: ALBW_FOG_TRACE=1: every call of the scene fog writer (frame, enable flag, dirty flag before, words written) */
-        static int ft = -1;
         extern long g_plat_frames __attribute__((weak));
-        if (ft < 0) ft = getenv("ALBW_FOG_TRACE") != NULL;
-        if (ft) fprintf(stderr, "fog-writer: frame %ld fog %#x enable %d zflip %d dirty %d range %#x..%#x\n", &g_plat_frames ? g_plat_frames : 0L, fog,
+        if (render_env(RENV_FOG_TRACE)) fprintf(stderr, "fog-writer: frame %ld fog %#x enable %d zflip %d dirty %d range %#x..%#x\n", &g_plat_frames ? g_plat_frames : 0L, fog,
                         *(volatile uint8_t *)(uintptr_t)(fog + 0x2CC), *(volatile uint8_t *)(uintptr_t)(fog + 0x2CD), dirty, p, end);
     }
     if (p && end > p && end - p < 0x1000) h3d_translate_live(p, end);

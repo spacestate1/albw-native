@@ -17,9 +17,21 @@ bad=0
 for f in h3d eft; do
     clang "$@" -std=gnu11 -O1 -fno-strict-aliasing -fms-extensions -Wno-unused-parameter -Inative/include \
         -c "native/sdk/$f.c" -o "$TMP/$f.o"
-    # function-local statics are local symbols named <function>.<variable>
-    if nm "$TMP/$f.o" | grep -E ' [bBdD] .*\.(env_c_|env_v_|fog_off)(\.[0-9]+)?$| [bBdD] func_00565204\.want$'; then
+    # function-local statics are local symbols named <function>.<variable>. The symbols are listed first, on
+    # their own: inside the condition a failing nm (missing, or an object it cannot read) would read as "no match"
+    syms=$(nm "$TMP/$f.o")
+    if grep -E ' [bBdD] .*\.(env_c_|env_v_|fog_off)(\.[0-9]+)?$| [bBdD] func_00565204\.want$' <<<"$syms"; then
         echo "native/sdk/$f.c: environment switches cached in save-stated statics (above); use render_env()" >&2
+        bad=1
+    fi
+done
+# a switch render_env serves (RENDER_ENV_LIST, native/render/render.h) is read through it everywhere in the saved
+# modules: a second reader with its own static would come back from a save state and disagree with render_env
+names=$(sed -n '/define RENDER_ENV_LIST/,/^typedef/p' native/render/render.h | grep -oE 'X\([A-Z0-9_]+\)' | sed -E 's/^X\((.*)\)$/\1/')
+[[ -n $names ]] || { echo "sdk_env_statics: RENDER_ENV_LIST not found in native/render/render.h" >&2; exit 1; }
+for n in $names; do
+    if grep -nE "getenv\(\"ALBW_$n\"\)" native/sdk/*.c; then
+        echo "native/sdk: ALBW_$n is read with getenv (above); it is a render_env switch, use render_env(RENV_$n)" >&2
         bad=1
     fi
 done

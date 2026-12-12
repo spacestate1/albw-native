@@ -425,9 +425,7 @@ static void dec_write(Dec *d, uint32_t reg, uint32_t v, uint32_t mask) {
            indices), count 0x228, primitive 0x25E bits 8-9 */
         flush_uniforms(d);
         {   /* debug: ALBW_EFT_LAYOUT_TRACE=1: the vertex state at every live draw kick (primitive emitters, BOOT_LOG) */
-            static int lt = -1;
-            if (lt < 0) lt = getenv("ALBW_EFT_LAYOUT_TRACE") != NULL;
-            if (lt && d->live) {
+            if (render_env(RENV_EFT_LAYOUT_TRACE) && d->live) {
                 fprintf(stderr, "eft-layout: kick count %u idx %#x vtx_done %d layout_written %d written201/2 %d%d base %#x fmt %08x %08x buf0 %08x %08x %08x written203 %d map %08x %08x\n",
                         (unsigned)d->reg[0x228], (unsigned)d->reg[0x227], d->vtx_done, layout_written(d), d->written[0x201], d->written[0x202],
                         (unsigned)(d->reg[0x200] << 3), (unsigned)d->reg[0x201], (unsigned)d->reg[0x202], (unsigned)d->reg[0x203], (unsigned)d->reg[0x204],
@@ -1896,9 +1894,7 @@ static uint32_t *element_list(uint32_t elem, uint32_t model) {
 /* ALBW_H3D_MODELS=1: once every 300 element draws, the distinct ResModels (and their files)
  * drawn since the last report (debug) */
 static void model_trace(uint32_t elem) {
-    static int on = -1;
-    if (on < 0) on = getenv("ALBW_H3D_MODELS") != NULL;
-    if (!on) return;
+    if (!render_env(RENV_H3D_MODELS)) return;
     static uint32_t seen[256], cnt[256];
     static int nseen;
     static unsigned calls;
