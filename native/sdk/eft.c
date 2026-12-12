@@ -103,7 +103,9 @@ uint32_t func_002E39E8(uint32_t self, uint32_t pass, uint32_t arg) {
        cursor, not into the range bracketed above, so until something else applied fog the room had none (Swamp Palace:
        fog only appeared after the first sword swing). The fog object's data is what the pass copies from; send the same
        words through the translator here (the values are the game's own, so repeating them is harmless). */
-    if (pass == 0 && !eft_off() && getenv("ALBW_EFT_FOG_OFF") == NULL) {
+    static int fog_off = -1;   /* read once: this runs every frame */
+    if (fog_off < 0) fog_off = getenv("ALBW_EFT_FOG_OFF") != NULL;
+    if (pass == 0 && !eft_off() && !fog_off) {
         static uint32_t fogbuf[4 + 132];
         uint32_t obj = DAT_002e3d9c ? G32(DAT_002e3d9c, 0) : 0, fp = obj ? G32(obj, 0x18) : 0;
         if (fp) {

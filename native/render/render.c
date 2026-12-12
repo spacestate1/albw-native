@@ -593,6 +593,9 @@ static void rcap_finish(void);
 static void rrp_seed_defer_flush(void);
 
 #define STREAM_BYTES (8u << 20)
+typedef struct PStream PStream;
+static PStream g_ps_vbo, g_ps_ibo;
+static void stream_buffer_init(GLenum target, GLuint *buf, size_t cap, PStream *ps);
 
 /* ================================================================== GLSL */
 
@@ -2212,9 +2215,9 @@ int render_ready(void) {
     glGenBuffers(1, &R.ibo);
     glBindVertexArray(R.vao);
     glBindBuffer(GL_ARRAY_BUFFER, R.vbo);
-    glBufferData(GL_ARRAY_BUFFER, STREAM_BYTES, NULL, GL_STREAM_DRAW);
+    stream_buffer_init(GL_ARRAY_BUFFER, &R.vbo, STREAM_BYTES, &g_ps_vbo);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, R.ibo);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, STREAM_BYTES / 4, NULL, GL_STREAM_DRAW);
+    stream_buffer_init(GL_ELEMENT_ARRAY_BUFFER, &R.ibo, STREAM_BYTES / 4, &g_ps_ibo);
     glBindVertexArray(0);
     calibrate_poly_offset();
     startup_prewarm(&bin_hits, &bin_fails);
@@ -4495,12 +4498,133 @@ static void upload_uniforms(Program *p) {
  * whole buffer; appending through an unsynchronised mapping writes only the new bytes (the ring is
  * never rewritten before the buffer is orphaned on wrap) */
 
+/* OpenGL ES with GL_EXT_buffer_storage (Mali, Adreno): the stream buffers are mapped ONCE, persistent and
+ * coherent, and each upload is a memcpy. A glMapBufferRange / glUnmapBuffer pair per draw costs a driver
+ * call and, on Mali, a kernel cache-sync ioctl (basep_ioctl_mem_sync: about 9 % of the main thread in a
+ * busy area on a Pixel 6). An immutable buffer cannot be orphaned, so the ring is cut into PS_SEGS
+ * segments: a segment gets a fence once the draws that read it are issued (at the next upload after the
+ * writer moved on), and the writer waits for that fence before it writes the segment again, a lap later.
+ * ALBW_STREAM=map | subdata | persist (default on Android: persist when the extension is there, else map;
+ * elsewhere: map). */
+#define PS_SEGS 4
+struct PStream {
+    uint8_t *ptr;           /* the persistent mapping; NULL = this buffer streams the old way */
+    void *fence[PS_SEGS];   /* GLsync: the GPU is done with that segment once it signals */
+    unsigned pending;       /* segments the writer left whose fence is still to be inserted */
+    int cur;                /* the segment the writer is in */
+};
+static PStream g_ps_vbo, g_ps_ibo;
+static int g_stream_mode = -1;   /* 0 map (or subdata off ES), 1 subdata, 2 persist */
+static void (GLPCS *rgl_buffer_storage)(GLenum, GLsizeiptr, const void *, GLbitfield);
+static void *(GLPCS *rgl_fence_sync)(GLenum, GLbitfield);
+static GLenum (GLPCS *rgl_client_wait_sync)(void *, GLbitfield, uint64_t);
+static void (GLPCS *rgl_delete_sync)(void *);
+unsigned long render_ps_waits, render_ps_blocked;   /* fences waited on / of those, not yet signalled */
+
+static int gl_has_ext(const char *name) {
+    const GLubyte *(GLPCS *get_si)(GLenum, GLuint) =
+        (const GLubyte *(GLPCS *)(GLenum, GLuint))SDL_GL_GetProcAddress("glGetStringi");
+    GLint n = 0;
+    glGetIntegerv(0x821D /* GL_NUM_EXTENSIONS */, &n);
+    for (GLint i = 0; get_si && i < n; i++) {
+        const char *e = (const char *)get_si(0x1F03 /* GL_EXTENSIONS */, (GLuint)i);
+        if (e && !strcmp(e, name)) return 1;
+    }
+    return 0;
+}
+
+static int stream_mode_init(void) {
+    if (g_stream_mode >= 0) return g_stream_mode;
+    const char *e = getenv("ALBW_STREAM");
+#ifdef ALBW_ANDROID
+    const int def = 2;   /* Android only by default: desktop GL never takes it, desktop ES (ALBW_GLES=1) on request */
+#else
+    const int def = 0;
+#endif
+    int want = !e || !*e ? def : !strcmp(e, "persist") ? 2 : !strcmp(e, "subdata") ? 1 : 0;
+    if (want == 2) {
+        if (g_gl_es && gl_has_ext("GL_EXT_buffer_storage")) {
+            rgl_buffer_storage = (void (GLPCS *)(GLenum, GLsizeiptr, const void *, GLbitfield))
+                SDL_GL_GetProcAddress("glBufferStorageEXT");
+            rgl_fence_sync = (void *(GLPCS *)(GLenum, GLbitfield))SDL_GL_GetProcAddress("glFenceSync");
+            rgl_client_wait_sync = (GLenum (GLPCS *)(void *, GLbitfield, uint64_t))SDL_GL_GetProcAddress("glClientWaitSync");
+            rgl_delete_sync = (void (GLPCS *)(void *))SDL_GL_GetProcAddress("glDeleteSync");
+        }
+        if (!rgl_buffer_storage || !rgl_fence_sync || !rgl_client_wait_sync || !rgl_delete_sync || !rgl_map_range) want = 0;
+    }
+    g_stream_mode = want;
+    /* desktop GL always streams through glBufferSubData (the map path is ES only) */
+    rlog("GL: vertex streaming: %s", want == 2 ? "persistent mapping" : want == 1 || !g_gl_es ? "glBufferSubData" : "map per upload");
+    return want;
+}
+
+/* give buf (bound to target) its store: immutable + mapped once when persistent, else glBufferData */
+static void stream_buffer_init(GLenum target, GLuint *buf, size_t cap, PStream *ps) {
+    memset(ps, 0, sizeof *ps);
+    if (stream_mode_init() == 2) {
+        const GLbitfield fl = 0x0002 /* MAP_WRITE */ | 0x0040 /* MAP_PERSISTENT */ | 0x0080 /* MAP_COHERENT */;
+        (void)gl_err_drain();
+        rgl_buffer_storage(target, (GLsizeiptr)cap, NULL, fl);
+        void *p = gl_err_drain() ? NULL : rgl_map_range(target, 0, (GLsizeiptr)cap, fl);
+        if (p) { ps->ptr = (uint8_t *)p; return; }
+        /* the store may be immutable now: replace the buffer, which then streams the old way */
+        rlog("GL: persistent stream mapping failed: map per upload");
+        g_stream_mode = 0;
+        glDeleteBuffers(1, buf);
+        glGenBuffers(1, buf);
+        glBindBuffer(target, *buf);
+    }
+    glBufferData(target, (GLsizeiptr)cap, NULL, GL_STREAM_DRAW);
+}
+
+/* persistent ring: make [o, o + n) writable (o already aligned; o + n <= cap) */
+static void ps_reserve(PStream *ps, size_t cap, size_t o, size_t n) {
+    size_t seg = cap / PS_SEGS;
+    if (ps->pending) {   /* the draws reading the segments left last time are issued now: fence them */
+        for (int k = 0; k < PS_SEGS; k++)
+            if (ps->pending & (1u << k)) {
+                if (ps->fence[k]) rgl_delete_sync(ps->fence[k]);
+                ps->fence[k] = rgl_fence_sync(0x9117 /* SYNC_GPU_COMMANDS_COMPLETE */, 0);
+            }
+        ps->pending = 0;
+    }
+    int last = (int)((o + n - 1) / seg);
+    for (int k = (int)(o / seg);; k = (k + 1) % PS_SEGS) {
+        if (k != ps->cur) {
+            ps->pending |= 1u << ps->cur;
+            ps->cur = k;
+            if (ps->fence[k]) {   /* written a lap ago: wait until the GPU has read it */
+                render_ps_waits++;
+                GLenum r = rgl_client_wait_sync(ps->fence[k], 0, 0);
+                if (r == 0x911B /* TIMEOUT_EXPIRED */) {
+                    render_ps_blocked++;
+                    while ((r = rgl_client_wait_sync(ps->fence[k], 0x00000001 /* FLUSH */, 1000000000ull)) == 0x911B) {}
+                }
+                rgl_delete_sync(ps->fence[k]);
+                ps->fence[k] = NULL;
+            }
+        }
+        if (k == last) break;
+    }
+}
+
 /* append to a streaming buffer, orphaning it when full; returns the offset */
 static size_t stream(GLenum target, GLuint buf, size_t *off, size_t cap, const void *data, size_t n) {
     if (rrp_guard()) return 0;   /* replay never streams (it draws from the frame-owned buffers) */
     glBindBuffer(target, buf);
     size_t o = (*off + 15) & ~(size_t)15;
-    if (g_gl_es && rgl_map_range && n) {
+    PStream *ps = buf == R.vbo ? &g_ps_vbo : buf == R.ibo ? &g_ps_ibo : NULL;
+    if (ps && ps->ptr && n) {
+        /* larger than the whole ring (an index count from a corrupt command list): writing it would run past
+           the mapping. The map / subdata paths fail such an upload with a GL error; here it is dropped */
+        if (n > cap) { WARN_ONCE("stream upload of %zu bytes is larger than its %zu-byte buffer (dropped)", n, cap); return 0; }
+        if (o + n > cap) o = 0;
+        ps_reserve(ps, cap, o, n);
+        memcpy(ps->ptr + o, data, n);
+        *off = o + n;
+        return o;
+    }
+    if (g_gl_es && rgl_map_range && n && g_stream_mode != 1) {
         GLbitfield fl = 0x0002 /* MAP_WRITE */ | 0x0020 /* MAP_UNSYNCHRONIZED */ | 0x0004 /* MAP_INVALIDATE_RANGE */;
         if (o + n > cap) { o = 0; fl = 0x0002 | 0x0008 /* MAP_INVALIDATE_BUFFER */; }
         void *p = rgl_map_range(target, (GLintptr)o, (GLsizeiptr)n, fl);
