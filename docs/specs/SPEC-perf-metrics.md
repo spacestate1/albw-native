@@ -123,6 +123,7 @@ Non-goals:
 | `frame_ms` | `t_pres[n] - t_pres[n-1]`; matches PresentMon's `MsBetweenPresents` (PresentMon stamps about 0.5 ms after the call) |
 | `busy_ms` | `t_pres[n] - t_start[n]` |
 | `wait_ms` | `frame_ms - busy_ms` = swap(n-1) + menu/qol(n-1) + pace(n-1) + core reacquire(n-1) |
+| `core_wait_ms` | the core reacquire: `albw_sched_block_end()` in present n-1, from `perf_core_wait_begin()` immediately before it to `t_start[n]` (review round 5) |
 | `swap_ms` | duration of the primary swap call of present n-1 |
 | `pace_ms` | duration of `frame_pace()` in present n-1 (sleep, spin and late-start delay) |
 | `render_ms` | inclusive wall time of the top-level render scopes in 4.3 that fall inside `busy` |
@@ -249,6 +250,7 @@ charged to `tex_decode` / `tex_upload`; a shader compile inside `render_exec_cmd
 | `swap0` | `platform.c:3393` (separate-window mode) | blocked |
 | menu/qol pause | `menu_run` / `ne_service` / `plat_qol_frame` (`platform.c:3411-3413`) | an open menu, a name entry or a background pause marks the frame `X` (each ends in `pace_restart`) |
 | `pace_ms` | around `frame_pace(now)` (`platform.c:3428`) | |
+| `core_wait_ms` | `perf_core_wait_begin()` immediately before `albw_sched_block_end()`, to `t_start` | the wait to get the app core back after the swap, menu/qol and pacing: another game thread holds it (at an area change, one reading the new area). Its own wait-side cause, not `wait_other` (review round 5) |
 | `t_start` | after `albw_sched_block_end()` (`platform.c:3447`) | last statement of `plat_end_frame` |
 | render `exec` | `gfx.c` `exec_request` (`gfx.c:587-627`), around `render_exec_cmds`, `render_fill`, `render_transfer`, `render_block_copy` | one scope per request; DMA is not timed |
 | render `scanout` | `present_now`, the `render_scanout` loop (`gfx.c:367-374`) | |
@@ -282,8 +284,9 @@ causes above, always `>= 0` because causes are exclusive and nested inside rende
 sum to at most `busy_ms`; if a counter overlap pushes them over (for example a main-thread RomFS
 read that also waits in `os.c`), `game` is clamped to 0 and the frame gets flag `O` (overlap). The
 **top cause** is the largest over the whole frame: the busy causes above plus the wait-side
-components `swap` (the primary swap of present n-1), `pace` and `wait_other` (`wait_ms - swap_ms -
-pace_ms`: menu/qol, core reacquire), excluding `game` unless `game` is over 50% of `busy`, and
+components `swap` (the primary swap of present n-1), `pace`, `core_wait` (the core reacquire, 4.1) and
+`wait_other` (`wait_ms - swap_ms - pace_ms - core_wait_ms`: menu/qol, the title update and `perf.c`'s
+own present-end work), excluding `game` unless `game` is over 50% of `busy`, and
 excluding `pace` unless the pacer slept longer than the period `P` it paced with (`pace_ms > P`; with
 no limit, `P` is 0). A sleep of at most `P` is the pacer working: the frame was on time, or it waits
 for the next vsync slot after an overrun. Ranked raw, that ordinary 13-16 ms sleep outranked every busy
@@ -444,7 +447,8 @@ frame-ms: f=1234 92.00 ms: busy 86.10 (render 78.30: exec 74.00 frame_end 2.10 c
 Printed when `frame_ms > lim` (new frame definition). `f` is the present's own `g_plat_frames`
 (today's line prints the previous frame's number). Render components are inclusive; the cause list
 after `top` is exclusive, largest first, causes under 0.05 ms omitted. Only nonzero blocked kinds
-are listed. `0c/1b` = compiled / binary-loaded. Capped at 1000 lines per session, then one
+are listed. In the `wait` part, `core_wait` and `other` appear only when nonzero (0.005 ms or more):
+`wait 20.97 (swap 0.03 pace 16.32 core_wait 4.62)`. `0c/1b` = compiled / binary-loaded. Capped at 1000 lines per session, then one
 `frame-ms: further lines suppressed`.
 
 **Frame log CSV** (`ALBW_FRAME_LOG=<path>`): opened once in **append** mode (Reset game re-execs
@@ -459,9 +463,9 @@ bytes):
 # albw-frame-log v1 build=<VERSION> gl=<GL_RENDERER> hz=<refresh> anchor_ticks_ns=<n> anchor_mono_ns=<n> game_ms=main-thread-derived
 ```
 
-Line 2 names the v1 columns, in order (42 fields):
+Line 2 names the v1 columns, in order (43 fields):
 
-`frame,t_ms,frame_ms,busy_ms,wait_ms,swap_ms,swap0_ms,pace_ms,render_ms,exec_ms,scanout_ms,composite_ms,frame_end_ms,blocked_ms,gfx_wait_ms,wait_sync_ms,sleep_ms,sched_ms,game_ms,gpu_ms,gpu_pass_ms,shader_c,shader_b,shader_ms,tex_n,tex_decode_ms,tex_upload_ms,texpack_sync_ms,texpack_drain_ms,texpack_worker_ms,romfs_n,romfs_kb,romfs_ms,romfs_main_ms,lat_ms,lat_frames,lat_src,in2con_ms,os2pres_ms,area,top,flags`
+`frame,t_ms,frame_ms,busy_ms,wait_ms,swap_ms,swap0_ms,pace_ms,core_wait_ms,render_ms,exec_ms,scanout_ms,composite_ms,frame_end_ms,blocked_ms,gfx_wait_ms,wait_sync_ms,sleep_ms,sched_ms,game_ms,gpu_ms,gpu_pass_ms,shader_c,shader_b,shader_ms,tex_n,tex_decode_ms,tex_upload_ms,texpack_sync_ms,texpack_drain_ms,texpack_worker_ms,romfs_n,romfs_kb,romfs_ms,romfs_main_ms,lat_ms,lat_frames,lat_src,in2con_ms,os2pres_ms,area,top,flags`
 
 `t_ms` is `t_pres` as `plat_ticks_ns() / 1e6`. Times are ms with 3 decimals; `render` component
 columns are inclusive, cause columns (`shader_ms` .. `texpack_drain_ms`, the blocked kinds,
@@ -551,7 +555,7 @@ different model family, both families recorded in the merge basis.
 | Phase | PR content | Acceptance |
 |---|---|---|
 | **1a** (items 1, 3) | `native/platform/perfstats.h` (pure math, formatting, and the frame-record / discontinuity / window state machine); `native/platform/perf.c` (`#include`d in `platform.c`; thin glue: clocks, hooks, output); scope stack; scopes in `gfx.c`, `render.c`, `platform.c`; `os.c` main-thread waits; `texpack.c` / `fs.c` counters; `shader_note` helper; `frame_ms_trace` removed; `albw_perf_discontinuity` in `pace_restart`; `albw_perf_ss_saved` from `albw_ss_committed`; reset in `plat_ss_loaded`; total line in `plat_shutdown`; README env rows; `perfstats_test.c` | Host tests green (gates above); headless smoke shows at least one `perf:` line matching the regex; a dev run with `ALBW_ROUTE='...;quit'` shows a `perf: total` line; a forced hitch (`ALBW_NO_ASYNC_TEXPACK=1` with an HD pack) yields a `frame-ms:` line whose `top` is `texpack_sync`; in separate-window mode `swap0` appears and `game` does not absorb it; `ALBW_PERF=0` prints no `perf:` line; throughput A/B within budget |
-| **1b** (item 2) | `ALBW_FRAME_LOG` CSV writer (append, percent-encoded header, drain in `plat_shutdown`), with the GPU and latency columns reserved | The CSV row count equals the included plus excluded presents; every row has 42 fields; a Reset game run yields two sessions in one file |
+| **1b** (item 2) | `ALBW_FRAME_LOG` CSV writer (append, percent-encoded header, drain in `plat_shutdown`), with the GPU and latency columns reserved | The CSV row count equals the included plus excluded presents; every row has 43 fields; a Reset game run yields two sessions in one file |
 | **2** (item 4) | latency markers in `plat_poll`, `albw_perf_pad_read(hold)` (called after the `hid_input_blocked()` clear, `services.c:879`); latency columns; `lat50` / `lat95` | Scripted `ALBW_ROUTE 'press A'` rows show `lat_src=script` and `lat_frames` of 1 or more; on a manual keyboard run, `lat_ms` is no more than `frame_ms * 3` at p95 |
 | **3** (item 5) | `igl_*` timer queries in `native/render` (new `gputime.c` or inside `render.c`); the 4-present row delay; GPU columns; the `gpu:` line | No GL errors (`gl_err_drain` clean); interp telemetry and capture eligibility unchanged with `ALBW_GPU_TIMING=1` (interp counters equal on the same replay); GLES build compiles and leaves the columns empty; `gpu=sw` under llvmpipe |
 | **4** (item 6) | `ALBW_REPLAY_QUIT`; `tools/bench.sh`, `tools/bench_windows.ps1`, `tools/perf_summary.py`; committed route under `tools/bench/` (LF); `docs/perf-benchmark.md` with the PresentMon method | The cold and warm runs finish unattended and write one report, and both logs show `replay: done after <N> frames` with the route's frame count (4.6); the cold run shows `shader_c > 0` and the warm run `shader_c == 0` (counting every site in 4.3); the PresentMon agreement self-check passes on Sean's machine |
@@ -588,7 +592,7 @@ different model family, both families recorded in the merge basis.
   the timeout), so a low `--frame` / `-Frame` cannot stop a healthy run before the first window closes.
   The `perf: total` line and the CSV drain are checked in a separate dev run that ends with
   `ALBW_ROUTE='...;quit'`, not in the release smoke (AGENTS.md section 8). With `ALBW_FRAME_LOG`,
-  line 1 starts `# albw-frame-log v1` and line 2 has 42 columns; with `ALBW_PERF=0`, no `perf:` line.
+  line 1 starts `# albw-frame-log v1` and line 2 has 43 columns; with `ALBW_PERF=0`, no `perf:` line.
 - **Windows** (Phase 1a): `tools/smoke_release_windows.ps1` already reads `albw.log`
   (`smoke_release_windows.ps1:67`); it gains the same `perf:` regex check (D11). The `imports, all
   provided` gate covers the loader.

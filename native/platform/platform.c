@@ -407,6 +407,7 @@ static void perf_present_begin(void);
 static void perf_present_end(uint64_t t);
 static void perf_pace_begin(void);
 static void perf_pace_end(void);
+static void perf_core_wait_begin(void);
 static void perf_frame_start(void);
 static void perf_ss_loaded(void);
 static void perf_shutdown(void);
@@ -3477,6 +3478,7 @@ void plat_end_frame(void) {
             n = 0;
         }
     }
+    perf_core_wait_begin();   /* perf metrics: getting the core back is core_wait, not frame work */
     albw_sched_block_end();
     perf_frame_start();   /* the next frame's work starts once the core is back (perf metrics) */
 }

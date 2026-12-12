@@ -60,6 +60,12 @@ if snap < 0 or blk < 0 or snap > blk:
 if "perf_counters(" in pend or "perf_area(" in pend:
     fails.append("R4-2: perf_present_end samples counters / the area after the swap (use the snapshot)")
 
+# R5-2 (Fable 5.2): the wait to get the app core back after the swap and pacing is its own cause (core_wait):
+# stamped immediately before albw_sched_block_end(), ended by perf_frame_start() right after it
+if not re.search(r"perf_core_wait_begin\(\);[^;{}]*?\balbw_sched_block_end\(\);\s*perf_frame_start\(\);", pef):
+    fails.append("R5-2: plat_end_frame must call perf_core_wait_begin() immediately before albw_sched_block_end(), "
+                 "then perf_frame_start()")
+
 # R4-3: no event pump inside an open gfx_wait scope (an os.c wait reached from the pump would be counted twice)
 n = 0
 for r in re.finditer(r"albw_perf_scope_begin\(PS_GFX_WAIT\);(.*?)albw_perf_scope_end\(PS_GFX_WAIT\);", gfx, re.S):

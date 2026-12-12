@@ -37,6 +37,7 @@ static struct {
     int32_t area_snap;
     uint64_t t_pres;        /* the primary present's stamp (taken just before the swap) */
     uint64_t pace_t0;
+    uint64_t core_t0;       /* perf_core_wait_begin's stamp (0: none since the last frame start) */
 } g_perf;
 static PsFrameState g_pf;
 static PsWindow g_pwin;
@@ -232,10 +233,18 @@ static void perf_pace_end(void) {
     uint64_t t = plat_ticks_ns();
     ps_frame_paced(&g_pf, t > g_perf.pace_t0 ? t - g_perf.pace_t0 : 0, perf_period_ns(), g_dbg_speed);
 }
+/* immediately before albw_sched_block_end: the wait to get the app core back starts (core_wait) */
+static void perf_core_wait_begin(void) {
+    if (!g_perf.on) return;
+    ps_self_event(&g_pself);
+    g_perf.core_t0 = plat_ticks_ns();
+}
 /* the last statement of plat_end_frame, after albw_sched_block_end: the next frame's work starts */
 static void perf_frame_start(void) {
     if (!g_perf.on) return;
     uint64_t t = plat_ticks_ns();
+    ps_frame_core_waited(&g_pf, g_perf.core_t0 && t > g_perf.core_t0 ? t - g_perf.core_t0 : 0);
+    g_perf.core_t0 = 0;
     ps_frame_start(&g_pf, t);
     albw_os_main_waits(g_perf.c_start.mw);
     albw_fs_romfs_stats(g_perf.c_start.rfs);

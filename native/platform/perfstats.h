@@ -21,13 +21,14 @@ enum {
     PC_SHADER, PC_TEX_DECODE, PC_TEX_UPLOAD, PC_TEXPACK_SYNC, PC_TEXPACK_DRAIN, PC_RENDER_OTHER,   /* render */
     PC_GFX_WAIT, PC_WAIT_SYNC, PC_SLEEP, PC_SCHED, PC_SWAP0, PC_ROMFS_MAIN,                        /* blocked */
     PC_GAME,                                                                                       /* derived */
-    PC_SWAP, PC_PACE, PC_WAIT_OTHER,                                                               /* wait */
+    PC_SWAP, PC_PACE, PC_CORE_WAIT, PC_WAIT_OTHER,                                                 /* wait */
     PC_N
 };
 #define PC_RENDER_N (PC_RENDER_OTHER + 1)
 static const char *const ps_cause_name[PC_N] = {
     "shader", "tex_decode", "tex_upload", "texpack_sync", "texpack_drain", "render_other",
-    "gfx_wait", "wait_sync", "sleep", "sched", "swap0", "romfs_main", "game", "swap", "pace", "wait_other"};
+    "gfx_wait", "wait_sync", "sleep", "sched", "swap0", "romfs_main", "game", "swap", "pace", "core_wait",
+    "wait_other"};
 /* the main thread's os.c wait totals (albw_os_main_waits order) */
 enum { PS_W_SYNC, PS_W_SLEEP, PS_W_SCHED };
 /* frame flags (4.7; Phase 1a sets X, V, O, A, F) */
@@ -291,6 +292,7 @@ typedef struct {
     uint64_t t_pres_prev;           /* its stamp */
     uint64_t t_start;               /* this frame's start (end of plat_end_frame); 0 = not seen */
     uint64_t swap_prev_ns, pace_prev_ns;   /* primary swap and frame_pace of the previous present */
+    uint64_t core_prev_ns;          /* the app-core reacquire (albw_sched_block_end) before this frame's start */
     int paced;                      /* frame_pace ran since the last present: the two below are its own */
     uint64_t pace_period_ns;        /* the period that pacer used (0 = unlimited) */
     int pace_speed;                 /* and its Debug > Speed percent */
@@ -325,6 +327,9 @@ static inline void ps_frame_start(PsFrameState *f, uint64_t t) {
     f->t_start = t;
     f->shader_c = f->shader_b = 0;
 }
+/* the wait to get the app core back (albw_sched_block_end) after the swap and pacing, just before the frame
+ * start: core_wait, its own wait-side cause (another game thread holds the core, e.g. reading a new area) */
+static inline void ps_frame_core_waited(PsFrameState *f, uint64_t ns) { f->core_prev_ns = ns; }
 static inline void ps_frame_swapped(PsFrameState *f, uint64_t t) {
     f->swap_prev_ns = f->have_prev && t > f->t_pres_prev ? t - f->t_pres_prev : 0;
 }
@@ -364,9 +369,10 @@ static inline void ps_frame_present(PsFrameState *f, uint64_t t, const PsIn *in,
     o->wait_ms = ps_ms(wait_ns);
     o->swap_ms = ps_ms(f->swap_prev_ns);
     o->pace_ms = ps_ms(f->pace_prev_ns);
-    uint64_t sp = f->swap_prev_ns + f->pace_prev_ns;
+    uint64_t sp = f->swap_prev_ns + f->pace_prev_ns + f->core_prev_ns;
     o->cause_ms[PC_SWAP] = o->swap_ms;
     o->cause_ms[PC_PACE] = o->pace_ms;
+    o->cause_ms[PC_CORE_WAIT] = ps_ms(f->core_prev_ns);
     o->cause_ms[PC_WAIT_OTHER] = ps_ms(wait_ns > sp ? wait_ns - sp : 0);
     /* busy causes: scope self times, the os.c waits, main-thread RomFS */
     uint64_t render_other = ex[PS_EXEC] + ex[PS_SCANOUT] + ex[PS_COMPOSITE] + ex[PS_FRAME_END];
@@ -407,7 +413,7 @@ static inline void ps_frame_present(PsFrameState *f, uint64_t t, const PsIn *in,
     f->have_prev = 1;
     f->t_pres_prev = t;
     f->t_start = 0;
-    f->swap_prev_ns = f->pace_prev_ns = 0;
+    f->swap_prev_ns = f->pace_prev_ns = f->core_prev_ns = 0;
     f->paced = 0;
     f->shader_c = f->shader_b = 0;
     f->pend = 0;
@@ -635,6 +641,7 @@ static inline int ps_format_frame_ms(char *b, size_t n, const PsFrame *f) {
     for (int i = 0; i < 6; i++)
         if (f->cause_ms[bk[i]] >= 0.005) { o = ps_cat(b, n, o, "%s %s %.2f", first ? ":" : "", bkn[i], f->cause_ms[bk[i]]); first = 0; }
     o = ps_cat(b, n, o, "; game %.2f) wait %.2f (swap %.2f pace %.2f", f->cause_ms[PC_GAME], f->wait_ms, f->swap_ms, f->pace_ms);
+    if (f->cause_ms[PC_CORE_WAIT] >= 0.005) o = ps_cat(b, n, o, " core_wait %.2f", f->cause_ms[PC_CORE_WAIT]);
     if (f->cause_ms[PC_WAIT_OTHER] >= 0.005) o = ps_cat(b, n, o, " other %.2f", f->cause_ms[PC_WAIT_OTHER]);
     int top = f->top >= 0 && f->top < PC_N ? f->top : PC_GAME;
     o = ps_cat(b, n, o, ") | top %s %.2f |", ps_cause_name[top], f->cause_ms[top]);

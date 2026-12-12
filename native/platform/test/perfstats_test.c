@@ -553,6 +553,46 @@ static void test_pace_cause(void) {
     CHECK(f.top == PC_PACE, "pace 10 > P 4.17 at 400 %%: top %s", ps_cause_name[f.top]);
 }
 
+/* review round 5 (Fable 5.2, finding 2): the wait to get the app core back after the swap and pacing
+ * (albw_sched_block_end: another game thread holds it, reading the new area at a transition) is its own
+ * cause, core_wait, not unnamed wait_other */
+static void test_core_wait(void) {
+    PsFrameState st;
+    PsFrame f;
+    PsIn in = in0();
+    ps_frame_init(&st);
+    ps_frame_present(&st, MS(0), &in, &f);
+    /* f=3526 (area 1:17 -> 0:15): wait 20.97 = swap 0.03 + pace 16.32 + 4.62 printed as "other" */
+    ps_frame_swapped(&st, MS(0.03));
+    ps_frame_paced(&st, MS(16.32), 16666667, 100);
+    ps_frame_core_waited(&st, MS(4.62));
+    ps_frame_start(&st, MS(20.97));
+    ps_frame_scope_push(&st, PS_EXEC, MS(21));
+    ps_frame_scope_pop(&st, PS_EXEC, MS(24));
+    ps_frame_present(&st, MS(28.97), &in, &f);
+    CHECK(NEAR(f.wait_ms, 20.97, 1e-6) && NEAR(f.cause_ms[PC_CORE_WAIT], 4.62, 1e-6) &&
+          NEAR(f.cause_ms[PC_WAIT_OTHER], 0, 1e-6), "f=3526: wait %f core_wait %f other %f", f.wait_ms,
+          f.cause_ms[PC_CORE_WAIT], f.cause_ms[PC_WAIT_OTHER]);
+    CHECK(f.top == PC_GAME, "f=3526: top %s (game 5 of busy 8)", ps_cause_name[f.top]);
+    /* on a weak CPU the same wait is several times longer: it names the frame */
+    ps_frame_swapped(&st, MS(29));
+    ps_frame_paced(&st, MS(1), 16666667, 100);
+    ps_frame_core_waited(&st, MS(25));
+    ps_frame_start(&st, MS(55.5));
+    ps_frame_scope_push(&st, PS_EXEC, MS(55.5));
+    ps_frame_scope_pop(&st, PS_EXEC, MS(61.5));
+    ps_frame_present(&st, MS(65.5), &in, &f);
+    CHECK(f.top == PC_CORE_WAIT && NEAR(f.cause_ms[PC_CORE_WAIT], 25, 1e-9), "25 ms core wait: top %s %f",
+          ps_cause_name[f.top], f.cause_ms[f.top]);
+    CHECK(NEAR(f.cause_ms[PC_WAIT_OTHER], 0.5, 1e-6), "the rest stays other: %f", f.cause_ms[PC_WAIT_OTHER]);
+    /* the core wait belongs to one interval only */
+    ps_frame_swapped(&st, MS(66));
+    ps_frame_start(&st, MS(67));
+    ps_frame_present(&st, MS(80), &in, &f);
+    CHECK(f.cause_ms[PC_CORE_WAIT] == 0.0 && NEAR(f.cause_ms[PC_WAIT_OTHER], 1, 1e-6), "no core wait seen: %f other %f",
+          f.cause_ms[PC_CORE_WAIT], f.cause_ms[PC_WAIT_OTHER]);
+}
+
 /* ------------------------------------------------------------------ windows and the print policy */
 static PsFrame fr(uint64_t t, double ms, unsigned flags) {
     PsFrame f; memset(&f, 0, sizeof f);
@@ -689,6 +729,11 @@ static void test_strings(void) {
            "blocked 0.00; game 4.00) wait 36.00 (swap 30.00 pace 1.00 other 5.00) | top swap 30.00 | none | "
            "tex 0 shader 0c/0b | romfs 0 0KB 0.00 (main 0.00) | texpack_worker 3.25 (parallel) | area - | overlap";
     CHECK(!strcmp(buf, want), "frame-ms 2\n got  %s\n want %s", buf, want);
+    /* the core wait, between pace and other (review round 5) */
+    f.wait_ms = 40; f.cause_ms[PC_CORE_WAIT] = 4; f.cause_ms[PC_WAIT_OTHER] = 5; f.frame_ms = 44;
+    ps_format_frame_ms(buf, sizeof buf, &f);
+    CHECK(strstr(buf, " wait 40.00 (swap 30.00 pace 1.00 core_wait 4.00 other 5.00) | top swap 30.00 |") != NULL,
+          "frame-ms core_wait: %s", buf);
 }
 
 int main(void) {
@@ -703,6 +748,7 @@ int main(void) {
     test_pacer_period();
     test_attribution();
     test_pace_cause();
+    test_core_wait();
     test_windows();
     test_strings();
     printf("perfstats_test: %d checks, %d failed\n", g_checks, g_fail);
