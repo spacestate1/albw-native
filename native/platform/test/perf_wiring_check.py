@@ -95,6 +95,23 @@ for r in re.finditer(r"albw_perf_scope_begin\(PS_GFX_WAIT\);(.*?)albw_perf_scope
 if n < 2:
     fails.append("R4-3: expected the gfx_wait scopes of wait_vblank and wait_vblank_paced, found %d" % n)
 
+# M104 (frame interpolation producer probes, PR #104 merged over the perf scopes): in present_now the per-screen
+# readback sits in the scan-out loop (its screen target is still bound; VERIFY / HASH only), and the probes (a
+# forced replay) run after the PS_SCANOUT scope has closed and before plat_end_frame (the frame boundary:
+# perf_present_snap, the swap), so a replay is never charged to scanout nor to the next frame
+pn = body(gfx, "static void present_now(")
+if not pn:
+    fails.append("M104: gfx.c present_now not found (renamed?)")
+else:
+    so = re.search(r"albw_perf_scope_begin\(PS_SCANOUT\);(.*?)albw_perf_scope_end\(PS_SCANOUT\);", pn, re.S)
+    if not so or not re.search(r"render_scanout\(.*interp_producer_screen\(", so.group(1), re.S):
+        fails.append("M104: present_now must read a screen back (interp_producer_screen) after its render_scanout, "
+                     "inside the scan-out loop")
+    if not re.search(r"albw_perf_scope_end\(PS_SCANOUT\);\s*if \(probe\) interp_producer_present\(\);\s*"
+                     r"plat_end_frame\(\);", pn):
+        fails.append("M104: present_now must run interp_producer_present() between the end of the PS_SCANOUT "
+                     "scope and plat_end_frame()")
+
 # R4-6: both smoke scripts ask for a 1 s summary window and wait for the summary as well as the screenshot
 sh = read("tools/smoke_release.sh")
 ps = read("tools/smoke_release_windows.ps1")
