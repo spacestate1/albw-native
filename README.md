@@ -142,7 +142,7 @@ are on a 3DS, plus dual-motor rumble (20 cues, strength / sustain / opt-in low-H
 | F9 | single-screen mode on / off |
 | F10 | widescreen top screen (16:9 wider view, not stretched) |
 | F11 / Alt+Enter | toggle fullscreen |
-| PageDown / PageUp | zoom out / back in (100–200 %): the top screen shows more of the world (also `Ctrl` + mouse wheel, and `Esc > Display > Zoom` with live preview via `P`); on the overworld the neighbouring areas' landscape is drawn past the area's edge ([how](native/NEIGHBOUR_TERRAIN.md)) |
+| PageDown / PageUp | zoom out / back in (100–200 %): the top screen shows more of the world (also `Ctrl` + mouse wheel, and `Esc > Display > Camera zoom out` with live preview via `P`); on the overworld the neighbouring areas' landscape is drawn past the area's edge ([how](native/NEIGHBOUR_TERRAIN.md)) |
 | F12 | screenshot |
 
 ### Pause menu sections
@@ -278,8 +278,10 @@ on a controller) and you land on `Support`, which has:
 
 To turn the check off: `Esc > Support > Auto check for updates`, or the environment variable
 `ALBW_NO_UPDATE_CHECK=1`. The request goes to `api.github.com` with the user agent
-`albw-native/<version>` and nothing else from your computer; GitHub sees your IP address, as with
-any download. The answer is kept in `update.cache` and `update.release.json` in the config folder.
+`albw-native/<version>` and, after the first check, the `ETag` GitHub sent with its last answer (so
+an unchanged answer is not sent again); nothing else from your computer. GitHub sees your IP
+address, as with any download. The answer is kept in `update.cache` in the config folder, and on
+Linux also in `update.release.json` (the release's download list, used to install it).
 
 ## Reporting a problem
 

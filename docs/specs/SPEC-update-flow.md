@@ -144,12 +144,12 @@ The pure functions in `update_ui.h` (`albw_upd_prefs_parse`, `albw_upd_prefs_for
 - **LATER:** `latest <= later_ver` and `now < later_until`, where `later_until - now` is at most 24 h. A further-future value counts as a broken clock and is ignored.
 - **SHOW:** otherwise.
 
-The file is written as a temporary file and then renamed, using only C library calls `windows/loader.c` already imports (`fopen`, `fwrite`, `rename`).
+The file is written to a temporary file of the process's own (`update.prefs.tmp.<pid>.<n>`, created with `open(O_CREAT | O_EXCL)`, so a file or link already at the name is never opened; the `layout.c` pattern, code review C4) and then renamed, using only C library calls `windows/loader.c` already imports (`open`, `fdopen`, `fwrite`, `rename`). A save that fails returns an error and leaves the choice in memory as it was.
 
 **The toast:**
 
 - It shows only when the state is SHOW, at the title screen or file select (as today), with the menu closed.
-- It lasts **12 s per launch, per version** (D1). After that it is gone until the next launch, so it never sits there.
+- It lasts **12 s per launch, per version** (D1). After that it is gone until the next launch, so it never sits there. The 12 s are counted as 720 drawn frames (60 Hz), not wall-clock time, so a slow boot or a loading stall doesn't use them up before the player sees the title; and they don't start while the 8 s startup-status toast (below) is on screen.
 - Text: `Update v0.6.0 is out - open the menu (Esc / L3) > Support`, keeping the existing pill style.
 - **Shortcut:** opening the menu while the toast is up lands on **Support**, on its first update row, instead of File. Esc / L3 then Enter is the whole path to the update.
 
@@ -160,7 +160,7 @@ The file is written as a temporary file and then renamed, using only C library c
 | `Update to v0.6.0 now` | `Install` | **Install possible** (5.3, 5.4). First press arms it: `Quit & install v0.6.0? (unsaved progress is lost)`. Second press within 8 s confirms (D4). |
 | `Get v0.6.0 from GitHub` | `Open` | **Install not possible** (source build, read-only folder, no `curl`/`wget`, asset metadata missing). Opens the release page. |
 | `Remind me later` | `24 h` | Stores `later_ver` / `later_until`, hides the toast. Shown only in state SHOW. |
-| `Skip v0.6.0` | `Skip` | Stores `skip_ver`, hides the toast. In state SKIPPED the row reads `Skipped v0.6.0 (no notice)` with value `Undo`, which clears it. |
+| `Skip v0.6.0` | `Skip` | Stores `skip_ver`, hides the toast. Shown in states SHOW and LATER. In state SKIPPED the row reads `Skipped v0.6.0 (no notice)` with value `Undo`, which clears it. After Later or Skip the cursor stays on the Skip row (else the first update row). |
 | `Update status` | e.g. `v0.6.0 available` / `Up to date (latest v0.5.0)` / `Not checked yet` | Opens the release page (the release notes). |
 | `Auto check for updates` | `Every launch` / `Off` / `Env Off` | The opt-out (unchanged key, new label). |
 
@@ -183,10 +183,11 @@ The installer stays as it is. The changes go around it:
 
 AppRun's update code moves into `packaging/appimage/albw-update.sh`, which AppRun sources. `tools/make_appimage.sh` copies it into the AppDir. The functions are small and testable on their own:
 
-- **Check:** `upd_cfg_dir`, `upd_enabled`, `upd_due`, `upd_check`.
-- **Install:** `upd_install_ok`, `upd_req_parse`, `upd_fetch`, `upd_verify`, `upd_swap`, `upd_rollback`, `upd_supervise`, `upd_install`.
+- **Check:** `upd_ver_cmp` (the shared ordering), `upd_cfg_dir`, `upd_enabled`, `upd_due`, `upd_api_get` (the one network call), `upd_check` / `upd_check_with`.
+- **Install:** `upd_install_possible`, `upd_req_parse`, `upd_fetch` (`upd_fetch_now` plus the progress dialog), `upd_verify`, `upd_save_env` / `upd_env_cmd`, `upd_lock`, `upd_supervise`, `upd_install_file` (steps 0 to 7 below, with `upd_install_steps`, `upd_mv` and `upd_rollback_mv`).
+- **AppRun** keeps only the glue: `upd_after_exit42` (authenticate, install, then start the new, restored or old game) and `upd_start_old`.
 
-The test (5.7) sources the file with `upd_fetch` replaced by a local-file copy, so it never touches the network.
+The test (5.7) sources the file with `upd_fetch` (or `upd_api_get`) replaced by a local-file copy or a stub, so it never touches the network.
 
 #### 5.4.2 Getting the AppImage's digest
 
@@ -239,9 +240,9 @@ AppRun sets `ALBW_CAN_SELF_UPDATE=1`, plus a fresh request token and request-fil
    - The boot marker lives in a private `mktemp -d` folder. The game already writes it on its first frame (`update_ui_confirm_boot`).
    - Wait up to 60 s for the marker:
      - **Marker written:** success. AppRun waits for the child and exits with its code. `T.backup` is kept (D6).
-     - **The child exits non-zero first, or 60 s pass:** kill its process group, then `mv -f T.backup T` and **check the result** (review finding 4):
+     - **The child exits before writing the marker (whatever its exit code), or 60 s pass:** kill its process group, then `mv -f T.backup T` and **check the result** (review finding 4):
        - restored: start the restored `T` through its own AppRun (it rebuilds its library paths; the trial run has rebuilt the shared fallback-library folder with links into its own, now unmounted, image, so starting `$HERE/usr/bin/albw` directly could fail: review finding 5) with `ALBW_UPDATE_STATUS=Update to vX failed to start - went back to vY`;
-       - not restored: show a dialog naming the exact backup path to copy back by hand, keep the backup and `S`, start nothing.
+       - not restored: show a dialog naming the exact backup path to copy back by hand, keep the backup, start nothing. (`S` is already gone: it is removed right after the swap.)
 8. **Any failure in steps 1 to 6** (before anything ran from the new file, so the fallback-library folder is still this AppRun's): start the old game from the still-mounted image (`$HERE/usr/bin/albw`) with `ALBW_UPDATE_STATUS=Update failed: <reason>`, so the player sees why and keeps playing.
 
 **Read-only location:** the game never offers the install (5.4.3), and step 3 catches a folder that became read-only meanwhile. **Path:** the update replaces the file at the same path, which keeps Steam shortcuts and desktop entries working, even though the file name then still carries the old version (D5).
@@ -272,14 +273,14 @@ Historical records (STATUS.md entries, BOOT_LOG.md, PLAN.md) describe the menu a
 
 ### 5.7 Tests
 
-**Host, red-first, in `platform_standalone`** (`native/platform/test/update_ui_test.c`, extended):
+**Host, red-first, in `platform_standalone`** (the shared schema in `native/platform/test/update_ui_test.c`; the new flow in `native/platform/test/update_flow_test.c`):
 
 - **Version compare:** the existing semver table, plus `v`-prefixed tag against plain `VERSION`, and `latest == current`.
 - **`albw_upd_due`:** every launch, the 60 s floor, a version change, the back-off window, a far-future back-off ignored, a clock gone backwards.
 - **`albw_upd_apply_response`:** 403 and 429 back off 1 h, 503 backs off 10 min, 200 and 304 clear it, no answer leaves the cache alone. The cache round trip includes `retry_after_epoch`.
 - **Dismissal:** prefs parse and format (round trip, junk, oversize); `albw_upd_notice_state` for skip (same version hidden, newer shown), later (inside and after the window, a newer version shown, a far-future value ignored), and dev builds.
-- **Toast timing:** shown for 12 s then gone; once per launch; a new version mid-session gets a new toast.
-- **Game side:** a skip or later written through the menu actions and read back after a fresh `update_ui_init`; startup status text.
+- **Toast timing:** shown for 720 drawn frames then gone, whatever the clock does meanwhile; once per launch; a new version mid-session gets a new toast.
+- **Game side:** a skip or later written through the menu actions and read back after a fresh `update_ui_init`; a save that fails returns -1 and changes nothing; a link planted at the old fixed temp name is not followed; startup status text.
 - **The AppImage asset parse:** exact name, tag binding, digest, size cap, and a tag mismatch with the cache refused. `can_install` on the AppImage platform requires the asset plus `ALBW_CAN_SELF_UPDATE`.
 
 **Host, bash, `linux_launch` suite** (`tools/tests/appimage_update_test.sh`; sources `albw-update.sh` with `upd_fetch` replaced by a local-file copy):
@@ -300,7 +301,7 @@ Historical records (STATUS.md entries, BOOT_LOG.md, PLAN.md) describe the menu a
 ## 6. Risks
 
 - **Every launch costs one request per launch,** against 60 per hour per IP when unauthenticated. One player stays far below that. A shared IP (CGNAT, a LAN party) that hits the limit backs off for 1 h, and the notice keeps the last answer.
-- **AppRun's supervision change in terminal mode.** When self-update is possible the game runs as a child instead of being `exec`'d, so a terminal Ctrl+C reaches both, as before. The no-terminal path (Steam, desktop launchers) already ran the game as a child.
+- **AppRun's supervision change in terminal mode.** When self-update is possible the game runs as a child instead of being `exec`'d, so a terminal Ctrl+C reaches both, as before. The no-terminal path (Steam, desktop launchers) already ran the game as a child. The updated game runs in its own process group (`setsid`, so a hung start can be stopped whole), which a terminal Ctrl+C no longer reaches directly: AppRun forwards INT / TERM / HUP to it as TERM, during the boot check (which then rolls back) and after it.
 - **The new AppImage's AppRun sees an environment the old AppRun touched.** Mitigation: the saved originals are restored, and the variables AppRun sets are unset (rpcs3#7414).
 - **The release JSON is game-parsed and the request file is game-written.** That file is in the user's own config folder, the same trust as the AppImage itself. AppRun builds the URL itself and checks the hash, so the worst a tampered file can do is fail the download.
 - **A release published between the player's confirm and the install.** On Windows the installer re-reads the cache, so it installs the newest verified release, which can be newer than the one the confirm named; the startup toast names the version actually installed. That is the player's intent ("update"), so it is kept (review finding 6, ruled by design). The AppImage installs the version the request names.
