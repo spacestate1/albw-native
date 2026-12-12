@@ -803,6 +803,28 @@ static void test_strings(void) {
     f.frame = 7; f.frame_ms = 40; f.busy_ms = 4; f.wait_ms = 36; f.swap_ms = 30; f.pace_ms = 1;
     f.cause_ms[PC_WAIT_OTHER] = 5; f.cause_ms[PC_SWAP] = 30; f.cause_ms[PC_PACE] = 1; f.cause_ms[PC_GAME] = 4;
     f.top = PC_SWAP; f.texpack_worker_ms = 3.25; f.flags = PF_O; f.area_prev = -1; f.area = -1;
+    /* Codex round 5: a fully populated slow-frame line (every render cause, every blocked kind, core_wait and
+     * other, the worker, an area change, four-digit ms) fits perf.c's line buffer with room for the newline
+     * perf_emit adds, so neither the area tag nor any byte is cut (perf.c formats into PS_LINE_MAX - 1) */
+    {
+        PsFrame w; memset(&w, 0, sizeof w);
+        w.frame = 2147483647L; w.frame_ms = 9999.99; w.busy_ms = 9999.99; w.wait_ms = 9999.99; w.swap_ms = 9999.99;
+        w.pace_ms = 9999.99; w.render_ms = 9999.99; w.blocked_ms = 9999.99;
+        for (int k = 0; k < 4; k++) w.comp_ms[k] = 9999.99;
+        for (int c = 0; c < PC_N; c++) w.cause_ms[c] = 9999.99;
+        w.top = PC_TEXPACK_DRAIN; w.tex_n = 4294967295u; w.shader_c = w.shader_b = 4294967295u;
+        w.romfs_n = w.romfs_kb = 4294967295u; w.romfs_ms = 9999.99; w.texpack_worker_ms = 9999.99;
+        w.area_prev = PS_AREA(-128, -32768); w.area = PS_AREA(-127, -32767); w.flags = PF_A | PF_O;
+        char big[4096];
+        int len = ps_format_frame_ms(big, sizeof big, &w);
+        CHECK(len + 2 <= PS_LINE_MAX, "worst-case frame-ms line %d bytes + newline + NUL over PS_LINE_MAX %d", len,
+              PS_LINE_MAX);
+        CHECK(len > 0 && strstr(big, "| area -128:-32768->-127:-32767 | overlap") != NULL, "worst case: %s", big);
+    }
+    memset(&f, 0, sizeof f);
+    f.frame = 7; f.frame_ms = 40; f.busy_ms = 4; f.wait_ms = 36; f.swap_ms = 30; f.pace_ms = 1;
+    f.cause_ms[PC_WAIT_OTHER] = 5; f.cause_ms[PC_SWAP] = 30; f.cause_ms[PC_PACE] = 1; f.cause_ms[PC_GAME] = 4;
+    f.top = PC_SWAP; f.texpack_worker_ms = 3.25; f.flags = PF_O; f.area_prev = -1; f.area = -1;
     /* the core wait, between pace and other (review round 5) */
     f.wait_ms = 40; f.cause_ms[PC_CORE_WAIT] = 4; f.cause_ms[PC_WAIT_OTHER] = 5; f.frame_ms = 44;
     ps_format_frame_ms(buf, sizeof buf, &f);

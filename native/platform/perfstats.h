@@ -45,6 +45,7 @@ enum { PF_X = 1u, PF_V = 2u, PF_O = 4u, PF_A = 8u, PF_F = 16u };
 
 #define PS_DEPTH 8        /* scope stack depth; deeper pushes are charged to the parent */
 #define PS_RING 4096      /* samples per summary window; a full ring closes the window early */
+#define PS_LINE_MAX 1024  /* perf.c's output line buffer: the worst-case frame-ms line is about 700 bytes */
 #define PS_HBINS 3901     /* session histogram: 2000 x 0.05 ms to 100 ms, 1900 x 1 ms to 2000 ms, overflow */
 
 static inline uint32_t ps_d32(uint32_t now, uint32_t then) { return now - then; }   /* unsigned-wrap delta */

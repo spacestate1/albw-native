@@ -127,11 +127,12 @@ static void perf_counters(PsCounters *c) {
 
 /* one output line, newline added, in a single fwrite: on Windows stderr is unbuffered (loader.c) and redirected to
  * albw.log, and msvcrt's fprintf then writes a byte at a time (about 0.7 ms for a frame-ms line on the main
- * thread, against 6 us for one fwrite: review round 5). b holds the formatted line, cap its size */
+ * thread, against 6 us for one fwrite: review round 5). b (cap bytes) holds a line formatted into at most
+ * cap - 1 bytes (PERF_FMT), so the newline replaces its NUL and no byte of the line is lost */
+#define PERF_FMT(b) (b), (sizeof(b) - 1)
 static void perf_emit(char *b, size_t cap) {
-    if (!cap) return;
-    size_t n = strnlen(b, cap - 1);
-    if (n + 1 >= cap) n = cap - 2;   /* a line cut at the buffer's end: its last byte gives way to the newline */
+    if (cap < 2) return;
+    size_t n = strnlen(b, cap - 2);
     b[n] = '\n';
     fwrite(b, 1, n + 1, stderr);
 }
@@ -210,17 +211,17 @@ static void perf_present_end(uint64_t t) {
     PsFrame fr;
     ps_frame_present(&g_pf, g_perf.t_pres, &in, &fr);
     ps_frame_swapped(&g_pf, t);
-    char line[512];
+    char line[PS_LINE_MAX];
     if (fr.flags & PF_A) {   /* every area change, whatever the frame time: a suite windows the frames after it */
-        ps_format_area_marker(line, sizeof line, &fr);
+        ps_format_area_marker(PERF_FMT(line), &fr);
         perf_emit(line, sizeof line);
     }
     if (g_perf.frame_ms_lim >= 0 && !(fr.flags & PF_X) && fr.frame_ms > (double)g_perf.frame_ms_lim) {
         if (g_perf.fm_lines < PERF_FRAME_MS_LINES) {
-            ps_format_frame_ms(line, sizeof line, &fr);
+            ps_format_frame_ms(PERF_FMT(line), &fr);
             perf_emit(line, sizeof line);
         } else if (g_perf.fm_lines == PERF_FRAME_MS_LINES) {
-            snprintf(line, sizeof line, "frame-ms: further lines suppressed");
+            snprintf(PERF_FMT(line), "frame-ms: further lines suppressed");
             perf_emit(line, sizeof line);
         }
         g_perf.fm_lines++;
@@ -230,7 +231,7 @@ static void perf_present_end(uint64_t t) {
         ps_session_add(&g_psess, &fr);
         if (ps_window_add(&g_pwin, &fr, g_perf.interval_ns, &st) &&
             ps_policy_print(&g_ppol, &st, g_perf.t_pres, g_perf.every)) {
-            ps_format_summary(line, sizeof line, (long)((g_perf.t_pres - g_perf.t_init) / 1000000000ull), &st, perf_mode(),
+            ps_format_summary(PERF_FMT(line), (long)((g_perf.t_pres - g_perf.t_init) / 1000000000ull), &st, perf_mode(),
                               g_dbg_speed, g_perf.gpu_sw);
             perf_emit(line, sizeof line);
         }
@@ -279,8 +280,8 @@ static void perf_shutdown(void) {
     g_perf.done = 1;
     PsStats st;
     ps_session_stats(&g_psess, &st);
-    char line[512];
-    ps_format_total(line, sizeof line, (long)((plat_ticks_ns() - g_perf.t_init) / 1000000000ull), &st, perf_mode(),
+    char line[PS_LINE_MAX];
+    ps_format_total(PERF_FMT(line), (long)((plat_ticks_ns() - g_perf.t_init) / 1000000000ull), &st, perf_mode(),
                     ps_self_mean_us(&g_pself), ps_self_max_us(&g_pself));
     perf_emit(line, sizeof line);
 }
