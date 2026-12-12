@@ -71,13 +71,15 @@ int main(void) {
 
     /* CPU pass, Yuga Ganon's texture (colour in VRAM, depth in the heap): the depth memory is set to
      * far (0xFF bytes) AND the GL depth surface at that address gets the same clear */
-    reset(CV); func_002FF4C0(a, 1);
+    reset(CV);
+    CHECK(func_002FF4C0(a, 1) == gp_u32(depth) + W * H * 2);   /* the ARM tail-calls memset: its end pointer */
     CHECK(nfill == 0 && all(depth, W * H * 2, 0xFF) && all(color, W * H * 4, 0x5A));
     CHECK(ngl == 1);
     CHECK(gl[0].start == gp_u32(depth) && gl[0].size == W * H * 2 && gl[0].value == 0xFFFFFFFFu && gl[0].bits == 32);
 
     /* CPU pass, both outside VRAM: depth first, then colour (zero) */
-    reset(0); func_002FF4C0(a, 1);
+    reset(0);
+    CHECK(func_002FF4C0(a, 1) == gp_u32(color) + W * H * 4);   /* memclr's end pointer */
     CHECK(all(depth, W * H * 2, 0xFF) && all(color, W * H * 4, 0));
     CHECK(ngl == 2);
     CHECK(gl[0].start == gp_u32(depth) && gl[0].value == 0xFFFFFFFFu);
