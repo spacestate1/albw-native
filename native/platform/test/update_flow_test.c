@@ -262,6 +262,55 @@ static void test_toast_and_dismiss(void) {
     unsetenv("ALBW_NO_UPDATE_CHECK");
 }
 
+/* ---- "is a toast due?" without using one up: the game holds the toast (and its 720 frames) until the top
+   screen shows a picture, and samples the screen only while one is due (the headless run: the frames
+   otherwise ran out over the black boot, before the title) */
+static void test_banner_due(void) {
+    char s[160];
+    unsetenv("ALBW_NO_UPDATE_CHECK");
+    unsetenv(ALBW_UPD_STATUS_ENV);
+    remove_file("update.prefs");
+    write_file("update.cache", "last_check_epoch=1765000000\nlatest_ver=v0.6.0\nchecked_ver=0.5.0\n");
+    g_now = 1765000000LL;
+    fresh("0.5.0");
+    for (int k = 0; k < 5000; k++) CHECK(update_ui_banner_due() == 1);   /* asking uses nothing up */
+    {
+        int shown = 1;
+        for (int f = 1; f <= ALBW_UPD_TOAST_FRAMES; f++) shown &= update_ui_banner_text(s, sizeof s) == 1 && update_ui_banner_due() == (f < ALBW_UPD_TOAST_FRAMES);
+        CHECK(shown);
+    }
+    CHECK(update_ui_banner_due() == 0 && update_ui_banner_text(s, sizeof s) == 0);
+    /* the menu opened while it showed: over for this launch */
+    fresh("0.5.0");
+    CHECK(update_ui_banner_text(s, sizeof s) == 1);
+    update_ui_toast_end();
+    CHECK(update_ui_banner_due() == 0);
+    /* the menu opened before it ever showed (the black boot): still due */
+    fresh("0.5.0");
+    update_ui_toast_end();
+    CHECK(update_ui_banner_due() == 1);
+    /* a newer release: due again */
+    CHECK(update_ui_banner_text(s, sizeof s) == 1);
+    update_ui_toast_end();
+    write_file("update.cache", "last_check_epoch=1765000100\nlatest_ver=v0.6.1\nchecked_ver=0.5.0\n");
+    force_poll();
+    update_ui_poll();
+    CHECK(update_ui_banner_due() == 1);
+    /* dismissed or nothing newer: never due */
+    CHECK(update_ui_later() == 0);
+    CHECK(update_ui_banner_due() == 0);
+    write_file("update.cache", "last_check_epoch=1765000100\nlatest_ver=v0.5.0\nchecked_ver=0.5.0\n");
+    remove_file("update.prefs");
+    fresh("0.5.0");
+    CHECK(update_ui_banner_due() == 0);
+    update_ui_set_enabled(0);
+    write_file("update.cache", "last_check_epoch=1765000100\nlatest_ver=v0.7.0\nchecked_ver=0.5.0\n");
+    force_poll();
+    update_ui_poll();
+    CHECK(update_ui_banner_due() == 0);
+    update_ui_set_enabled(1);
+}
+
 /* ---- the prefs file is saved through a temp file of its own (review C4, R9) */
 static void test_prefs_save_safety(void) {
     char buf[512], p[512], q[512];
@@ -410,6 +459,7 @@ int main(void) {
     test_notice_state();
     test_toast_and_dismiss();
     test_prefs_save_safety();
+    test_banner_due();
     test_startup_status();
     test_appimage_asset();
     char cmd[300];
