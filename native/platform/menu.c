@@ -837,7 +837,7 @@ static MENU_NOINLINE const char *menu_help(int i) {
     case MI_UPD_LATER: return "Hide the title-screen update notice for 24 hours. The update stays here in Support.";
     case MI_UPD_SKIP: return "Hide the title-screen notice for this version; a newer one shows it again. The update stays here in Support.";
     case MI_UPD_STATUS: return "Result of the last update check; Enter opens the release notes on GitHub.";
-    case MI_UPD_CHECK: return "Ask GitHub for a newer release each time the game starts. The request carries the game version and the tag of GitHub's last answer (ETag); GitHub also sees your IP address.";
+    case MI_UPD_CHECK: return "Ask GitHub for a newer release each time the game starts. The request carries the game version, and the tag of GitHub's last answer (ETag) when that answer can be reused; GitHub also sees your IP address.";
     case MI_WARP_COURSE: return "Developer tool: choose destination course area.";
     case MI_WARP_ROOM: return "Developer tool: choose destination room index.";
     case MI_WARP_GO: return "Developer tool: warp immediately to the selected area and room.";
@@ -1297,6 +1297,9 @@ static int menu_select_mi(int mi) {
 }
 static void menu_upd_reselect(void) {
     if (!menu_select_mi(MI_UPD_SKIP) && !menu_select_mi(MI_UPD_INSTALL)) menu_select_mi(MI_UPD_GET);
+    /* the rows moved: clicks are ignored until they are drawn again, so a queued second click on the row that
+       went away cannot land on the one now in its place (code review N5) */
+    g_menu_wl_valid = 0;
 }
 
 static MENU_NOINLINE int menu_collect_section(int sec, int *out, int max_n) {
@@ -1568,7 +1571,9 @@ static MENU_NOINLINE void menu_activate(int i, int dir) {
     case MI_UPD_SKIP: {
         int skipped = update_ui_notice_state() == ALBW_UPD_NOTICE_SKIPPED;
         if (update_ui_skip(!skipped) != 0) menu_set_note("Cannot save the choice");
-        else menu_set_note(skipped ? "The update notice is back" : "No notice for this version; a newer one shows it again");
+        else if (!skipped) menu_set_note("No notice for this version; a newer one shows it again");
+        else if (update_ui_notice_state() == ALBW_UPD_NOTICE_LATER) menu_set_note("Skip undone; Remind me later still hides the notice");
+        else menu_set_note("The update notice is back");
         menu_upd_reselect();
         break;
     }
@@ -2727,10 +2732,42 @@ static void menu_update_opened(void) {
     update_ui_toast_end();
 }
 
+/* 1 once the top screen shows a picture, not the black of the boot: three rows of its target (at 1/4, 1/2 and
+ * 3/4 of its height) read through a readback ring (no pipeline stall; the answer 1-3 frames late) every 6th
+ * frame, judged lit when 2 % of the pixels have a channel above 32. Called only while a toast is due and no
+ * picture has been seen, so a launch without an update reads nothing. -1: only a synchronous readback is
+ * available here (ALBW_NO_ASYNC_READBACK, no fences or PBOs), which would stall the frame: the toast does not
+ * wait for a picture then (code review N2). */
+static int menu_upd_top_picture(void) {
+    static unsigned frame;
+    Readback *rb = &g_rb[RB_UPD];
+    const Target *t = &screens[SCREEN_TOP];
+    int w = t->w, h = t->h;
+    rb_mode_init();
+    if (rb->sync) return -1;
+    if (w <= 0 || h <= 0 || !t->fbo) return 0;
+    if (frame++ % 6 == 0 && rb_begin(rb, (size_t)w * 3 * 4, 0)) {
+        if (rb->sync) { rb_end(rb); return -1; }   /* rb_begin fell back to synchronous: read nothing */
+        glBindFramebuffer(0x8CA8 /* GL_READ_FRAMEBUFFER */, t->fbo);
+        for (int r = 0; r < 3; r++) rb_px(rb, (size_t)r * w * 4, 0, h * (r + 1) / 4, w, 1);
+        glBindFramebuffer(0x8CA8 /* GL_READ_FRAMEBUFFER */, 0);
+        rb_end(rb);
+    }
+    const uint8_t *px = rb_poll(rb, NULL);
+    if (!px) return 0;
+    int lit = 0;
+    for (int k = 0; k < w * 3; k++) {
+        const uint8_t *p = px + (size_t)k * 4;
+        lit += p[0] > 32 || p[1] > 32 || p[2] > 32;
+    }
+    return lit * 50 >= w * 3;
+}
+
 static MENU_NOINLINE void menu_update_banner(GLuint fbo, const Layout *l) {
     char txt[96];
     static int status_shown;
     static uint64_t status_until_ns;   /* the startup status toast is up until then: the update toast waits */
+    static int pic_seen, pic_wait;     /* the game has shown a picture / frames the toast has waited for one */
     if (fbo != 0) return;
     update_ui_confirm_boot();
     if (!status_shown) {   /* after an update or a rollback: what the launcher did (SPEC-update-flow 5.2) */
@@ -2745,7 +2782,19 @@ static MENU_NOINLINE void menu_update_banner(GLuint fbo, const Layout *l) {
     if (g_menu_open || !l->visible[SCREEN_TOP]) return;
     menu_update_sync();
     if (status_until_ns && plat_ticks_ns() < status_until_ns) return;   /* the same place on screen */
-    if (!at_title() || !update_ui_banner_text(txt, sizeof txt)) return;
+    if (!at_title()) return;
+    /* the toast and its 720 frames wait for the game's first picture: they ran out over the black boot before
+       the title otherwise (the headless run). A readback that never answers lets it start after 1800 frames. */
+    if (!pic_seen) {
+        if (!update_ui_banner_due()) return;
+        int pic = menu_upd_top_picture();
+        if (!pic && ++pic_wait < 1800) return;
+        pic_seen = 1;
+        rb_cancel(&g_rb[RB_UPD]);
+        fprintf(stderr, "update: the title toast starts (%s)\n", pic > 0 ? "the game shows a picture"
+                : pic < 0 ? "no stall-free readback: not waiting for a picture" : "no picture seen in 1800 frames");
+    }
+    if (!update_ui_banner_text(txt, sizeof txt)) return;
     g_upd_toast_drawn_ns = plat_ticks_ns();
     menu_gl_init();
     UiMetrics m;

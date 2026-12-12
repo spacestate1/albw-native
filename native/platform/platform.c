@@ -549,7 +549,7 @@ typedef struct {
     uint8_t *cpu;                   /* persistent: synchronous target / asynchronous copy-out */
     size_t cpu_cap;
 } Readback;
-enum { RB_TITLE, RB_ITEMS, RB_SKIP, RB_SEL, RB_COUNT };
+enum { RB_TITLE, RB_ITEMS, RB_SKIP, RB_SEL, RB_UPD /* menu.c: the update toast waits for a picture */, RB_COUNT };
 static Readback g_rb[RB_COUNT];
 static unsigned g_target_gen = 1;   /* bumped by target_init */
 static int g_rb_mode;               /* this context: 0 not looked at yet, 1 asynchronous, -1 synchronous */
