@@ -4147,6 +4147,28 @@ static void pst_draw_larger_than_ring(void) {
     CHECK(g_gl_error == 0);
 }
 
+/* #126 review, finding 2: an upload exactly the size of the index ring (2 MiB) wraps to offset 0 while the writer
+   is still in segment 0, where an issued draw's indices sit. The wrapped range covers the writer's own segment:
+   it needs a fence after that draw and a wait like any other segment */
+static void pst_full_ring_index_wrap(void) {
+    const uint32_t n = (8u << 20) / 4;   /* render.c: STREAM_BYTES / 4 */
+    uint8_t *idx = malloc(n);
+    if (!idx) abort();
+    for (uint32_t i = 0; i < n; i++) idx[i] = (uint8_t)(3 - (i & 3));
+    g_ps_lag = 1;
+    ps_target();
+    unsigned d0 = g_draws;
+    render_draw_indexed(RPRIM_TRIANGLES, g_idx, 1, 6);   /* I1: 12 bytes at offset 0 */
+    render_draw_indexed(RPRIM_TRIANGLES, idx, 0, n - 1);   /* I2: the whole ring but one byte... */
+    render_draw_indexed(RPRIM_TRIANGLES, idx, 0, n);       /* I3: ... and the whole ring, over I2's indices */
+    ps_small_draw();
+    CHECK(g_draws == d0 + 4);
+    CHECK(g_ps_races == 0);
+    CHECK(ps_mapped() == 2);
+    CHECK(g_gl_error == 0);
+    free(idx);
+}
+
 static int run_persist_suite(void) {
     setenv("ALBW_STREAM", "persist", 1);
     setenv("ALBW_NO_PROGRAM_CACHE", "1", 1);
@@ -4161,6 +4183,7 @@ static int run_persist_suite(void) {
     ps_case(oversized_index_case, "oversized indexed draw");
     ps_case(pst_multi_group_straddle, "multi-group straddle");
     ps_case(pst_draw_larger_than_ring, "draw larger than the ring");
+    ps_case(pst_full_ring_index_wrap, "full-ring index wrap");
     if (g_failures) {
         fprintf(stderr, "interp_sandbox_test (%zu-bit, GLES 3.2 persistent stream): %d FAILED\n", sizeof(void *) * 8, g_failures);
         return 1;

@@ -4601,19 +4601,24 @@ static void ps_draw_begin(void) {
     }
 }
 
-/* persistent ring: make [o, o + n) writable (o already aligned; o + n <= cap). false: the range holds bytes the
- * draw being set up still needs (its uploads are longer than the ring) - nothing is written, the draw is dropped */
-static bool ps_reserve(PStream *ps, size_t cap, size_t o, size_t n) {
+/* persistent ring: make [o, o + n) writable (o already aligned; o + n <= cap; wrapped: the writer went back to
+ * offset 0 for it). false: the range holds bytes the draw being set up still needs (its uploads are longer than
+ * the ring) - nothing is written, the draw is dropped */
+static bool ps_reserve(PStream *ps, size_t cap, size_t o, size_t n, bool wrapped) {
     size_t seg = cap / PS_SEGS;
     int first = (int)(o / seg), last = (int)((o + n - 1) / seg);
+    /* the writer only appends to the segment it is in, so that one needs no wait - unless the range wrapped onto
+       it (an upload of most of the ring, starting over at 0 while the writer is still in segment 0): then it holds
+       bytes of issued draws like any other, and the writer leaves it and enters it again */
     for (int k = first; k <= last; k++)
-        if (k != ps->cur && (ps->inflight & (1u << k))) {
+        if ((wrapped || k != ps->cur) && (ps->inflight & (1u << k))) {
             WARN_ONCE("a draw's vertex data is longer than the persistent stream ring (dropped)");
             return false;
         }
+    if (wrapped) ps->pending |= 1u << ps->cur;
     for (int k = first; k <= last; k++) {
-        if (k != ps->cur) {
-            ps->pending |= 1u << ps->cur;
+        if (wrapped || k != ps->cur) {
+            if (k != ps->cur) ps->pending |= 1u << ps->cur;
             ps->cur = k;
             /* left since this draw's set-up began and not written for it: every draw that reads it is issued */
             if (ps->pending & (1u << k)) ps_fence(ps, 1u << k);
@@ -4644,8 +4649,9 @@ static bool stream(GLenum target, GLuint buf, size_t *off, size_t cap, const voi
     size_t o = (*off + 15) & ~(size_t)15;
     PStream *ps = buf == R.vbo ? &g_ps_vbo : buf == R.ibo ? &g_ps_ibo : NULL;
     if (ps && ps->ptr && n) {
-        if (o + n > cap) o = 0;
-        if (!ps_reserve(ps, cap, o, n)) return false;
+        bool wrapped = o + n > cap;
+        if (wrapped) o = 0;
+        if (!ps_reserve(ps, cap, o, n, wrapped)) return false;
         memcpy(ps->ptr + o, data, n);
         *off = o + n;
         *out = o;
