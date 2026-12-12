@@ -13,6 +13,7 @@
  * gradients on rupees, weather vanes, water). Header only: no dependencies (host test
  * native/render/test/fraglight_lut_test.c). */
 #pragma once
+#include <math.h>
 #include <stdint.h>
 
 static inline void fraglight_lut_word(uint32_t w, float e[2]) {
@@ -22,5 +23,10 @@ static inline void fraglight_lut_word(uint32_t w, float e[2]) {
     e[1] = (d & 0x800) ? -mag : mag;
 }
 
-/* RED: not implemented yet */
-static inline void fraglight_lut_repair_v1(float e[2]) { (void)e; }
+/* An entry decoded by a build before the fix (two's-complement delta: save-state sections "FLR1",
+ * fraglight_import) -> the right one. Exact: the old floats were k / 4095 and t / 2047 for the 12-bit
+ * value k and the delta field read as t in -2048..2047, so both fields come back bit for bit. */
+static inline void fraglight_lut_repair_v1(float e[2]) {
+    uint32_t v = (uint32_t)lrintf(e[0] * 4095.0f) & 0xFFF, d = (uint32_t)lrintf(e[1] * 2047.0f) & 0xFFF;
+    fraglight_lut_word(v | d << 12, e);
+}
