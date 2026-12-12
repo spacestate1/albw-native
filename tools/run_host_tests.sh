@@ -101,7 +101,8 @@ EOF
 # --- 2. Script syntax, gen_ssmap cap test (T6-1), AndroidManifest template + rewrite check (T6-5) ---
 suite_scripts_and_metadata() {
     local sh
-    for sh in tools/link.sh tools/run_host_tests.sh packaging/android/build_apk.sh packaging/appimage/AppRun; do
+    for sh in tools/link.sh tools/run_host_tests.sh packaging/android/build_apk.sh packaging/appimage/AppRun \
+              packaging/appimage/albw-update.sh tools/tests/appimage_update_test.sh; do
         bash -n "$sh" || return 1
     done
     # Executable bit: tools/release.sh runs some scripts directly (not through bash), so they must stay
@@ -612,6 +613,8 @@ suite_linux_launch() {
     apprun_case "x11|overlay.so" SDL_VIDEO_DRIVER=x11 WAYLAND_DISPLAY=w DISPLAY=:0 LIBS32="$wl" || return 1  # user's
     apprun_case "unset|overlay.so" SDL_VIDEODRIVER=wayland WAYLAND_DISPLAY=w DISPLAY=:0 LIBS32="$wl" || return 1
     echo "  AppRun driver choice: 10 cases ok"
+    # AppImage update check and one-click update (SPEC-update-flow 5.4): stubbed requests, local "downloads"
+    bash tools/tests/appimage_update_test.sh || return 1
     for m in "${ARCHES[@]}"; do
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -fPIC -shared \
             native/platform/test/gl_interpose_probe.c -ldl -o "$TMP/gl_probe$m.so" || return 1
@@ -910,7 +913,7 @@ run_suite "check_arm_ptrs" suite_arm_ptrs
 run_suite "scripts_and_metadata" suite_scripts_and_metadata
 run_suite "render_standalone (spec_key, prog_cache, fogcmd, fraglight_lut, render_shadow, interp_sandbox, texpack_async)" suite_render_standalone
 run_suite "platform_standalone (render_early, pacing, perfstats, update_ui, update_flow, update_install, rumble, readback)" suite_platform_standalone
-run_suite "linux_launch (GL symbol export / LD_PRELOAD interposition #82, video driver retry #81)" suite_linux_launch
+run_suite "linux_launch (GL symbol export / LD_PRELOAD interposition #82, video driver retry #81, AppImage update)" suite_linux_launch
 run_suite "layout (layout.cfg, window geometry)" suite_layout
 run_suite "qt_c_compile (fe_gl, fe_plat, input_no_rumble)" suite_qt_c_compile
 run_suite "runtime_ss_compile (savestate, ss_convert, ss_romfs_test, ss_convert_test #79, Elf32_Sym cast check)" suite_runtime_ss_compile
