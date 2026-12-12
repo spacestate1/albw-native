@@ -480,9 +480,77 @@ static void test_attribution(void) {
     /* ps_top_cause directly: game qualifies only above half of busy */
     double c[PC_N] = {0};
     c[PC_GAME] = 6; c[PC_SHADER] = 4;
-    CHECK(ps_top_cause(c, 10.0) == PC_GAME, "game 60%% of busy");
+    CHECK(ps_top_cause(c, 10.0, 16.67) == PC_GAME, "game 60%% of busy");
     c[PC_GAME] = 5; c[PC_SHADER] = 4;
-    CHECK(ps_top_cause(c, 10.0) == PC_SHADER, "game exactly 50%% is not a candidate");
+    CHECK(ps_top_cause(c, 10.0, 16.67) == PC_SHADER, "game exactly 50%% is not a candidate");
+    /* pace qualifies only above the period: exactly P is an ordinary sleep */
+    c[PC_PACE] = 16.67;
+    CHECK(ps_top_cause(c, 10.0, 16.67) == PC_SHADER, "pace exactly P is not a candidate");
+    c[PC_PACE] = 16.68;
+    CHECK(ps_top_cause(c, 10.0, 16.67) == PC_PACE, "pace over P is");
+}
+
+/* review round 5 (Fable 5.2, finding 1): the pacer's ordinary sleep (at most its period P) is the frame
+ * being on time or quantized to the next vsync, not a stall. It must not outrank the busy causes; only a pacer
+ * that overslept its own period competes. The frames are the ones logged on hardware */
+static void test_pace_cause(void) {
+    PsFrameState st;
+    PsFrame f;
+    PsIn in = in0();
+    PsSession sess; memset(&sess, 0, sizeof sess);
+    ps_frame_init(&st);
+    ps_frame_present(&st, MS(0), &in, &f);
+    /* host repro: a 41.5 ms frame at an area change, busy 30 (tex_upload 8, shader 6, render self 7, game 9),
+     * wait 11.5 (swap 0.5, pace 11). Printed "top pace 11.00" */
+    ps_frame_swapped(&st, MS(0.5));
+    ps_frame_paced(&st, MS(11), 16666667, 100);
+    ps_frame_start(&st, MS(11.5));
+    ps_frame_scope_push(&st, PS_EXEC, MS(11.5));
+    ps_frame_scope_push(&st, PS_TEX_UPLOAD, MS(12.5));
+    ps_frame_scope_pop(&st, PS_TEX_UPLOAD, MS(20.5));
+    ps_frame_scope_push(&st, PS_SHADER, MS(20.5));
+    ps_frame_scope_pop(&st, PS_SHADER, MS(26.5));
+    ps_frame_scope_pop(&st, PS_EXEC, MS(32.5));
+    ps_frame_present(&st, MS(41.5), &in, &f);
+    CHECK(NEAR(f.frame_ms, 41.5, 1e-9) && NEAR(f.busy_ms, 30, 1e-9) && NEAR(f.cause_ms[PC_GAME], 9, 1e-9),
+          "repro frame %f busy %f game %f", f.frame_ms, f.busy_ms, f.cause_ms[PC_GAME]);
+    CHECK(f.top == PC_TEX_UPLOAD, "41.5 ms frame, pace 11 < P: top %s (want tex_upload)", ps_cause_name[f.top]);
+    /* f=4930 at render scale 2: 33.43 ms, busy 17.09 (render 15.92: exec 15.77), wait 16.34 (swap 0.03,
+     * pace 16.31: the pacer waiting for the next vsync slot). Printed "top pace 16.31" */
+    uint64_t t0 = MS(41.5);
+    ps_frame_swapped(&st, t0 + MS(0.03));
+    ps_frame_paced(&st, MS(16.31), 16666667, 100);
+    ps_frame_start(&st, t0 + MS(16.34));
+    ps_frame_scope_push(&st, PS_EXEC, t0 + MS(16.40));
+    ps_frame_scope_pop(&st, PS_EXEC, t0 + MS(32.17));
+    ps_frame_scope_push(&st, PS_COMPOSITE, t0 + MS(33.00));
+    ps_frame_scope_pop(&st, PS_COMPOSITE, t0 + MS(33.15));
+    ps_frame_present(&st, t0 + MS(33.43), &in, &f);
+    CHECK(NEAR(f.busy_ms, 17.09, 1e-6) && NEAR(f.pace_ms, 16.31, 1e-6), "f=4930 busy %f pace %f", f.busy_ms, f.pace_ms);
+    CHECK(f.top == PC_RENDER_OTHER, "f=4930: top %s %.2f (want the render self time, not pace)", ps_cause_name[f.top],
+          f.cause_ms[f.top]);
+    ps_session_add(&sess, &f);
+    PsStats s;
+    ps_session_stats(&sess, &s);
+    CHECK(s.max_top != PC_PACE, "summary max=(%s): an ordinary pacer sleep", ps_cause_name[s.max_top]);
+    /* a pacer that overslept its period (a 30 ms sleep at P = 16.67) is the stall, and still competes */
+    t0 += MS(33.43);
+    ps_frame_swapped(&st, t0 + MS(0.1));
+    ps_frame_paced(&st, MS(30), 16666667, 100);
+    ps_frame_start(&st, t0 + MS(30.1));
+    ps_frame_scope_push(&st, PS_EXEC, t0 + MS(30.1));
+    ps_frame_scope_pop(&st, PS_EXEC, t0 + MS(34.1));
+    ps_frame_present(&st, t0 + MS(35.1), &in, &f);
+    CHECK(f.top == PC_PACE, "pace 30 > P: top %s (want pace)", ps_cause_name[f.top]);
+    /* the period the pacer used, not the live one: a 10 ms sleep paced at 400 % (P 4.17) overslept */
+    t0 += MS(35.1);
+    ps_frame_swapped(&st, t0 + MS(0.1));
+    ps_frame_paced(&st, MS(10), 4166667, 400);
+    ps_frame_start(&st, t0 + MS(10.1));
+    ps_frame_scope_push(&st, PS_EXEC, t0 + MS(10.1));
+    ps_frame_scope_pop(&st, PS_EXEC, t0 + MS(13.1));
+    ps_frame_present(&st, t0 + MS(13.2), &in, &f);
+    CHECK(f.top == PC_PACE, "pace 10 > P 4.17 at 400 %%: top %s", ps_cause_name[f.top]);
 }
 
 /* ------------------------------------------------------------------ windows and the print policy */
@@ -634,6 +702,7 @@ int main(void) {
     test_frames();
     test_pacer_period();
     test_attribution();
+    test_pace_cause();
     test_windows();
     test_strings();
     printf("perfstats_test: %d checks, %d failed\n", g_checks, g_fail);

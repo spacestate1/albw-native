@@ -271,11 +271,15 @@ typedef struct {
     int late;                       /* frame_ms > 1.5 P (P > 0) */
 } PsFrame;
 
-/* the top cause over the whole frame: every cause but game, which qualifies only above half of busy */
-static inline int ps_top_cause(const double c[PC_N], double busy_ms) {
+/* the top cause over the whole frame: every cause but game, which qualifies only above half of busy, and pace,
+ * which qualifies only when the pacer slept longer than the period it paced with (period_ms; 0 = unlimited).
+ * A sleep of at most P is the pacer doing its job (the frame was on time, or it waits for the next vsync slot
+ * after an overrun) and would otherwise outrank every busy cause of a slow frame (review round 5) */
+static inline int ps_top_cause(const double c[PC_N], double busy_ms, double period_ms) {
     int top = -1;
     for (int i = 0; i < PC_N; i++) {
         if (i == PC_GAME && !(c[i] > busy_ms * 0.5)) continue;
+        if (i == PC_PACE && !(c[i] > period_ms)) continue;
         if (top < 0 || c[i] > c[top]) top = i;
     }
     return top < 0 ? PC_GAME : top;
@@ -390,7 +394,7 @@ static inline void ps_frame_present(PsFrameState *f, uint64_t t, const PsIn *in,
     uint64_t render = 0;
     for (int i = 0; i < 4; i++) { o->comp_ms[i] = ps_ms(inc[i]); render += inc[i]; }
     o->render_ms = ps_ms(render);
-    o->top = ps_top_cause(o->cause_ms, o->busy_ms);
+    o->top = ps_top_cause(o->cause_ms, o->busy_ms, ps_ms(period_ns));
     o->late = period_ns > 0 && frame_ns * 2 > period_ns * 3;
     o->shader_c = f->shader_c;
     o->shader_b = f->shader_b;

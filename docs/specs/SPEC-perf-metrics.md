@@ -283,8 +283,13 @@ sum to at most `busy_ms`; if a counter overlap pushes them over (for example a m
 read that also waits in `os.c`), `game` is clamped to 0 and the frame gets flag `O` (overlap). The
 **top cause** is the largest over the whole frame: the busy causes above plus the wait-side
 components `swap` (the primary swap of present n-1), `pace` and `wait_other` (`wait_ms - swap_ms -
-pace_ms`: menu/qol, core reacquire), excluding `game` unless `game` is over 50% of `busy`. So a 90 ms
-swap followed by 4 ms of game work reads `max=94.00(swap)`, not `(game)`. Off-thread work
+pace_ms`: menu/qol, core reacquire), excluding `game` unless `game` is over 50% of `busy`, and
+excluding `pace` unless the pacer slept longer than the period `P` it paced with (`pace_ms > P`; with
+no limit, `P` is 0). A sleep of at most `P` is the pacer working: the frame was on time, or it waits
+for the next vsync slot after an overrun. Ranked raw, that ordinary 13-16 ms sleep outranked every busy
+cause of a slow frame (review round 5). So a 90 ms
+swap followed by 4 ms of game work reads `max=94.00(swap)`, not `(game)`, and a 33 ms frame with 17 ms
+of busy work and a 16.3 ms pacer sleep names its busy cause, not `pace`. Off-thread work
 (`texpack_worker`, `romfs` on other threads) is reported as context ("in parallel"), never as the
 cause of main-thread time; a large `sched` with parallel `romfs` or `texpack_worker` reads as
 core-0 contention.
