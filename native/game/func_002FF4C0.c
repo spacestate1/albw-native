@@ -7,12 +7,14 @@
  *   (002C30E8, 002C2FFC) call virtual +0x10 as a statement and ignore the value.
  *   Nothing while flag 0x20000000 of +0x188 is set. Else the clear colour
  *   (+0x88, 16 bytes) is copied to the colour buffer's clear value (+0x4C), then:
- *     cpu == 0 (the render-texture pass 002C30E8, once per texture and frame): GPU MemoryFill
+ *     cpu == 0 (the render-texture pass 002C30E8, for every texture; 0014C108 skips the pass while
+ *       TaskRender +0x210 is nonzero or bit 0 of +0x218 is set): GPU MemoryFill
  *       (003CB5F0) of the buffers that are in VRAM: colour + depth (3), colour only (1), or depth
  *       only (2, depth clear value +0x70 = 1.0).
- *     cpu != 0 (TaskRender 0014B370 -> 002C2FFC, every texture once a frame): CPU clear of the
- *       buffers that are NOT in VRAM, which MemoryFill cannot reach: depth (+0x60, +0x68 x +0x6C
- *       16-bit values) to 0xFF bytes = far, colour (+0x3C, +0x84 bytes) to 0.
+ *     cpu != 0 (TaskRender 0014B370 -> 002C2FFC, every texture on each TaskRender run, not gated
+ *       by +0x210): CPU clear of the buffers that are NOT in VRAM, which MemoryFill cannot reach:
+ *       depth (+0x60, +0x68 x +0x6C 16-bit values) to 0xFF bytes = far, colour (+0x3C, +0x84
+ *       bytes) to 0.
  *   Flags of +0x188 (002FF8A4): 0x10000000 colour buffer in VRAM, 0x08000000 depth buffer in VRAM.
  *
  * Which render textures have a buffer outside VRAM: 002FF8A4 puts a texture's depth in the

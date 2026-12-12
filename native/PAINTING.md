@@ -79,12 +79,13 @@ A render texture (class `0030022C`, created by `002FF8A4`) has a colour and a de
 render-texture manager owns one shared 128x128 16-bit depth buffer in VRAM; a texture uses it
 unless its creator passes its own. Yuga Ganon's texture is 256x256, so `002F36B4` passes a depth
 buffer from the main heap. Flags at texture +0x188: 0x10000000 colour in VRAM, 0x08000000 depth
-in VRAM. The clear (virtual +0x10, `002FF4C0`) runs twice per frame:
+in VRAM. The clear (virtual +0x10, `002FF4C0`) has two passes, each run for every registered
+render texture and gated separately:
 
-| Pass | Caller | Clears |
-|---|---|---|
-| GPU (`cpu` = 0) | render-texture pass `002C30E8` | the VRAM buffers, by MemoryFill (`003CB5F0`) |
-| CPU (`cpu` = 1) | TaskRender `0014B370` -> `002C2FFC` | the buffers outside VRAM, by memset: depth 0xFF bytes (far), colour 0 |
+| Pass | Caller | When | Clears |
+|---|---|---|---|
+| GPU (`cpu` = 0) | render-texture pass `002C30E8` | from `0014C108`, skipped while TaskRender +0x210 is nonzero or bit 0 of +0x218 is set | the VRAM buffers, by MemoryFill (`003CB5F0`) |
+| CPU (`cpu` = 1) | TaskRender `0014B370` -> `002C2FFC` | every TaskRender run, whatever +0x210 holds | the buffers outside VRAM, by memset: depth 0xFF bytes (far), colour 0 |
 
 The port keeps render-target contents in GL, so the CPU memset never reached the GL depth surface:
 it kept the depth of the first frame drawn, every later draw of the flat model failed the depth test
