@@ -7,6 +7,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <sys/stat.h>
+#ifndef ALBW_WINDOWS
+#include <dirent.h>
+#endif
 #include "cityhash.h"
 #include "texpack.h"
 
@@ -38,6 +42,26 @@ static int file_exists(const char *p) {
     if (!f) return 0;
     fclose(f);
     return 1;
+}
+static int dir_exists(const char *p) {
+    struct stat st;
+    return stat(p, &st) == 0 && S_ISDIR(st.st_mode);
+}
+/* replacement images (tex1_*) directly in dir; -1 = cannot tell (the Windows loader lists no folders) */
+static long count_tex_files(const char *dir) {
+#ifndef ALBW_WINDOWS
+    DIR *dp = opendir(dir);
+    if (!dp) return 0;
+    long n = 0;
+    struct dirent *de;
+    while ((de = readdir(dp)) != NULL)
+        if (!strncmp(de->d_name, "tex1_", 5)) n++;
+    closedir(dp);
+    return n;
+#else
+    (void)dir;
+    return -1;
+#endif
 }
 static int try_dir(const char *base, const char *sub) {
     char probe[1700];
@@ -94,8 +118,14 @@ static void init(void) {
         snprintf(sub, sizeof sub, "textures/%s", ids[i]);             if (try_dir(base, sub)) break;
         snprintf(sub, sizeof sub, "%s", ids[i]);                      if (try_dir(base, sub)) break;
     }
-    if (!g_ndir) {   /* no pack.json anywhere: still use the folder itself if a texture file is there */
-        fprintf(stderr, "texpack: no pack.json found in or under %s; looking for tex1_ files directly in it\n", base);
+    if (!g_ndir) {   /* no pack.json anywhere: still use the folder itself if texture files are there (GitHub #121) */
+        long n = dir_exists(base) ? count_tex_files(base) : 0;
+        if (!n) {
+            fprintf(stderr, "texpack: no texture pack: %s %s (looked for pack.json in it and in its "
+                            "[user/][load/]textures/<title id> folders, and for tex1_ files in it)\n",
+                    base, dir_exists(base) ? "holds no replacement textures" : "does not exist");
+            return;
+        }
         snprintf(g_dir[g_ndir++], sizeof g_dir[0], "%s", base);
     }
     for (int i = 0; i < g_ndir; i++) {
@@ -112,7 +142,11 @@ static void init(void) {
             free(js);
         } else g_on = 1;   /* a bare folder of tex1_ files: Azahar's defaults (new hash) */
     }
-    if (g_on) fprintf(stderr, "texpack: replacement textures from %s (flip %d)\n", g_dir[0], g_flip);
+    if (g_on) {
+        long n = count_tex_files(g_dir[0]);
+        if (n >= 0) fprintf(stderr, "texpack: replacement textures from %s (%ld files, flip %d)\n", g_dir[0], n, g_flip);
+        else fprintf(stderr, "texpack: replacement textures from %s (flip %d)\n", g_dir[0], g_flip);
+    }
 }
 
 static uint8_t seen_get(uint64_t h) {
