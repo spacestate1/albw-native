@@ -126,7 +126,8 @@ upd_api_get() {   # $1 = header file, $2 = body file, $3 = running version, $4 =
     local api="https://api.github.com/repos/$UPD_REPO/releases/latest" status rc inm=()
     if command -v curl >/dev/null; then
         [[ -n ${4:-} ]] && inm=(-H "If-None-Match: $4")
-        status=$(curl -sS --proto =https --max-redirs 0 --connect-timeout 3 --max-time 5 \
+        # -q first: no ~/.curlrc (an "insecure" there would turn certificate checks off)
+        status=$(curl -q -sS --proto =https --max-redirs 0 --connect-timeout 3 --max-time 5 \
                  --max-filesize 524288 -A "albw-native/${3:-unknown}" -H 'Accept: application/vnd.github+json' \
                  -H 'X-GitHub-Api-Version: 2022-11-28' "${inm[@]}" -D "$1" -o "$2" -w '%{http_code}' "$api" 2>/dev/null) || return 1
         printf '%s\n' "$status"
@@ -134,7 +135,8 @@ upd_api_get() {   # $1 = header file, $2 = body file, $3 = running version, $4 =
         local to=()
         command -v timeout >/dev/null && to=(timeout 6)
         [[ -n ${4:-} ]] && inm=(--header="If-None-Match: $4")
-        "${to[@]}" wget -q -S -T 3 -t 1 --max-redirect=0 --https-only -U "albw-native/${3:-unknown}" \
+        "${to[@]}" env WGETRC=/dev/null SYSTEM_WGETRC=/dev/null wget -q -S -T 3 -t 1 --max-redirect=0 --https-only \
+            -U "albw-native/${3:-unknown}" \
             --header='Accept: application/vnd.github+json' --header='X-GitHub-Api-Version: 2022-11-28' "${inm[@]}" \
             -O - "$api" 2> "$1" | head -c 524289 > "$2"
         rc=${PIPESTATUS[0]}
@@ -157,7 +159,9 @@ upd_check() {   # $1 = config folder, $2 = running version[, $3 = now]; AppRun r
 upd_check_with() {   # upd_check's work; $4 / $5 = temporary header / body files
     local LC_ALL=C dir=$1 ver=$2 now=${3:-} hdr=$4 body=$5
     local cache="$1/update.cache" json="$1/update.release.json"
-    local status new_etag="" tag rurl sz jtail inm="" retry="" save_json=0 drop_json=0
+    local status new_etag="" tag rurl sz jtail inm="" retry="" save_json=0 drop_json=0 tmp
+    # a version the cache cannot hold is stored and compared as "", as albw_upd_apply_response does
+    [[ ${#ver} -lt 64 && $ver =~ ^[[:print:]]*$ ]] || ver=""
     upd_read_cache "$cache"
     [[ -n $now ]] || now=$(date +%s) || return
     [[ $now =~ ^[0-9]+$ ]] || return
@@ -192,10 +196,13 @@ upd_check_with() {   # upd_check's work; $4 / $5 = temporary header / body files
         if [[ $status == 403 || $status == 429 ]]; then retry=$((now + UPD_BACKOFF_RATE)); else retry=$((now + UPD_BACKOFF_ERR)); fi
     fi
     mkdir -p "$dir" || return
-    local tmp="$dir/.upd.tmp.${BASHPID:-$$}.$RANDOM"
-    # the JSON before the cache: the game re-reads the JSON when it sees the cache change
-    if (( save_json )); then cp -f "$body" "$tmp" && mv -f "$tmp" "$json" || rm -f "$tmp"; fi
+    # temporary files are fresh names made by mktemp (never an existing file or a link planted there), moved
+    # into place; the JSON before the cache: the game re-reads the JSON when it sees the cache change
+    if (( save_json )) && tmp=$(mktemp -- "$dir/.upd.tmp.XXXXXX"); then
+        cat -- "$body" > "$tmp" && mv -f -- "$tmp" "$json" || rm -f -- "$tmp"
+    fi
     if (( drop_json )); then rm -f "$json"; fi
+    tmp=$(mktemp -- "$dir/.upd.tmp.XXXXXX") || return
     {
         printf '# albw-native update check (written by the launcher, read by the game)\n'
         printf 'last_check_epoch=%s\n' "$U_LAST"
@@ -204,7 +211,7 @@ upd_check_with() {   # upd_check's work; $4 / $5 = temporary header / body files
         [[ -n $U_URL ]] && printf 'release_url=%s\n' "$U_URL"
         [[ -n $U_CVER ]] && printf 'checked_ver=%s\n' "$U_CVER"
         if [[ -n $retry ]]; then printf 'retry_after_epoch=%s\n' "$retry"; fi
-    } > "$tmp" && mv -f "$tmp" "$cache" || rm -f "$tmp"
+    } > "$tmp" && mv -f -- "$tmp" "$cache" || rm -f -- "$tmp"
 }
 
 # ------------------------------------------------------------------ the install
@@ -258,26 +265,40 @@ upd_req_parse() {   # $1 = request file, $2 = token, $3 = running version -> R_V
 upd_gui_ok() {   # a progress dialog is possible (not in Steam Game Mode: it would hide behind gamescope)
     command -v zenity >/dev/null && [[ ${GAMESCOPE:-0} != 1 && -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]]
 }
-upd_fetch() {   # $1 = URL, $2 = output file, $3 = expected size: 0 = downloaded
-    local cmd p zrc
+upd_fetch_now() {   # $1 = URL, $2 = output file, $3 = expected size: the download itself
+    local to=()
     if command -v curl >/dev/null; then
-        cmd=(curl -sS --proto =https --proto-redir =https -fL --max-redirs 5 --connect-timeout 10 --speed-limit 1
-             --speed-time 30 --max-time 900 --max-filesize "$3" -A "albw-native/${ALBW_VERSION:-unknown}" -o "$2" "$1")
+        # -q first: no ~/.curlrc; --max-filesize stops a larger answer
+        curl -q -sS --proto =https --proto-redir =https -fL --max-redirs 5 --connect-timeout 10 --speed-limit 1 \
+            --speed-time 30 --max-time 900 --max-filesize "$3" -A "albw-native/${ALBW_VERSION:-unknown}" \
+            -o "$2" "$1" </dev/null
     elif command -v wget >/dev/null; then
-        cmd=(wget -q -T 30 -t 1 --max-redirect=5 -U "albw-native/${ALBW_VERSION:-unknown}" -O "$2" "$1")
-        command -v timeout >/dev/null && cmd=(timeout 900 "${cmd[@]}")
+        # no ~/.wgetrc or /etc/wgetrc; wget has no size limit, so the stream is cut one byte past the size
+        # (the exact-size check then refuses it) instead of filling the disk
+        command -v timeout >/dev/null && to=(timeout 900)
+        "${to[@]}" env WGETRC=/dev/null SYSTEM_WGETRC=/dev/null wget -q -T 30 -t 1 --max-redirect=5 \
+            -U "albw-native/${ALBW_VERSION:-unknown}" -O - "$1" </dev/null | head -c $(( $3 + 1 )) > "$2"
+        [[ ${PIPESTATUS[0]} == 0 ]]
     else
         return 1
     fi
-    if ! upd_gui_ok; then "${cmd[@]}" </dev/null; return; fi
-    "${cmd[@]}" </dev/null &
+}
+upd_fetch() {   # $1 = URL, $2 = output file, $3 = expected size: 0 = downloaded
+    local p zrc
+    if ! upd_gui_ok; then upd_fetch_now "$@"; return; fi
+    upd_fetch_now "$@" &
     p=$!
     # pulsating dialog; Cancel (zenity exits 1) stops the download
     ( while kill -0 "$p" 2>/dev/null; do echo "# Downloading ${UPD_VER_LABEL:-the update}..."; sleep 1; done; echo 100 ) |
-        zenity --progress --pulsate --auto-close --no-cancel=false --title="ALBW update" \
+        zenity --progress --pulsate --auto-close --title="ALBW update" \
                --text="Downloading ${UPD_VER_LABEL:-the update}..." 2>/dev/null
     zrc=${PIPESTATUS[1]}
-    if [[ $zrc != 0 ]] && kill -0 "$p" 2>/dev/null; then kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; return 1; fi
+    if [[ $zrc != 0 ]] && kill -0 "$p" 2>/dev/null; then
+        pkill -TERM -P "$p" 2>/dev/null   # curl / wget, children of the background job
+        kill -TERM "$p" 2>/dev/null
+        wait "$p" 2>/dev/null
+        return 1
+    fi
     wait "$p"
 }
 upd_magic_ok() {   # an ELF file with the type-2 AppImage magic ("AI" 0x02 at offset 8)
@@ -299,16 +320,28 @@ upd_mv() {   # rename $1 to $2, replacing a file or a link at $2 without followi
 }
 upd_rollback_mv() { upd_mv "$1" "$2"; }
 
-upd_save_env() {   # AppRun calls this first: the environment the next AppRun must see
+upd_save_env() {   # AppRun calls this first: the environment the next AppRun must see, and the file it runs from
     local n
+    UPD_ENV_UNSET=() UPD_ENV_SET=()
     for n in LD_LIBRARY_PATH LD_PRELOAD SDL_VIDEO_DRIVER SDL_VIDEODRIVER ALBW_ROM ALBW_VERSION ALBW_LOG_FILE \
              ALBW_CAN_SELF_UPDATE ALBW_UPD_REQ_TOKEN ALBW_UPD_REQ_FILE ALBW_UPDATE_STATUS ALBW_UPD_BOOT_TOKEN \
              ALBW_UPD_BOOT_MARKER; do
-        if [[ -n ${!n+x} ]]; then UPD_ENV0+=("$n=${!n}"); else UPD_ENV0+=(-u "$n"); fi
+        if [[ -n ${!n+x} ]]; then UPD_ENV_SET+=("$n=${!n}"); else UPD_ENV_UNSET+=(-u "$n"); fi
     done
+    # the installed file's identity now, before anything (the ROM dialog) can wait: a copy that waited while
+    # another copy updated the file must not take the new file for its own (upd_install_file checks it)
+    UPD_TARGET="" UPD_START_ID=""
+    if [[ -n ${APPIMAGE:-} && $APPIMAGE == /* ]] && UPD_TARGET=$(readlink -f -- "$APPIMAGE" 2>/dev/null) &&
+       [[ -f $UPD_TARGET ]]; then
+        UPD_START_ID=$(upd_file_id "$UPD_TARGET")
+    fi
+    [[ -n $UPD_START_ID ]] || UPD_TARGET=""
+    return 0
 }
-upd_env_cmd() {   # -> UPD_ENVCMD: an env(1) prefix with the saved environment, minus the AppImage runtime's own
-    UPD_ENVCMD=(env -u APPDIR -u APPIMAGE -u ARGV0 -u OWD "${UPD_ENV0[@]+"${UPD_ENV0[@]}"}")
+upd_env_cmd() {   # -> UPD_ENVCMD: an env(1) prefix with the saved environment, minus the AppImage runtime's own.
+    # Every -u before the first assignment: GNU env takes anything after an assignment as the command.
+    UPD_ENVCMD=(env -u APPDIR -u APPIMAGE -u ARGV0 -u OWD "${UPD_ENV_UNSET[@]+"${UPD_ENV_UNSET[@]}"}"
+                "${UPD_ENV_SET[@]+"${UPD_ENV_SET[@]}"}")
 }
 
 upd_lock() {   # $1 = lock file: 0 = held (fd 9) until upd_unlock
@@ -319,12 +352,36 @@ upd_lock() {   # $1 = lock file: 0 = held (fd 9) until upd_unlock
         exec 9>&-
         return 1
     fi
-    mkdir -- "$1.d" 2>/dev/null && UPD_LOCKDIR="$1.d"
+    # no flock: a folder, with the owner's pid; one whose owner is gone (killed, power loss) is taken over
+    local d="$1.d" p
+    if ! mkdir -- "$d" 2>/dev/null; then
+        p=$(cat -- "$d/pid" 2>/dev/null) && [[ $p =~ ^[0-9]+$ ]] || return 1
+        if kill -0 "$p" 2>/dev/null || [[ -d /proc/$p ]]; then return 1; fi
+        rm -rf -- "$d" && mkdir -- "$d" 2>/dev/null || return 1
+    fi
+    echo "$BASHPID" > "$d/pid"
+    UPD_LOCKDIR=$d
 }
 upd_unlock() {
-    exec 9>&- 2>/dev/null
-    [[ -n ${UPD_LOCKDIR:-} ]] && rmdir -- "$UPD_LOCKDIR" 2>/dev/null
+    exec 9>&-   # (closing a descriptor that is not open is no error; nothing else redirected)
+    [[ -n ${UPD_LOCKDIR:-} ]] && rm -rf -- "$UPD_LOCKDIR"
     UPD_LOCKDIR=""
+}
+upd_stop_child() {   # $1 = pid: its process group (setsid) or itself, TERM then KILL
+    kill -TERM -- "-$1" 2>/dev/null || kill -TERM "$1" 2>/dev/null
+    sleep 1
+    kill -KILL -- "-$1" 2>/dev/null || kill -KILL "$1" 2>/dev/null
+    wait "$1" 2>/dev/null
+}
+upd_on_signal() {   # INT / TERM / HUP while installing: stop the trial, put the old file back, clean up, exit $1
+    trap - INT TERM HUP
+    [[ -n ${UPD_CHILD:-} ]] && upd_stop_child "$UPD_CHILD"
+    [[ -n ${UPD_SWAPPED:-} ]] && upd_rollback_mv "$UPD_SWAPPED.backup" "$UPD_SWAPPED"
+    [[ -n ${UPD_STAGE:-} ]] && rm -rf -- "$UPD_STAGE"
+    [[ -n ${UPD_MDIR:-} ]] && rm -rf -- "$UPD_MDIR"
+    upd_unlock
+    [[ -n ${UPD_REQDIR:-} ]] && rm -rf -- "$UPD_REQDIR"
+    exit "$1"
 }
 
 upd_supervise() {   # $1 = T, $2 = new version, $3 = token, $4 = marker: 0 = confirmed (UPD_CHILD set), 1 = not
@@ -347,10 +404,7 @@ upd_supervise() {   # $1 = T, $2 = new version, $3 = token, $4 = marker: 0 = con
         fi
         if (( waited >= limit )); then
             UPD_ERR="v${2#v} failed to start (no picture after ${UPD_BOOT_TIMEOUT} s)"
-            if [[ ${#ss[@]} -gt 0 ]]; then kill -TERM -- "-$pid" 2>/dev/null; else kill -TERM "$pid" 2>/dev/null; fi
-            sleep 1
-            if [[ ${#ss[@]} -gt 0 ]]; then kill -KILL -- "-$pid" 2>/dev/null; else kill -KILL "$pid" 2>/dev/null; fi
-            wait "$pid" 2>/dev/null
+            upd_stop_child "$pid"
             UPD_CHILD=""
             return 1
         fi
@@ -364,48 +418,62 @@ upd_supervise() {   # $1 = T, $2 = new version, $3 = token, $4 = marker: 0 = con
 # or UPD_CHILD_RC its exit code), restored (it did not start; the old file is back), stuck (it did not start
 # and the old file could not be put back: UPD_ERR names the backup).
 upd_install_file() {
-    local T=$1 ver=$2 sha=$3 size=$4 cur=$5 D S="" lockf mdir="" tok rc
-    UPD_OUTCOME=kept UPD_ERR="" UPD_CHILD="" UPD_CHILD_RC=""
+    UPD_OUTCOME=kept UPD_ERR="" UPD_CHILD="" UPD_CHILD_RC="" UPD_STAGE="" UPD_SWAPPED="" UPD_MDIR=""
+    upd_install_steps "$@"
+    trap - INT TERM HUP
+    [[ -n $UPD_STAGE ]] && rm -rf -- "$UPD_STAGE"
+    [[ -n $UPD_MDIR ]] && rm -rf -- "$UPD_MDIR"
+    UPD_STAGE="" UPD_SWAPPED="" UPD_MDIR=""
+    upd_unlock
+}
+upd_install_steps() {
+    local T=$1 ver=$2 sha=$3 size=$4 D lockf tok
     D=$(dirname -- "$T")
     if [[ ! -f $T || -L $T ]]; then UPD_ERR="$T is not a file"; return; fi
     if [[ ! -w $D ]]; then UPD_ERR="the folder $D can't be written"; return; fi
     lockf="$D/.$(basename -- "$T").update-lock"
     if ! upd_lock "$lockf"; then UPD_ERR="another update is in progress"; return; fi
+    # from here a signal (the launcher closed, Ctrl+C) cleans up, and after the swap puts the old file back
+    trap 'upd_on_signal 130' INT
+    trap 'upd_on_signal 143' TERM
+    trap 'upd_on_signal 129' HUP
     # under the lock: still the file this AppRun started from (another copy may have updated it meanwhile)
     if [[ -z ${UPD_START_ID:-} || $(upd_file_id "$T") != "$UPD_START_ID" ]]; then
-        UPD_ERR="$T was replaced while the game ran"; upd_unlock; return
+        UPD_ERR="$T was replaced while the game ran"; return
     fi
     # a fresh private folder next to T (same filesystem: the final rename is atomic); a planted T.new or
     # T.backup link can't redirect a write into it
-    if ! S=$(mktemp -d -- "$D/.albw-update.XXXXXX" 2>/dev/null); then UPD_ERR="the folder $D can't be written"; upd_unlock; return; fi
-    chmod 700 "$S"
+    if ! UPD_STAGE=$(mktemp -d -- "$D/.albw-update.XXXXXX" 2>/dev/null); then
+        UPD_STAGE=""; UPD_ERR="the folder $D can't be written"; return
+    fi
+    chmod 700 "$UPD_STAGE"
     UPD_VER_LABEL=$ver
-    if ! upd_fetch "$(upd_asset_url "$ver")" "$S/new" "$size"; then
-        UPD_ERR="the download of $ver failed"; rm -rf -- "$S"; upd_unlock; return
+    if ! upd_fetch "$(upd_asset_url "$ver")" "$UPD_STAGE/new" "$size"; then UPD_ERR="the download of $ver failed"; return; fi
+    upd_verify "$UPD_STAGE/new" "$sha" "$size" || return
+    chmod 755 "$UPD_STAGE/new"
+    # the backup: made inside the staging folder, then renamed over any stale T.backup (link included, never
+    # followed)
+    if ! { ln -- "$T" "$UPD_STAGE/backup" 2>/dev/null || cp -p -- "$T" "$UPD_STAGE/backup"; } ||
+       ! upd_mv "$UPD_STAGE/backup" "$T.backup"; then
+        UPD_ERR="could not keep a backup of $T"; return
     fi
-    if ! upd_verify "$S/new" "$sha" "$size"; then rm -rf -- "$S"; upd_unlock; return; fi
-    chmod 755 "$S/new"
-    # the backup: made inside S, then renamed over any stale T.backup (link included, never followed)
-    if ! { ln -- "$T" "$S/backup" 2>/dev/null || cp -p -- "$T" "$S/backup"; } || ! upd_mv "$S/backup" "$T.backup"; then
-        UPD_ERR="could not keep a backup of $T"; rm -rf -- "$S"; upd_unlock; return
-    fi
-    if ! upd_mv "$S/new" "$T"; then UPD_ERR="could not replace $T"; rm -rf -- "$S"; upd_unlock; return; fi
-    rm -rf -- "$S"
-    mdir=$(mktemp -d) || mdir=""
+    UPD_SWAPPED=$T   # (T.backup is the old file: putting it back is right even if the rename below fails)
+    if ! upd_mv "$UPD_STAGE/new" "$T"; then UPD_SWAPPED=""; UPD_ERR="could not replace $T"; return; fi
+    rm -rf -- "$UPD_STAGE"
+    UPD_STAGE=""
+    UPD_MDIR=$(mktemp -d) || UPD_MDIR=""
     tok=$(upd_token)
-    if [[ -n $mdir ]] && upd_supervise "$T" "$ver" "$tok" "$mdir/boot"; then
+    if [[ -n $UPD_MDIR ]] && upd_supervise "$T" "$ver" "$tok" "$UPD_MDIR/boot"; then
+        UPD_SWAPPED=""
         UPD_OUTCOME=new
-        rm -rf -- "$mdir"
-        upd_unlock
         return
     fi
-    [[ -n $mdir ]] || UPD_ERR="no temporary folder for the start check"
-    [[ -n $mdir ]] && rm -rf -- "$mdir"
+    [[ -n $UPD_MDIR ]] || UPD_ERR="no temporary folder for the start check"
+    UPD_SWAPPED=""
     if upd_rollback_mv "$T.backup" "$T" && [[ $(upd_file_id "$T") != "" ]]; then
         UPD_OUTCOME=restored
     else
         UPD_OUTCOME=stuck
         UPD_ERR="$UPD_ERR, and the old version could not be put back: copy $T.backup to $T"
     fi
-    upd_unlock
 }
