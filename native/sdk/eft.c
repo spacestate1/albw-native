@@ -24,6 +24,7 @@
 #include <string.h>
 
 #include "../render/effects.h"
+#include "../render/render.h"
 
 #define GA(a) ((uintptr_t)(uint32_t)(a))
 static inline uint32_t G32(uint32_t a, uint32_t o) { uint32_t v; memcpy(&v, (const void *)GA(a + o), 4); return v; }
@@ -103,9 +104,9 @@ uint32_t func_002E39E8(uint32_t self, uint32_t pass, uint32_t arg) {
        cursor, not into the range bracketed above, so until something else applied fog the room had none (Swamp Palace:
        fog only appeared after the first sword swing). The fog object's data is what the pass copies from; send the same
        words through the translator here (the values are the game's own, so repeating them is harmless). */
-    static int fog_off = -1;   /* read once: this runs every frame */
-    if (fog_off < 0) fog_off = getenv("ALBW_EFT_FOG_OFF") != NULL;
-    if (pass == 0 && !eft_off() && !fog_off) {
+    /* read once on the host side (render_env): this runs every frame, and a static here would come back from
+       a save state with the saving process's value */
+    if (pass == 0 && !eft_off() && !render_env(RENV_EFT_FOG_OFF)) {
         static uint32_t fogbuf[4 + 132];
         uint32_t obj = DAT_002e3d9c ? G32(DAT_002e3d9c, 0) : 0, fp = obj ? G32(obj, 0x18) : 0;
         if (fp) {

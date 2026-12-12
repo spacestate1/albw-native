@@ -183,6 +183,19 @@ static void rlog(const char *fmt, ...) {
 #if !defined(PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP) && defined(PTHREAD_RECURSIVE_MUTEX_INITIALIZER)
 #define PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP PTHREAD_RECURSIVE_MUTEX_INITIALIZER   /* macOS host tests */
 #endif
+/* render_env (render.h): the switches, read once */
+static const char *g_renv[RENV_COUNT];
+static pthread_once_t g_renv_once = PTHREAD_ONCE_INIT;
+static void renv_load(void) {
+#define X(n) g_renv[RENV_##n] = getenv("ALBW_" #n);
+    RENDER_ENV_LIST(X)
+#undef X
+}
+const char *render_env(RenderEnv which) {
+    pthread_once(&g_renv_once, renv_load);
+    return (unsigned)which < RENV_COUNT ? g_renv[which] : NULL;
+}
+
 static pthread_mutex_t g_lock = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
 static void lock(void) { pthread_mutex_lock(&g_lock); }
 static void unlock(void) { pthread_mutex_unlock(&g_lock); }

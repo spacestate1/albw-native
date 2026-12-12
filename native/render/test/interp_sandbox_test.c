@@ -4206,6 +4206,22 @@ static void pst_null_fence(void) { ps_sync_failure(0); }
 static void pst_wait_failed(void) { ps_sync_failure(1); }
 static void pst_stuck_fence(void) { ps_sync_failure(2); }
 
+/* #126 review, findings 5 and 6: render_env reads each switch once per process (host side: never part of a save
+   state) - a later change of the environment is not seen, an unset switch is NULL */
+static void test_render_env(void) {
+    setenv("ALBW_H3D_MATSEL", "first", 1);
+    unsetenv("ALBW_SKEL_TRAP");
+    const char *v = render_env(RENV_H3D_MATSEL);
+    CHECK(v && !strcmp(v, "first"));
+    CHECK(render_env(RENV_SKEL_TRAP) == NULL);
+    unsetenv("ALBW_H3D_MATSEL");
+    setenv("ALBW_SKEL_TRAP", "1", 1);
+    CHECK(render_env(RENV_H3D_MATSEL) == v);
+    CHECK(render_env(RENV_SKEL_TRAP) == NULL);
+    CHECK(render_env(RENV_COUNT) == NULL);
+    unsetenv("ALBW_SKEL_TRAP");
+}
+
 static int run_persist_suite(void) {
     setenv("ALBW_STREAM", "persist", 1);
     setenv("ALBW_NO_PROGRAM_CACHE", "1", 1);
@@ -4216,6 +4232,7 @@ static int run_persist_suite(void) {
     g_mock_buffer_storage = 1;
     init_mock_gl();
     CHECK(render_ready() == 1);
+    test_render_env();
     ps_case(pst_basic, "basic");
     ps_case(oversized_index_case, "oversized indexed draw");
     ps_case(pst_multi_group_straddle, "multi-group straddle");
