@@ -4701,6 +4701,8 @@ static bool ps_reserve(PStream *ps, size_t cap, size_t o, size_t n, bool wrapped
     return true;
 }
 
+static int g_draw_vtx_uploads;   /* vertex uploads made so far for the draw being set up (draw_setup) */
+
 /* append to a streaming buffer, orphaning it when full: *out is the offset of the data. false: nothing was
  * uploaded and the caller drops its draw (0 is a valid offset, so failure is not an offset) */
 static bool stream(GLenum target, GLuint buf, size_t *off, size_t cap, const void *data, size_t n, size_t *out) {
@@ -4737,6 +4739,9 @@ static bool stream(GLenum target, GLuint buf, size_t *off, size_t cap, const voi
             gl_fault_note();
             WARN_ONCE("GL: glUnmapBuffer reported a corrupted stream buffer: re-specified");
             glBufferData(target, (GLsizeiptr)cap, NULL, GL_STREAM_DRAW);
+            /* the new store does not hold the earlier vertex uploads of the draw being set up either: that draw
+               has nothing to read them from and is dropped */
+            if (target == GL_ARRAY_BUFFER && g_draw_vtx_uploads) { *off = 0; return false; }
             glBufferSubData(target, 0, (GLsizeiptr)n, data);
             *off = n;
             *out = 0;
@@ -4757,24 +4762,42 @@ static const int ATTR_SIZE[4] = {1, 1, 2, 4};
 static const GLenum ATTR_GL[4] = {GL_BYTE, GL_UNSIGNED_BYTE, GL_SHORT, GL_FLOAT};
 static const GLenum PRIM_GL[3] = {GL_TRIANGLES, GL_TRIANGLE_STRIP, GL_TRIANGLE_FAN};
 
-/* T2-2: interleaved vertex arrays (several attributes inside one vertex record, same stride) go up as ONE
+/* The vertex uploads of a draw of nv vertices, planned before anything is uploaded or captured.
+ * T2-2: interleaved vertex arrays (several attributes inside one vertex record, same stride) go up as ONE
  * stream() of the union of their ranges instead of one nearly identical copy each; each attribute's offset is
  * the group's plus its byte distance from the group's first attribute, so the GPU reads exactly the bytes the
  * per-attribute uploads gave it. An attribute joins the group only when that distance is below the stride and a
- * multiple of its component size (the per-attribute offsets were 16-aligned). Returns 1 when everything is
- * uploaded; 0 - nothing uploaded, the caller does it per attribute - when an attribute is over the size limit
- * (draw_setup then drops the draw at the same attribute as before); -1 when an upload failed (the draw is dropped). */
-static int vtx_upload_coalesced(uint32_t vmin, uint32_t nv, size_t *off) {
+ * multiple of its component size (the per-attribute offsets were 16-aligned). With ALBW_NO_VTX_OPT every
+ * attribute is a group of its own, in attribute order. */
+typedef struct {
+    int n;                                       /* upload groups */
+    struct { uintptr_t base; size_t stride, len; } g[RENDER_MAX_ATTRIBS];   /* first attribute's array, bytes from it */
+    int8_t group[RENDER_MAX_ATTRIBS];            /* attribute -> its group (array attributes only) */
+    int saved;                                   /* uploads the grouping saved */
+    size_t need;                                 /* bytes the uploads take, starting at a 16-aligned offset */
+} VtxPlan;
+
+/* false: an attribute is over the size limit or the uploads together cannot fit one stream buffer. The sizes are
+ * checked in 64-bit arithmetic (the build is 32-bit: nv comes from the command list and (nv - 1) * stride wraps).
+ * need is the sum of the groups' lengths, each rounded up to the 16-byte alignment of the next upload: what the
+ * uploads really take, not one span per attribute - a large interleaved draw is ONE upload and must not be
+ * refused for the size of the copies it does not make. */
+static bool vtx_plan(uint32_t nv, VtxPlan *pl) {
     int ord[RENDER_MAX_ATTRIBS], na = 0;
+    const bool opt = vtx_opt();
     for (int i = 0; i < RENDER_MAX_ATTRIBS; i++) {
         if (!R.attr[i].array) continue;
         int esz = ATTR_SIZE[R.attr[i].type] * R.attr[i].count;
         int stride = R.attr[i].stride ? R.attr[i].stride : esz;
-        if ((size_t)(nv - 1) * (size_t)stride + (size_t)esz > STREAM_BYTES / 2) return 0;
+        if (stride < 0) return false;
+        if ((uint64_t)(nv - 1) * (uint64_t)stride + (uint64_t)esz > STREAM_BYTES / 2) return false;
         int k = na++;   /* insertion sort by address (RENDER_MAX_ATTRIBS entries at most) */
-        while (k > 0 && R.attr[ord[k - 1]].ptr > R.attr[i].ptr) { ord[k] = ord[k - 1]; k--; }
+        while (opt && k > 0 && R.attr[ord[k - 1]].ptr > R.attr[i].ptr) { ord[k] = ord[k - 1]; k--; }
         ord[k] = i;
     }
+    uint64_t need = 0;
+    pl->n = 0;
+    pl->saved = 0;
     for (int g = 0; g < na;) {
         int i0 = ord[g];
         int esz0 = ATTR_SIZE[R.attr[i0].type] * R.attr[i0].count;
@@ -4782,7 +4805,7 @@ static int vtx_upload_coalesced(uint32_t vmin, uint32_t nv, size_t *off) {
         uintptr_t base = R.attr[i0].ptr;
         size_t end = (size_t)(nv - 1) * stride + (size_t)esz0;   /* bytes from the group's start */
         int m = g + 1;
-        for (; m < na; m++) {
+        for (; opt && m < na; m++) {
             int j = ord[m];
             int esz = ATTR_SIZE[R.attr[j].type] * R.attr[j].count;
             size_t sj = (size_t)(R.attr[j].stride ? R.attr[j].stride : esz);
@@ -4792,42 +4815,25 @@ static int vtx_upload_coalesced(uint32_t vmin, uint32_t nv, size_t *off) {
             if (ej > STREAM_BYTES / 2) break;
             if (ej > end) end = ej;
         }
-        size_t o;
-        if (!stream(GL_ARRAY_BUFFER, R.vbo, &R.vbo_off, STREAM_BYTES, (const uint8_t *)base + (size_t)vmin * stride, end, &o))
-            return -1;
-        render_vtx_uploads++;
-        render_vtx_uploads_saved += (unsigned long)(m - g - 1);
-        for (int k = g; k < m; k++) off[ord[k]] = o + (size_t)(R.attr[ord[k]].ptr - base);
+        pl->g[pl->n].base = base;
+        pl->g[pl->n].stride = stride;
+        pl->g[pl->n].len = end;
+        for (int k = g; k < m; k++) pl->group[ord[k]] = (int8_t)pl->n;
+        pl->n++;
+        pl->saved += m - g - 1;
+        need += ((uint64_t)end + 15) & ~(uint64_t)15;
         g = m;
     }
-    return 1;
-}
-
-/* The vertex uploads of a draw of nv vertices, checked before anything is uploaded or captured, in 64-bit
- * arithmetic (the build is 32-bit: nv comes from the command list and (nv - 1) * stride wraps). false: an
- * attribute is over the size limit or the draw cannot fit one stream buffer. *need: an upper bound of the bytes
- * its uploads take, alignment and the widening of interleaved groups included. */
-static bool vtx_draw_fits(uint32_t nv, size_t *need) {
-    uint64_t total = 0;
-    for (int i = 0; i < RENDER_MAX_ATTRIBS; i++) {
-        if (!R.attr[i].array) continue;
-        int esz = ATTR_SIZE[R.attr[i].type] * R.attr[i].count;
-        int stride = R.attr[i].stride ? R.attr[i].stride : esz;
-        if (stride < 0) return false;
-        uint64_t n = (uint64_t)(nv - 1) * (uint64_t)stride + (uint64_t)esz;
-        if (n > STREAM_BYTES / 2) return false;
-        total += n + (uint64_t)stride + 16;
-    }
-    if (total > STREAM_BYTES) return false;
-    *need = (size_t)total;
+    if (need > STREAM_BYTES) return false;
+    pl->need = (size_t)need;
     return true;
 }
 
 static bool draw_setup(uint32_t vmin, uint32_t vmax) {
     g_render_draws++;
     if (!R.cur_fbo) { WARN_ONCE("draw without a render target (dropped)"); return false; }
-    size_t vtx_need = 0;
-    if (!vtx_draw_fits(vmax - vmin + 1, &vtx_need)) { WARN_ONCE("vertex range too large for the stream buffer (dropped)"); return false; }
+    VtxPlan pl;
+    if (!vtx_plan(vmax - vmin + 1, &pl)) { WARN_ONCE("vertex range too large for the stream buffer (dropped)"); return false; }
     bool cap = interp_capturing();
     if (cap) rcap_pre_draw();   /* first touches (seed snapshots) before this draw's state is applied */
     if (glshadow_disabled()) { gl_shadow_invalidate_all(); g_gl_rvao_enabled_valid = false; }
@@ -4848,12 +4854,17 @@ static bool draw_setup(uint32_t vmin, uint32_t vmax) {
     ps_draw_begin();
     /* a wrap discards the buffer (map / glBufferSubData paths) or re-enters segments (persistent ring), so it must
        not fall between two uploads of one draw: when the draw does not fit before the end, the first upload wraps */
-    if (((R.vbo_off + 15) & ~(size_t)15) + vtx_need > STREAM_BYTES) R.vbo_off = STREAM_BYTES;
-    uint32_t nv = vmax - vmin + 1;
-    size_t coff[RENDER_MAX_ATTRIBS];
-    int co = vtx_opt() ? vtx_upload_coalesced(vmin, nv, coff) : 0;
-    if (co < 0) return false;   /* a failed upload: nothing to draw from */
-    bool coalesced = co > 0;
+    if (((R.vbo_off + 15) & ~(size_t)15) + pl.need > STREAM_BYTES) R.vbo_off = STREAM_BYTES;
+    size_t goff[RENDER_MAX_ATTRIBS];
+    g_draw_vtx_uploads = 0;
+    for (int g = 0; g < pl.n; g++) {
+        if (!stream(GL_ARRAY_BUFFER, R.vbo, &R.vbo_off, STREAM_BYTES,
+                    (const uint8_t *)pl.g[g].base + (size_t)vmin * pl.g[g].stride, pl.g[g].len, &goff[g]))
+            return false;   /* a failed upload: nothing to draw from */
+        g_draw_vtx_uploads++;
+        render_vtx_uploads++;
+    }
+    render_vtx_uploads_saved += (unsigned long)pl.saved;
     for (int i = 0; i < RENDER_MAX_ATTRIBS; i++) {
         uint16_t bit = (uint16_t)(1u << i);
         if (!R.attr[i].array) {
@@ -4871,13 +4882,7 @@ static bool draw_setup(uint32_t vmin, uint32_t vmax) {
         }
         int esz = ATTR_SIZE[R.attr[i].type] * R.attr[i].count;
         int stride = R.attr[i].stride ? R.attr[i].stride : esz;
-        size_t n = (size_t)(nv - 1) * (size_t)stride + (size_t)esz;
-        if (n > STREAM_BYTES / 2) { WARN_ONCE("vertex range too large (%zu bytes)", n); return false; }
-        size_t o = 0;
-        if (coalesced) o = coff[i];
-        else if (!stream(GL_ARRAY_BUFFER, R.vbo, &R.vbo_off, STREAM_BYTES,
-                         (const uint8_t *)R.attr[i].ptr + (size_t)vmin * (size_t)stride, n, &o)) return false;
-        if (!coalesced) render_vtx_uploads++;
+        size_t o = goff[pl.group[i]] + (size_t)(R.attr[i].ptr - pl.g[pl.group[i]].base);
         glVertexAttribPointer((GLuint)i, R.attr[i].count, ATTR_GL[R.attr[i].type], GL_FALSE, stride,
                               (const void *)(uintptr_t)o);
         if (!g_gl_rvao_enabled_valid || !(g_gl_rvao_enabled & bit)) {

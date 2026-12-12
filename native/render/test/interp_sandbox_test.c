@@ -604,7 +604,7 @@ static void mk_glBufferSubData(GLenum t, GLintptr o, GLsizeiptr s, const void *d
 }
 /* buffer mapping (the GLES stream path). Fault injection: the next glUnmapBuffer reports GL_FALSE (the data store
    became undefined while mapped: OpenGL ES 3.2 §6.3.1) - the store's whole content is garbage afterwards */
-static int g_inject_unmap_false;
+static int g_inject_unmap_false;   /* n: the n-th glUnmapBuffer from now (1 = the next) */
 static struct { GLenum target; GLuint buf; size_t off, n; uint8_t *p; } g_map;
 static unsigned g_unmaps;
 static void *mk_MapBufferRange(GLenum t, GLintptr o, GLsizeiptr n, GLbitfield a) {
@@ -624,7 +624,7 @@ static GLboolean mk_UnmapBuffer(GLenum t) {
     GLuint *pb = buf_binding(t);
     if (pb && *pb && *pb < MAXN && g_buf[*pb].pmap) {
         g_buf[*pb].pmap = 0;
-        if (g_inject_unmap_false) { g_inject_unmap_false = 0; return 0; }   /* the store was lost while mapped */
+        if (g_inject_unmap_false && !--g_inject_unmap_false) return 0;   /* the store was lost while mapped */
         return 1;
     }
     if (!g_map.p) { g_gl_error = 0x0502; return 0; }
@@ -632,7 +632,7 @@ static GLboolean mk_UnmapBuffer(GLenum t) {
     note_write_buf(g_map.buf);
     g_unmaps++;
     GLboolean ok = 1;
-    if (g_inject_unmap_false) { g_inject_unmap_false = 0; memset(m->b, 0xEE, m->n); ok = 0; }
+    if (g_inject_unmap_false && !--g_inject_unmap_false) { memset(m->b, 0xEE, m->n); ok = 0; }
     else memcpy(m->b + g_map.off, g_map.p, g_map.n);
     free(g_map.p);
     g_map.p = NULL;
@@ -931,7 +931,7 @@ static void do_draw(uint64_t dg) {
    until a fence created AFTER that draw has been waited for successfully. Every draw from an immutable buffer
    records the ranges it fetches (with a hash); a successful glClientWaitSync completes the draws issued before its
    fence; a recorded range found changed while its draw is still pending is a race (g_ps_races). */
-static int g_ps_lag;                /* a slow GPU: fences signal on a blocking wait (timeout > 0), never on a poll */
+static int g_ps_lag;                /* a slow GPU: fences signal on a blocking wait that flushes, never on a poll */
 static int g_ps_stuck;              /* fences never signal: every wait is TIMEOUT_EXPIRED */
 static int g_inject_wait_failed;    /* the next glClientWaitSync: GL_WAIT_FAILED (and GL_INVALID_VALUE) */
 static unsigned g_ps_races, g_ps_seq, g_ps_timeouts, g_ps_runaway, g_ps_blocking_waits;
@@ -1088,7 +1088,6 @@ static void *mk_FenceSync(GLenum c, GLbitfield f) {
     return (void *)(uintptr_t)g_fences;
 }
 static GLenum mk_ClientWaitSync(void *s, GLbitfield f, uint64_t t) {
-    U(f);
     if (g_inject_wait_failed) { g_inject_wait_failed = 0; g_gl_error = 0x0501; return 0x911D; }
     if (t) g_ps_blocking_waits++;
     if (g_ps_stuck) {
@@ -1097,7 +1096,9 @@ static GLenum mk_ClientWaitSync(void *s, GLbitfield f, uint64_t t) {
         return 0x911B;
     }
     if (g_ps_lag) {
-        if (!t) return 0x911B;
+        /* the fence is still in the client's command queue: only a wait that flushes (GL_SYNC_FLUSH_COMMANDS_BIT)
+           gets it to the GPU - a blocking wait without the bit times out (Codex round 2, finding 6) */
+        if (!t || !(f & 0x00000001)) return 0x911B;
         ps_complete((uintptr_t)s);
         return 0x911C;
     }
@@ -3897,6 +3898,7 @@ static void ps_case(void (*fn)(void), const char *name);
 static void oversized_index_case(void);
 static void midraw_wrap_case(void);
 static void huge_count_case(void);
+static void unmap_false_midraw_case(void);
 static int run_suite(void) {
     /* the program binary cache open (a program built inside a capture saves its binary: the reviewer's shader-cache
        drain), in fresh per-process files */
@@ -3993,6 +3995,7 @@ static int run_suite(void) {
     ps_case(oversized_index_case, "oversized indexed draw");   /* forks */
     ps_case(midraw_wrap_case, "stream wrap inside a draw");
     ps_case(huge_count_case, "vertex count that overflows 32-bit sizes");
+    ps_case(unmap_false_midraw_case, "stream store lost between two uploads of a draw");
 
     /* the strict profile held throughout */
     CHECK(g_core_violations == 0);
@@ -4298,6 +4301,77 @@ static void huge_count_case(void) {
     CHECK(g_gl_error == 0);
 }
 
+/* Codex round 2, finding 3: the draw's size is that of the uploads it makes. Three attributes interleaved in one
+   36-byte record go up as ONE group: a draw of 80001 vertices uploads 2.88 MB once and must not be sized as three
+   uploads (8.64 MB, over the 8 MiB buffer) and dropped. And two uploads of exactly 4 MiB fill the buffer exactly */
+static void interleaved_big_case(void) {
+    ps_target();
+    ps_big_geometry();
+    render_disable_attribs();
+    render_set_attrib(0, g_ps_big, RATTR_FLOAT, 3, 36);
+    render_set_attrib(1, g_ps_big + 3, RATTR_FLOAT, 4, 36);
+    render_set_attrib(2, g_ps_big + 7, RATTR_FLOAT, 2, 36);
+    unsigned d0 = g_draws;
+    render_draw(RPRIM_TRIANGLES, 0, 80001);
+    CHECK(g_draws == d0 + 1);
+    render_disable_attribs();
+    render_set_attrib(0, g_ps_big, RATTR_FLOAT, 4, 16);                     /* 262144 vertices of 16 bytes: 4 MiB */
+    render_set_attrib(1, g_ps_big + 4 * (PS_NV + 8), RATTR_FLOAT, 4, 16);   /* and 4 MiB elsewhere */
+    render_draw(RPRIM_TRIANGLES, 0, PS_NV);
+    CHECK(g_draws == d0 + 2);
+    CHECK(g_ps_races == 0);
+    CHECK(g_gl_error == 0);
+}
+
+/* Codex round 2, finding 5: the index upload of an indexed draw fails after its vertices are set up (the index
+   ring's fence wait fails, which retires both rings: the vertices just uploaded sat in the deleted vertex ring).
+   The draw must not be issued; the next one streams from the replacement buffers */
+static void pst_index_sync_failure(void) {
+    const uint32_t n = (8u << 20) / 4;   /* render.c: STREAM_BYTES / 4 */
+    uint8_t *idx = malloc(n);
+    if (!idx) abort();
+    for (uint32_t i = 0; i < n; i++) idx[i] = (uint8_t)(i & 3);
+    g_ps_lag = 1;
+    ps_target();
+    render_draw_indexed(RPRIM_TRIANGLES, g_idx, 1, 6);     /* I1: 12 bytes at offset 0 */
+    render_draw_indexed(RPRIM_TRIANGLES, idx, 0, n - 1);   /* I2: wraps, every segment of the index ring */
+    CHECK(ps_mapped() == 2);
+    unsigned d0 = g_draws;
+    g_inject_wait_failed = 1;
+    render_draw_indexed(RPRIM_TRIANGLES, g_idx, 1, 6);     /* I3: wraps onto segment 0, whose fence wait fails */
+    CHECK(g_inject_wait_failed == 0);
+    CHECK(ps_mapped() == 0);
+    CHECK(g_draws == d0);                                  /* not issued from the replacement buffers */
+    CHECK(ps_dead_arrays() == 0);
+    render_draw_indexed(RPRIM_TRIANGLES, g_idx, 1, 6);
+    ps_small_draw();
+    CHECK(g_draws == d0 + 2);
+    CHECK(g_ps_races == 0);
+    CHECK(g_gl_error == 0);
+    free(idx);
+}
+
+/* Codex round 2, finding 1 (the GLES map path; elsewhere nothing is unmapped and the draw is simply issued):
+   glUnmapBuffer reports GL_FALSE on the SECOND vertex upload of a draw. The recovery re-specifies the whole store,
+   which takes the draw's first upload with it: the draw is dropped, not issued with its first attribute reading
+   the new, empty store */
+static void unmap_false_midraw_case(void) {
+    ps_target();
+    ps_small_draw();   /* three arrays with three strides: three uploads */
+    uint64_t dg = g_last_dg;
+    unsigned d0 = g_draws, u0 = g_unmaps;
+    g_inject_unmap_false = 2;
+    ps_small_draw();
+    unsigned issued = g_unmaps > u0 ? 0 : 1;   /* this profile maps per upload: the draw lost its first upload */
+    if (!issued) CHECK(g_inject_unmap_false == 0);
+    g_inject_unmap_false = 0;
+    CHECK(g_draws == d0 + issued);
+    ps_small_draw();
+    CHECK(g_draws == d0 + issued + 1);
+    CHECK(g_last_dg == dg);
+    CHECK(g_gl_error == 0);
+}
+
 static int run_persist_suite(void) {
     setenv("ALBW_STREAM", "persist", 1);
     setenv("ALBW_NO_PROGRAM_CACHE", "1", 1);
@@ -4320,6 +4394,9 @@ static int run_persist_suite(void) {
     ps_case(pst_fitting_draw_wraps_first, "a draw that fits wraps before its first group");
     ps_case(midraw_wrap_case, "stream wrap inside a draw");
     ps_case(huge_count_case, "vertex count that overflows 32-bit sizes");
+    ps_case(interleaved_big_case, "a large interleaved draw is one upload");
+    ps_case(pst_index_sync_failure, "sync failure at the index upload of a draw");
+    ps_case(unmap_false_midraw_case, "stream store lost between two uploads of a draw");
     if (g_failures) {
         fprintf(stderr, "interp_sandbox_test (%zu-bit, GLES 3.2 persistent stream): %d FAILED\n", sizeof(void *) * 8, g_failures);
         return 1;
