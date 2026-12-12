@@ -8,13 +8,13 @@ cd "$(dirname "$0")/.."
 
 # The LLVM toolchain: ALBW_LLVM=<N> (CI sets it from tools/llvm_version), else the one build.sh recorded
 # (build/llvm_bin: the compiler that built the game), else tools/llvm_version's pin when it is installed.
-# CI and releases use the pinned major: a warning only a newer clang raises (-Werror) must fail the same
-# way everywhere, so the runner names its clang and warns when it is not the pinned one.
+# CI tests with the pinned major: a warning only a newer clang raises (-Werror) or a float result that
+# differs between majors must fail the same way everywhere, so the runner names its clang and warns off-pin.
 LLVM_PIN=$(tr -dc 0-9 < tools/llvm_version 2>/dev/null)
 if [[ -n ${ALBW_LLVM:-} ]]; then
     [[ -x /usr/lib/llvm-$ALBW_LLVM/bin/clang ]] || { echo "ALBW_LLVM=$ALBW_LLVM: no /usr/lib/llvm-$ALBW_LLVM/bin/clang" >&2; exit 1; }
     export PATH="/usr/lib/llvm-$ALBW_LLVM/bin:$PATH"
-elif [[ -f build/llvm_bin && -d $(cat build/llvm_bin) ]]; then
+elif [[ -f build/llvm_bin && -x $(cat build/llvm_bin)/clang ]]; then
     export PATH="$(cat build/llvm_bin):$PATH"
 elif [[ -n $LLVM_PIN && -x /usr/lib/llvm-$LLVM_PIN/bin/clang ]]; then
     export PATH="/usr/lib/llvm-$LLVM_PIN/bin:$PATH"
@@ -22,7 +22,7 @@ fi
 CLANG_MAJOR=$(clang --version 2>/dev/null | sed -nE 's/.*clang version ([0-9]+).*/\1/p' | head -1)
 echo "host tests: clang ${CLANG_MAJOR:-?} ($(command -v clang || echo 'not found'))"
 if [[ -n $LLVM_PIN && ${CLANG_MAJOR:-} != "$LLVM_PIN" ]]; then
-    echo "host tests: WARNING: CI and releases use clang $LLVM_PIN (tools/llvm_version); results may differ" >&2
+    echo "host tests: WARNING: CI tests with clang $LLVM_PIN (tools/llvm_version); results may differ" >&2
 fi
 export PYTHONDONTWRITEBYTECODE=1
 

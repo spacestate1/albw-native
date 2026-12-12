@@ -26,8 +26,11 @@ jobs:
           set -euo pipefail
           v=$(tr -dc 0-9 < tools/llvm_version)
           codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
-          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
-          echo "deb https://apt.llvm.org/$codename/ llvm-toolchain-$codename-$v main" | sudo tee /etc/apt/sources.list.d/llvm.list
+          # the key signs this source only (signed-by), not every source through the global keyring
+          sudo install -d -m 0755 /etc/apt/keyrings
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/keyrings/apt.llvm.org.asc >/dev/null
+          echo "deb [signed-by=/etc/apt/keyrings/apt.llvm.org.asc] https://apt.llvm.org/$codename/ llvm-toolchain-$codename-$v main" \
+            | sudo tee /etc/apt/sources.list.d/llvm.list
           echo "ALBW_LLVM=$v" >> "$GITHUB_ENV"
 
       - name: Install toolchain and 32-bit multilib
