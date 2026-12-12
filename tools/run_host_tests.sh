@@ -825,6 +825,9 @@ suite_gameplay() {
         SRC+=(-I"$(dirname "$f")" "$P/$(basename "$f")")
     done
     run_gp64 indirect_args -Idecomp/include -include native/include/gptr.h "$G/test/indirect_args_test.c" "${SRC[@]}" || return 1
+    python3 tools/ptr32.py --native native/game/func_002FF4C0.c "$P/func_002FF4C0.c" || return 1
+    run_gp64 rtclear -Idecomp/include -include native/include/gptr.h -Inative/game "$G/test/rtclear_test.c" \
+        "$P/func_002FF4C0.c" || return 1
 }
 
 # --- 9. native/hot tests ---
