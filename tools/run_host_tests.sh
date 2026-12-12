@@ -488,7 +488,7 @@ suite_render_standalone() {
     done
 }
 
-# --- 4. Standalone platform tests (pacing, update_ui, update_install, qol, rumble, readback) ---
+# --- 4. Standalone platform tests (pacing, update_ui, update_flow, update_install, qol, rumble, readback) ---
 suite_platform_standalone() {
     local m
     local -a SDL_CFLAGS=()
@@ -510,6 +510,9 @@ suite_platform_standalone() {
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror \
             native/platform/test/update_ui_test.c -o "$TMP/update_ui_test$m" || return 1
         "$TMP/update_ui_test$m" || return 1
+        clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror \
+            native/platform/test/update_flow_test.c -o "$TMP/update_flow_test$m" || return 1
+        "$TMP/update_flow_test$m" || return 1
         clang -m"$m" -std=gnu11 -O2 -Wall -Wextra -Werror \
             native/platform/test/update_install_test.c -lz -o "$TMP/update_install_test$m" || return 1
         "$TMP/update_install_test$m" || return 1
@@ -906,7 +909,7 @@ suite_lms() {
 run_suite "check_arm_ptrs" suite_arm_ptrs
 run_suite "scripts_and_metadata" suite_scripts_and_metadata
 run_suite "render_standalone (spec_key, prog_cache, fogcmd, fraglight_lut, render_shadow, interp_sandbox, texpack_async)" suite_render_standalone
-run_suite "platform_standalone (render_early, pacing, perfstats, update_ui, update_install, rumble, readback)" suite_platform_standalone
+run_suite "platform_standalone (render_early, pacing, perfstats, update_ui, update_flow, update_install, rumble, readback)" suite_platform_standalone
 run_suite "linux_launch (GL symbol export / LD_PRELOAD interposition #82, video driver retry #81)" suite_linux_launch
 run_suite "layout (layout.cfg, window geometry)" suite_layout
 run_suite "qt_c_compile (fe_gl, fe_plat, input_no_rumble)" suite_qt_c_compile
