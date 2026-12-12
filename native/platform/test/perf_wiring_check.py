@@ -66,6 +66,17 @@ if not re.search(r"perf_core_wait_begin\(\);[^;{}]*?\balbw_sched_block_end\(\);\
     fails.append("R5-2: plat_end_frame must call perf_core_wait_begin() immediately before albw_sched_block_end(), "
                  "then perf_frame_start()")
 
+# R5-3 (Fable 5.2): a marker line at every area change, whatever the frame time: not only inside the slow-frame
+# line (printed when that frame is itself over ALBW_FRAME_MS) or the summary
+fm = body(pend, "if (g_perf.frame_ms_lim")
+sm = body(pend, "if (g_perf.summary)")
+if "ps_format_area_marker(" not in pend:
+    fails.append("R5-3: perf_present_end prints no area-change marker (ps_format_area_marker)")
+elif (fm and "ps_format_area_marker(" in fm) or (sm and "ps_format_area_marker(" in sm):
+    fails.append("R5-3: the area-change marker is printed only for slow frames or with the summary")
+elif not re.search(r"if \(fr\.flags & PF_A\)", pend):
+    fails.append("R5-3: the area-change marker must print on the frame's A flag")
+
 # R4-3: no event pump inside an open gfx_wait scope (an os.c wait reached from the pump would be counted twice)
 n = 0
 for r in re.finditer(r"albw_perf_scope_begin\(PS_GFX_WAIT\);(.*?)albw_perf_scope_end\(PS_GFX_WAIT\);", gfx, re.S):

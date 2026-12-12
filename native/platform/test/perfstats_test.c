@@ -729,6 +729,21 @@ static void test_strings(void) {
            "blocked 0.00; game 4.00) wait 36.00 (swap 30.00 pace 1.00 other 5.00) | top swap 30.00 | none | "
            "tex 0 shader 0c/0b | romfs 0 0KB 0.00 (main 0.00) | texpack_worker 3.25 (parallel) | area - | overlap";
     CHECK(!strcmp(buf, want), "frame-ms 2\n got  %s\n want %s", buf, want);
+    /* review round 5 (finding 3): the area-change marker, printed at every change whatever the frame time */
+    memset(&f, 0, sizeof f);
+    f.frame = 3526; f.frame_ms = 16.6; f.area_prev = PS_AREA(1, 17); f.area = PS_AREA(0, 15); f.flags = PF_A;
+    n = ps_format_area_marker(buf, sizeof buf, &f);
+    CHECK(!strcmp(buf, "perf: area 1:17->0:15 f=3526") && n == (int)strlen(buf), "area marker: %s", buf);
+    f.area_prev = PS_AREA(-1, 300); f.area = PS_AREA(12, -2); f.frame = 2147483647L; f.flags = PF_A | PF_X;
+    n = ps_format_area_marker(buf, sizeof buf, &f);
+    CHECK(!strcmp(buf, "perf: area -1:300->12:-2 f=2147483647") && n == (int)strlen(buf), "area marker 2: %s", buf);
+    f.flags = 0;
+    n = ps_format_area_marker(buf, sizeof buf, &f);
+    CHECK(n == 0 && buf[0] == 0, "no change, no marker: %d '%s'", n, buf);
+    memset(&f, 0, sizeof f);
+    f.frame = 7; f.frame_ms = 40; f.busy_ms = 4; f.wait_ms = 36; f.swap_ms = 30; f.pace_ms = 1;
+    f.cause_ms[PC_WAIT_OTHER] = 5; f.cause_ms[PC_SWAP] = 30; f.cause_ms[PC_PACE] = 1; f.cause_ms[PC_GAME] = 4;
+    f.top = PC_SWAP; f.texpack_worker_ms = 3.25; f.flags = PF_O; f.area_prev = -1; f.area = -1;
     /* the core wait, between pace and other (review round 5) */
     f.wait_ms = 40; f.cause_ms[PC_CORE_WAIT] = 4; f.cause_ms[PC_WAIT_OTHER] = 5; f.frame_ms = 44;
     ps_format_frame_ms(buf, sizeof buf, &f);

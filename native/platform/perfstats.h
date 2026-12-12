@@ -624,6 +624,18 @@ static inline void ps_area_str(char *b, size_t n, int32_t a) {
     if (a == -1) snprintf(b, n, "-");
     else snprintf(b, n, "%d:%d", PS_AREA_COURSE(a), PS_AREA_SCENE(a));
 }
+/* the area-change marker, one line at every frame with flag A whatever its frame time (review round 5): a test
+ * suite windows the frames after it (the hitches come about 135 frames later). Empty (0) without flag A */
+static inline int ps_format_area_marker(char *b, size_t n, const PsFrame *f) {
+    if (!n) return 0;
+    b[0] = 0;
+    if (!(f->flags & PF_A)) return 0;
+    char a0[24], a1[24];
+    ps_area_str(a0, sizeof a0, f->area_prev);
+    ps_area_str(a1, sizeof a1, f->area);
+    int k = snprintf(b, n, "perf: area %s->%s f=%ld", a0, a1, f->frame);
+    return k < 0 ? 0 : k;
+}
 /* the ALBW_FRAME_MS line: render components inclusive and largest first; blocked kinds only when nonzero;
  * then the top cause, the render causes (exclusive, largest first, under 0.05 ms omitted), counts, area */
 static inline int ps_format_frame_ms(char *b, size_t n, const PsFrame *f) {

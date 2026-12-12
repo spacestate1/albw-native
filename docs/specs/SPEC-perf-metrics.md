@@ -451,6 +451,19 @@ are listed. In the `wait` part, `core_wait` and `other` appear only when nonzero
 `wait 20.97 (swap 0.03 pace 16.32 core_wait 4.62)`. `0c/1b` = compiled / binary-loaded. Capped at 1000 lines per session, then one
 `frame-ms: further lines suppressed`.
 
+**Area-change marker** (review round 5): whenever a frame's area differs from the last known one (flag
+`A`; both known), one line, whatever that frame's time and whether it is excluded:
+
+```
+perf: area 1:17->0:15 f=3526
+```
+
+`course:scene` before and after (4.3), and the present's `f`. It prints when `ALBW_PERF` is not 0 or
+`ALBW_FRAME_MS` is set, is not counted against the `frame-ms:` cap, and carries no path or name. The
+transition's hitches come about 135 frames after the change, so a suite finds them by windowing the
+`frame-ms:` lines (or CSV rows) after each marker; the `area A->B` tag at the end of a `frame-ms:` line
+appears only when the change frame is itself slow. The summary regex (`^perf: t=`) does not match it.
+
 **Frame log CSV** (`ALBW_FRAME_LOG=<path>`): opened once in **append** mode (Reset game re-execs
 with the same environment, `plat_restart`; each session starts with its own two header lines),
 `setvbuf` full buffering (64 KB), flushed at each window close. `plat_shutdown()` writes any
@@ -554,7 +567,7 @@ different model family, both families recorded in the merge basis.
 
 | Phase | PR content | Acceptance |
 |---|---|---|
-| **1a** (items 1, 3) | `native/platform/perfstats.h` (pure math, formatting, and the frame-record / discontinuity / window state machine); `native/platform/perf.c` (`#include`d in `platform.c`; thin glue: clocks, hooks, output); scope stack; scopes in `gfx.c`, `render.c`, `platform.c`; `os.c` main-thread waits; `texpack.c` / `fs.c` counters; `shader_note` helper; `frame_ms_trace` removed; `albw_perf_discontinuity` in `pace_restart`; `albw_perf_ss_saved` from `albw_ss_committed`; reset in `plat_ss_loaded`; total line in `plat_shutdown`; README env rows; `perfstats_test.c` | Host tests green (gates above); headless smoke shows at least one `perf:` line matching the regex; a dev run with `ALBW_ROUTE='...;quit'` shows a `perf: total` line; a forced hitch (`ALBW_NO_ASYNC_TEXPACK=1` with an HD pack) yields a `frame-ms:` line whose `top` is `texpack_sync`; in separate-window mode `swap0` appears and `game` does not absorb it; `ALBW_PERF=0` prints no `perf:` line; throughput A/B within budget |
+| **1a** (items 1, 3) | `native/platform/perfstats.h` (pure math, formatting, and the frame-record / discontinuity / window state machine); `native/platform/perf.c` (`#include`d in `platform.c`; thin glue: clocks, hooks, output); scope stack; scopes in `gfx.c`, `render.c`, `platform.c`; `os.c` main-thread waits; `texpack.c` / `fs.c` counters; `shader_note` helper; `frame_ms_trace` removed; `albw_perf_discontinuity` in `pace_restart`; `albw_perf_ss_saved` from `albw_ss_committed`; reset in `plat_ss_loaded`; total line in `plat_shutdown`; README env rows; `perfstats_test.c` | Host tests green (gates above); headless smoke shows at least one `perf:` line matching the regex; a dev run with `ALBW_ROUTE='...;quit'` shows a `perf: total` line; a forced hitch (`ALBW_NO_ASYNC_TEXPACK=1` with an HD pack) yields a `frame-ms:` line whose `top` is `texpack_sync`; in separate-window mode `swap0` appears and `game` does not absorb it; `ALBW_PERF=0` (without `ALBW_FRAME_MS`) prints no `perf:` line; throughput A/B within budget |
 | **1b** (item 2) | `ALBW_FRAME_LOG` CSV writer (append, percent-encoded header, drain in `plat_shutdown`), with the GPU and latency columns reserved | The CSV row count equals the included plus excluded presents; every row has 43 fields; a Reset game run yields two sessions in one file |
 | **2** (item 4) | latency markers in `plat_poll`, `albw_perf_pad_read(hold)` (called after the `hid_input_blocked()` clear, `services.c:879`); latency columns; `lat50` / `lat95` | Scripted `ALBW_ROUTE 'press A'` rows show `lat_src=script` and `lat_frames` of 1 or more; on a manual keyboard run, `lat_ms` is no more than `frame_ms * 3` at p95 |
 | **3** (item 5) | `igl_*` timer queries in `native/render` (new `gputime.c` or inside `render.c`); the 4-present row delay; GPU columns; the `gpu:` line | No GL errors (`gl_err_drain` clean); interp telemetry and capture eligibility unchanged with `ALBW_GPU_TIMING=1` (interp counters equal on the same replay); GLES build compiles and leaves the columns empty; `gpu=sw` under llvmpipe |

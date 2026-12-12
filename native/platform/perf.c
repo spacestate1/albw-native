@@ -7,6 +7,7 @@
  *   ALBW_PERF=0|1|2        summary off / on (default; printed per the D3 policy) / every window
  *   ALBW_PERF_INTERVAL=<s> summary window, whole seconds 1..3600 (default 10)
  *   ALBW_FRAME_MS=<ms>     a "frame-ms:" breakdown for every frame longer than that (at most 1000 lines)
+ * With either on, a "perf: area A->B f=N" marker at every area change.
  *
  * Hooks run on the main/GL thread only (the one that ran plat_init; any other caller is ignored). With
  * ALBW_PERF=0 and no ALBW_FRAME_MS every hook returns on one static flag. */
@@ -199,6 +200,10 @@ static void perf_present_end(uint64_t t) {
     ps_frame_present(&g_pf, g_perf.t_pres, &in, &fr);
     ps_frame_swapped(&g_pf, t);
     char line[512];
+    if (fr.flags & PF_A) {   /* every area change, whatever the frame time: a suite windows the frames after it */
+        ps_format_area_marker(line, sizeof line, &fr);
+        fprintf(stderr, "%s\n", line);
+    }
     if (g_perf.frame_ms_lim >= 0 && !(fr.flags & PF_X) && fr.frame_ms > (double)g_perf.frame_ms_lim) {
         if (g_perf.fm_lines < PERF_FRAME_MS_LINES) {
             ps_format_frame_ms(line, sizeof line, &fr);
