@@ -42,3 +42,9 @@ Keep these repository-specific rules in mind when modifying native C code, decom
   - `AbstractMonkey/albw-native-dev` is the private fork. It mirrors `spacestate1/albw-native` `master`: after merges, fast-forward it (never force-push), and use it for private experiments that should not be public.
   - `AbstractMonkey/albw-native` is the public fork. It's no longer needed for upstream PRs, because branches now go to `spacestate1/albw-native` directly.
   - Remote names differ between checkouts (a Windows checkout's `origin` may be `spacestate1/albw-native`). Check `git remote -v` before pushing, and go by the repo URL rather than the remote name.
+
+## 8. Releases (`tools/release.sh`, `.claude/skills/release/`)
+- Cut releases with the `release` skill. [docs/specs/SPEC-release-flow.md](docs/specs/SPEC-release-flow.md) explains the design.
+- `tools/release.sh X.Y.Z` (WSL release checkout `/root/albw-release`, clean `origin/master`) builds with the pinned LLVM (`tools/llvm_version`, which CI also uses), runs the host tests, packages both builds and smoke-tests the shipped AppImage. Any failure stops the release.
+- **The smoke test runs the unmodified shipped files.** `tools/smoke_release.sh` covers the x11, #81 wayland-fallback, #82 steam-overlay and gamescope scenarios under xvfb + llvmpipe. `tools/smoke_release_windows.ps1` runs the zip on the host GPU and refuses while any `ALBW*` process runs. Don't add game-code hooks for them; they use only existing switches (`ALBW_SHOT`, isolation variables).
+- Draft releases only. Tagging, publishing and issue replies wait for Sean's go-ahead.
