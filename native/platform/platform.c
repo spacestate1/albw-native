@@ -3110,12 +3110,21 @@ static void plat_composite(const Layout *l) {
  * menu_run, which calls pace_to too, is inlined into plat_end_frame: every helper below stays out of it. */
 
 /* settings (environment, read once by the pacer's first call) */
-static struct { int init, legacy, low_latency, trace; uint64_t spin_ns; } g_pcfg;
+static struct { int init, legacy, low_latency, trace, late_now; uint64_t spin_ns; } g_pcfg;
 static __attribute__((noinline)) void pace_cfg_load(void) {
     g_pcfg.legacy = pace_env_flag(getenv("ALBW_PACING_LEGACY"), 0);
     g_pcfg.low_latency = pace_env_flag(getenv("ALBW_LOW_LATENCY"), 1);
     g_pcfg.trace = pace_env_flag(getenv("ALBW_PACE_TRACE"), 0);
     g_pcfg.spin_ns = (uint64_t)pace_parse_spin_us(getenv("ALBW_PACE_SPIN_US")) * 1000u;
+    /* ALBW_PACE_LATE_NOW: a late frame (software pacer) is shown at once instead of waiting for the next
+     * vblank of the 60 Hz grid. On by default on Android only: its panels (90 / 120 Hz) give no 60 Hz vblank
+     * to wait for, and a phone that needs 20 ms for a busy frame then runs at ~50 fps, not a locked 30
+     * (half-speed movement). Frames that make the deadline are paced on the grid as before. */
+#ifdef ALBW_ANDROID
+    g_pcfg.late_now = pace_env_flag(getenv("ALBW_PACE_LATE_NOW"), 1);
+#else
+    g_pcfg.late_now = pace_env_flag(getenv("ALBW_PACE_LATE_NOW"), 0);
+#endif
     g_pcfg.init = 1;
     if (g_pcfg.legacy) fprintf(stderr, "platform: pacing: legacy (ALBW_PACING_LEGACY): no late start\n");
     else if (!g_pcfg.low_latency) fprintf(stderr, "platform: pacing: no late start (ALBW_LOW_LATENCY=0)\n");
@@ -3208,7 +3217,12 @@ static __attribute__((noinline)) void pace_lock_commit(void) {
 /* the software pacer: to the next vblank on the grid */
 static __attribute__((noinline)) void pace_soft(int speed) {
     uint64_t t = clk_write_begin();
-    uint64_t target = pace_soft_step(&g_clk, &g_clk_frame, t, speed, NULL);
+    int ev = PACE_SOFT_WAIT;
+    uint64_t target = pace_soft_step(&g_clk, &g_clk_frame, t, speed, &ev);
+    if (ev == PACE_SOFT_LATE && g_pcfg.late_now) {   /* the vblank that just passed is this frame's: no wait */
+        g_clk_frame = pace_clock_count(&g_clk, t);
+        target = 0;
+    }
     clk_write_end();
     if (target) pace_sleep_until(target);
 }
