@@ -967,7 +967,9 @@ static inline int albw_upd_notice_state(const char *latest, const char *cur, con
 /* All of these are cheap and never block on the network: they read update.cache at most every
  * UPDATE_UI_POLL_SECONDS (a stat, and a read when it changed). */
 #define UPDATE_UI_POLL_SECONDS 2
-#define ALBW_UPD_TOAST_SECONDS 12   /* the title toast's life per launch and version (SPEC D1) */
+/* the title toast's life per launch and version, in drawn frames: 12 s at the game's 60 Hz (SPEC D1). Frames,
+ * not seconds, so a slow boot or a loading stall does not use it up before the title shows */
+#define ALBW_UPD_TOAST_FRAMES 720
 
 /* Where to look and which version is running. NULLs: the config dir from XDG_CONFIG_HOME / HOME,
  * the version from ALBW_VERSION. Optional: the first poll does it with the NULL defaults. */
@@ -1006,9 +1008,9 @@ const char *update_ui_startup_status(void);
 /* the value of Esc > Support > Update status: "v0.2.29 available (Enter: release notes)",
  * "Up to date (latest 0.2.28)", "Not checked yet (Enter: releases)", ... */
 void update_ui_status_text(char *buf, size_t n);
-/* the title toast; call only while the title screen shows: 1 and "Update v0.2.29 is out - open the menu
- * (Esc / L3) > Support" for ALBW_UPD_TOAST_SECONDS from the first call per launch and version, while the
- * notice state is SHOW; 0 otherwise */
+/* the title toast; call once per drawn frame, only while the title screen shows: 1 and "Update v0.2.29 is out
+ * - open the menu (Esc / L3) > Support" for the first ALBW_UPD_TOAST_FRAMES calls per launch and version,
+ * while the notice state is SHOW; 0 otherwise */
 int update_ui_banner_text(char *buf, size_t n);
 /* open the release page (the cached URL, else .../releases/latest) after checking it starts with
  * ALBW_UPD_REPO_URL: 0 opened, -1 refused (bad URL), -2 the system could not open it */

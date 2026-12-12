@@ -2714,6 +2714,7 @@ static void menu_update_opened(void) {
 static MENU_NOINLINE void menu_update_banner(GLuint fbo, const Layout *l) {
     char txt[96];
     static int status_shown;
+    static uint64_t status_until_ns;   /* the startup status toast is up until then: the update toast waits */
     if (fbo != 0) return;
     update_ui_confirm_boot();
     if (!status_shown) {   /* after an update or a rollback: what the launcher did (SPEC-update-flow 5.2) */
@@ -2722,10 +2723,12 @@ static MENU_NOINLINE void menu_update_banner(GLuint fbo, const Layout *l) {
         if (kind) {
             ui_osd_toast(kind == 1 ? "Update" : "Update problem", update_ui_startup_status(), kind == 1 ? 1 : 2, 8000);
             fprintf(stderr, "update: %s\n", update_ui_startup_status());
+            status_until_ns = plat_ticks_ns() + 8000000000ull;
         }
     }
     if (g_menu_open || !l->visible[SCREEN_TOP]) return;
     menu_update_sync();
+    if (status_until_ns && plat_ticks_ns() < status_until_ns) return;   /* the same place on screen */
     if (!at_title() || !update_ui_banner_text(txt, sizeof txt)) return;
     g_upd_toast_drawn_ns = plat_ticks_ns();
     menu_gl_init();

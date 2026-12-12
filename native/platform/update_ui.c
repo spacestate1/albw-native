@@ -43,7 +43,7 @@ static struct {
     AlbwUpdRelease ai;                  /* AppImage asset from update.release.json, for the cached tag */
     int have_ai;
     char toast_ver[ALBW_UPD_VER_MAX];   /* the version the toast ran for this launch */
-    long long toast_start;              /* 0 = not shown yet */
+    int toast_frames;                   /* frames the toast was drawn for (0 = not shown yet) */
     int toast_done;
     char err[160];
     char status[160];
@@ -131,7 +131,7 @@ void update_ui_init(const char *cfg_dir, const char *cur_ver) {
     g_upd.last_poll = g_upd.last_read = 0;
     g_upd.mtime = g_upd.size = -1;
     g_upd.toast_ver[0] = 0;
-    g_upd.toast_start = 0;
+    g_upd.toast_frames = 0;
     g_upd.toast_done = 0;
     update_ui_load_prefs();
     update_ui_capture_status();
@@ -252,7 +252,7 @@ int update_ui_skip(int on) {
 
 void update_ui_toast_end(void) {
     update_ui_ensure();
-    if (g_upd.toast_start) g_upd.toast_done = 1;
+    if (g_upd.toast_frames) g_upd.toast_done = 1;
 }
 
 int update_ui_can_install(void) {
@@ -351,18 +351,17 @@ int update_ui_banner_text(char *buf, size_t n) {
     char v[ALBW_UPD_VER_MAX + 2];
     if (buf && n) buf[0] = 0;
     if (update_ui_notice_state() != ALBW_UPD_NOTICE_SHOW || !update_ui_available(v, sizeof v)) return 0;
-    long long now = update_ui_now();
     if (!albw_upd_streq(g_upd.toast_ver, g_upd.cache.latest_ver)) {   /* a (newer) version: a toast of its own */
         albw_upd_copy(g_upd.toast_ver, sizeof g_upd.toast_ver, g_upd.cache.latest_ver);
-        g_upd.toast_start = 0;
+        g_upd.toast_frames = 0;
         g_upd.toast_done = 0;
     }
     if (g_upd.toast_done) return 0;
-    if (!g_upd.toast_start) g_upd.toast_start = now ? now : 1;
-    if (now < g_upd.toast_start || now - g_upd.toast_start >= ALBW_UPD_TOAST_SECONDS) {
+    if (g_upd.toast_frames >= ALBW_UPD_TOAST_FRAMES) {
         g_upd.toast_done = 1;
         return 0;
     }
+    g_upd.toast_frames++;
     if (buf && n) snprintf(buf, n, "Update %s is out - open the menu (Esc / L3) > Support", v);
     return 1;
 }
