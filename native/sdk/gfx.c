@@ -89,6 +89,7 @@
 
 #include "../platform/platform.h"
 #include "../platform/pacing.h"   /* the 60 Hz master clock (vcount / wait_vblank_paced) */
+#include "../platform/perf.h"     /* perf metrics scopes (render.c has the weak defaults; main thread only) */
 #include "../render/render.h"
 #include "../runtime/runtime.h"
 #include "../include/gptr.h" /* ALBW_GP: game pointer words (x86-64 low-4GB build) */
@@ -364,6 +365,7 @@ static void pump(bool force) {
 
 /* GL thread, lock NOT held (plat_end_frame sleeps for the 60 Hz pacing) */
 static void present_now(float shown[2][4], const void *const shown_mem[2]) {
+    albw_perf_scope_begin(PS_SCANOUT);
     for (int s = 0; s < 2; s++) {
         plat_begin_screen(s);
         if (render_scanout(s, shown_mem[s])) continue; /* the GL image of the display buffer */
@@ -372,8 +374,11 @@ static void present_now(float shown[2][4], const void *const shown_mem[2]) {
         glClearColor(shown[s][0], shown[s][1], shown[s][2], 1.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
     }
+    albw_perf_scope_end(PS_SCANOUT);
     plat_end_frame();
+    albw_perf_scope_begin(PS_FRAME_END);   /* runs after the swap and pacing: part of the next frame */
     render_frame_end();
+    albw_perf_scope_end(PS_FRAME_END);
     G.presents++;
     { /* debug: ALBW_FRAME_TRACE=1: per present, the work since the last one and the shown buffers */
         static int ft = -1;
@@ -584,7 +589,15 @@ static void texture_copy(uintptr_t src, uintptr_t dst, uint32_t size, uint32_t s
     }
 }
 
+static void exec_request_body(CmdList *l, const Request *r);
+/* perf metrics: one render exec scope per request that renders (DMA and L2B are not timed) */
 static void exec_request(CmdList *l, const Request *r) {
+    if (r->type == RQ_DMA || r->type == RQ_L2B) { exec_request_body(l, r); return; }
+    albw_perf_scope_begin(PS_EXEC);
+    exec_request_body(l, r);
+    albw_perf_scope_end(PS_EXEC);
+}
+static void exec_request_body(CmdList *l, const Request *r) {
     switch (r->type) {
     case RQ_DMA:
         if (r->u.dma.src && r->u.dma.dst && r->u.dma.size) {
@@ -1669,13 +1682,15 @@ static __attribute__((used, noinline)) void wait_vblank(void) {
     if (on_gl_thread()) present_maybe(); /* a swapped frame is shown at this vblank (SwapBuffers) */
     uint64_t t = now_ns() - g_t0;
     uint64_t next = (t / VBLANK_NS + 1) * VBLANK_NS;
+    albw_perf_scope_begin(PS_GFX_WAIT);   /* perf: blocked (the main thread's only; others are ignored) */
     for (;;) {
         pump(false);
         t = now_ns() - g_t0;
-        if (t >= next) return;
+        if (t >= next) break;
         uint64_t left = next - t;
         sleep_ns(left < PUMP_NS ? left : PUMP_NS);
     }
+    albw_perf_scope_end(PS_GFX_WAIT);
 }
 
 /* present_maybe, and whether it presented: plat_end_frame ran (and paced the frame). GL thread only
@@ -1699,12 +1714,14 @@ static __attribute__((noinline)) void wait_vblank_paced(void) {
     }
     if (on_gl_thread() && present_maybe_ret()) return;
     uint64_t n = vbl_count();
+    albw_perf_scope_begin(PS_GFX_WAIT);   /* perf: blocked (the main thread's only; others are ignored) */
     for (;;) {
         pump(false);
         uint64_t left = vbl_until(n);
-        if (!left) return;
+        if (!left) break;
         sleep_ns(left < PUMP_NS ? left : PUMP_NS);
     }
+    albw_perf_scope_end(PS_GFX_WAIT);
 }
 
 /* USA 005FF6E4  nngxCheckVSync(display) -> vblank counter of 0x400 / 0x401 (0x402: the older of
