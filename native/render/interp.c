@@ -1115,7 +1115,10 @@ int interp_debug_frame_info(int which, InterpFrameInfo *out) {
 #include <unistd.h>
 
 static InterpProducerStats g_prod;
-static uint64_t g_cfg_ev[INTERP_CFG_EVENT_COUNT];   /* any thread: __atomic */
+static uint32_t g_cfg_ev[INTERP_CFG_EVENT_COUNT];   /* any thread: __atomic (a debug count: may wrap) */
+/* cross-thread counters are 32-bit (docs/specs/SPEC-perf-metrics.md 3.5: a 64-bit __atomic_* is a libatomic call the
+   Windows loader does not provide wherever the compiler does not inline it) */
+_Static_assert(sizeof g_cfg_ev[0] == 4, "g_cfg_ev: 32-bit atomics only");
 static int g_force_verify = -1, g_force_probe = -1;
 static FILE *g_hash_fp;
 static int g_hash_failed;
