@@ -191,12 +191,17 @@ static void test_toast_and_dismiss(void) {
     g_now = 1765000000LL;
     fresh("0.5.0");
     CHECK(update_ui_notice_state() == ALBW_UPD_NOTICE_SHOW);
-    /* shown for 12 s from its first frame, then gone for this launch */
+    /* shown for 720 drawn frames (12 s at the game's 60 Hz), then gone for this launch. Frames, not
+       seconds: a slow boot or a loading stall (the clock jumping while nothing is drawn) does not use
+       it up before the player sees the title (found by the headless run under llvmpipe) */
     CHECK(update_ui_banner_text(s, sizeof s) == 1);
     CHECK_STR(s, "Update v0.6.0 is out - open the menu (Esc / L3) > Support");
-    g_now += ALBW_UPD_TOAST_SECONDS - 1;
-    CHECK(update_ui_banner_text(s, sizeof s) == 1);
-    g_now += 1;
+    g_now += 3600;   /* a long stall after the first frame */
+    {
+        int shown = 1;
+        for (int f = 2; f <= 720; f++) shown &= update_ui_banner_text(s, sizeof s) == 1;
+        CHECK(shown);
+    }
     CHECK(update_ui_banner_text(s, sizeof s) == 0 && !s[0]);
     g_now += 3600;
     CHECK(update_ui_banner_text(s, sizeof s) == 0);
