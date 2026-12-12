@@ -458,6 +458,9 @@ suite_render_standalone() {
             native/render/fogcmd.c native/render/test/fogcmd_test.c -o "$TMP/fogcmd_test$m" || return 1
         "$TMP/fogcmd_test$m" || return 1
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -fno-strict-aliasing \
+            native/render/test/fraglight_lut_test.c -lm -o "$TMP/fraglight_lut_test$m" || return 1
+        "$TMP/fraglight_lut_test$m" || return 1
+        clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -fno-strict-aliasing \
             native/render/texpack.c native/render/cityhash.c native/render/test/texpack_async_test.c \
             -lm -lpthread -o "$TMP/texpack_async_test$m" || return 1
         "$TMP/texpack_async_test$m" || return 1
@@ -899,7 +902,7 @@ suite_lms() {
 
 run_suite "check_arm_ptrs" suite_arm_ptrs
 run_suite "scripts_and_metadata" suite_scripts_and_metadata
-run_suite "render_standalone (spec_key, prog_cache, fogcmd, render_shadow, interp_sandbox, texpack_async)" suite_render_standalone
+run_suite "render_standalone (spec_key, prog_cache, fogcmd, fraglight_lut, render_shadow, interp_sandbox, texpack_async)" suite_render_standalone
 run_suite "platform_standalone (render_early, pacing, perfstats, update_ui, update_install, rumble, readback)" suite_platform_standalone
 run_suite "linux_launch (GL symbol export / LD_PRELOAD interposition #82, video driver retry #81)" suite_linux_launch
 run_suite "layout (layout.cfg, window geometry)" suite_layout
