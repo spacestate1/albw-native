@@ -2,6 +2,9 @@
  * (vtable EU 006DE858; native/PAINTING.md "Render textures in main memory").
  *
  *   (rt, cpu) -> the end pointer of the last CPU clear (the ARM tail-calls memset / memclr), else 0.
+ *   The GPU pass knowingly differs: the ARM tail-calls 003CB5F0 there too and hands back whatever
+ *   it leaves in r0, but 003CB5F0 returns nothing (void here), so the port returns 0. Both callers
+ *   (002C30E8, 002C2FFC) call virtual +0x10 as a statement and ignore the value.
  *   Nothing while flag 0x20000000 of +0x188 is set. Else the clear colour
  *   (+0x88, 16 bytes) is copied to the colour buffer's clear value (+0x4C), then:
  *     cpu == 0 (the render-texture pass 002C30E8, once per texture and frame): GPU MemoryFill
