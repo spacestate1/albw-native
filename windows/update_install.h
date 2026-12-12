@@ -1432,8 +1432,8 @@ static int albw_win_upd_check_writable(const char *exe_dir) {
     for (unsigned n = 0; n < 64 && h == INVALID_HANDLE_VALUE; n++) {
         snprintf(probe, sizeof probe, "%s/.update-write-test-%lu-%u.tmp", exe_dir,
                  (unsigned long)GetCurrentProcessId(), n);
-        h = CreateFileA(probe, GENERIC_WRITE, 0, NULL, CREATE_NEW,
-                        FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+        h = CreateFileA(probe, GENERIC_WRITE, 0, NULL, CREATE_NEW,   /* a link at the name counts as taken */
+                        FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
         if (h == INVALID_HANDLE_VALUE && GetLastError() != ERROR_FILE_EXISTS) return -1;
     }
     if (h == INVALID_HANDLE_VALUE) return -1;
