@@ -9,7 +9,7 @@
 #include "gameplay.h"
 #include "lowmem.h"
 
-uint32_t func_002FF4C0(uint32_t rt, uint32_t cpu);
+uint32_t func_002FF4C0(uint32_t rt, int32_t cpu);
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
 
@@ -17,8 +17,15 @@ static int fails;
 void *func_0010E3C4(void *dst, const void *src, uint32_t n) { memcpy(dst, src, n); return dst; }
 void *func_001164C4(void *dst, uint32_t n, int32_t c) { memset(dst, c & 0xFF, n); return (char *)dst + n; }
 void *func_001164F4(void *dst, uint32_t n) { memset(dst, 0, n); return (char *)dst + n; }
-static int nfill, fill_mode; static uint32_t fill_obj;
-void func_003CB5F0(uint32_t obj, uint32_t mode, int32_t flush) { nfill++; fill_mode = (int)mode; fill_obj = obj; }
+/* MemoryFill helper: it reads the clear values from the colour buffer object during the call
+ * (+0x10 = rt +0x4C colour, +0x34 = rt +0x70 depth), so they are captured here, not afterwards */
+static int nfill, fill_mode; static uint32_t *fill_obj;
+static uint32_t fill_clear[4]; static float fill_depth;
+void func_003CB5F0(uint32_t *obj, uint32_t mode, int32_t flush) {
+    nfill++; fill_mode = (int)mode; fill_obj = obj;
+    memcpy(fill_clear, (char *)obj + 0x10, sizeof fill_clear);
+    memcpy(&fill_depth, (char *)obj + 0x34, sizeof fill_depth);
+}
 /* the renderer hook (sdk/gfx.c) */
 static struct { uint32_t start, size, value; int bits; } gl[4];
 static int ngl;
@@ -41,7 +48,8 @@ static void reset(uint32_t flags) {
     for (int i = 0; i < 4; i++) FLD(rt, 0x88 + 4 * i, uint32_t) = 0x11111111u * (uint32_t)(i + 1);   /* clear colour */
     memset(color, 0x5A, W * H * 4);
     memset(depth, 0x33, W * H * 2);
-    nfill = 0; ngl = 0; fill_mode = -1;
+    nfill = 0; ngl = 0; fill_mode = -1; fill_obj = NULL;
+    memset(fill_clear, 0, sizeof fill_clear); fill_depth = 0.0f;
 }
 static int all(const char *p, size_t n, unsigned char v) {
     for (size_t i = 0; i < n; i++) if ((unsigned char)p[i] != v) return 0;
@@ -60,12 +68,15 @@ int main(void) {
 
     /* GPU pass: MemoryFill of what is in VRAM; the clear colour is copied first */
     reset(CV | DV); func_002FF4C0(a, 0);
-    CHECK(nfill == 1 && fill_mode == 3 && fill_obj == a + 0x3C && ngl == 0);
+    CHECK(nfill == 1 && fill_mode == 3 && fill_obj == (uint32_t *)(rt + 0x3C) && ngl == 0);
     CHECK(FLD(rt, 0x4C, uint32_t) == 0x11111111u && FLD(rt, 0x58, uint32_t) == 0x44444444u);
+    CHECK(fill_clear[0] == 0x11111111u && fill_clear[3] == 0x44444444u);   /* copied BEFORE the fill */
     reset(CV); func_002FF4C0(a, 0);   /* Yuga Ganon's texture: colour only */
     CHECK(nfill == 1 && fill_mode == 1 && ngl == 0 && all(depth, W * H * 2, 0x33));
+    CHECK(fill_clear[0] == 0x11111111u && fill_clear[3] == 0x44444444u);
     reset(DV); func_002FF4C0(a, 0);
     CHECK(nfill == 1 && fill_mode == 2 && FLD(rt, 0x70, float) == 1.0f && ngl == 0);
+    CHECK(fill_depth == 1.0f && fill_clear[0] == 0x11111111u);   /* depth 1.0 set BEFORE the fill */
     reset(0); func_002FF4C0(a, 0);
     CHECK(nfill == 0 && ngl == 0);
 
