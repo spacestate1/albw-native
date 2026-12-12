@@ -4501,6 +4501,7 @@ static void ps_case(void (*fn)(void), const char *name);
 static void oversized_index_case(void);
 static void midraw_wrap_case(void);
 static void huge_count_case(void);
+static void capture_vtx_plan_drop_case(void);
 static void interleaved_big_case(void);
 static void unmap_false_midraw_case(void);
 static int run_suite(void) {
@@ -4606,6 +4607,7 @@ static int run_suite(void) {
     ps_case(oversized_index_case, "oversized indexed draw");   /* forks */
     ps_case(midraw_wrap_case, "stream wrap inside a draw");
     ps_case(huge_count_case, "vertex count that overflows 32-bit sizes");
+    ps_case(capture_vtx_plan_drop_case, "a vertex range dropped inside a capture window fails it");
     ps_case(interleaved_big_case, "a large interleaved draw is one upload");   /* the desktop default path too */
     ps_case(unmap_false_midraw_case, "stream store lost between two uploads of a draw");
 
@@ -4844,6 +4846,44 @@ static void ps_sync_failure(int how) {
     CHECK(g_immutable_respecs == 0);
     CHECK(g_gl_error == 0);                    /* the failure's GL error is taken, not left for the next bracket */
 }
+/* #104 over #130: every path where #130 drops a draw or retires the persistent rings without a GL command saying
+   so fails an open frame-interpolation capture window (gl_fault_note), as a GL error inside the window does. A
+   window is opened by hand (render_cap_entry .. render_cap_end set and take these two in the real loop) */
+static void cap_window_open(void) { g_gl_err_window = 1; g_gl_err_seen = 0; }
+static unsigned cap_window_close(void) { unsigned seen = g_gl_err_seen; g_gl_err_window = 0; g_gl_err_seen = 0; return seen; }
+/* ps_reserve: a draw whose own uploads lap the ring is dropped. A draw that fits, in the same window, is not a fault */
+static void pst_capture_drop_larger_than_ring(void) {
+    g_ps_lag = 1;
+    ps_target();
+    ps_small_draw();
+    cap_window_open();
+    ps_small_draw();
+    CHECK(cap_window_close() == 0);
+    unsigned d0 = g_draws;
+    cap_window_open();
+    ps_big_geometry();
+    render_draw(RPRIM_TRIANGLES, 0, PS_NV);   /* 3 + 4 + 2 MiB into the 8 MiB ring: dropped */
+    CHECK(cap_window_close() == 1);
+    CHECK(g_draws == d0);
+    CHECK(g_gl_error == 0);
+}
+/* ps_retire on a fence that never signals, the old store unmapped fine (no GL error, no GL_FALSE): the rings are
+   retired and the draw being set up is dropped - still a failure of an open capture */
+static void pst_capture_stuck_fence_retire(void) {
+    g_ps_lag = 1;
+    ps_target();
+    ps_big_geometry();
+    render_draw(RPRIM_TRIANGLES, 0, 180000);   /* D1: segments 0..3 */
+    ps_small_draw();                           /* D2 */
+    g_ps_stuck = 1;
+    cap_window_open();
+    ps_big_geometry();
+    render_draw(RPRIM_TRIANGLES, 3, 165000);   /* D3 wraps onto segment 0, whose fence never signals */
+    g_ps_stuck = 0;
+    CHECK(cap_window_close() == 1);
+    CHECK(ps_mapped() == 0);                   /* retired */
+    CHECK(g_gl_error == 0);
+}
 static void pst_null_fence(void) { ps_sync_failure(0); }
 static void pst_wait_failed(void) { ps_sync_failure(1); }
 static void pst_stuck_fence(void) { ps_sync_failure(2); }
@@ -4902,6 +4942,18 @@ static void midraw_wrap_case(void) {
 /* Codex 4 (32-bit builds): a vertex count whose byte spans overflow size_t (2^30 + 1 vertices of 12, 16 and 8
    bytes: 12, 16 and 8 bytes mod 2^32) passed the size limit, one vertex went up and the draw was issued with the
    whole count */
+/* vtx_plan: a vertex range too large for the stream buffer is dropped before any GL command (every profile) */
+static void capture_vtx_plan_drop_case(void) {
+    ps_target();
+    ps_small_draw();
+    unsigned d0 = g_draws;
+    g_gl_err_window = 1; g_gl_err_seen = 0;
+    render_draw(RPRIM_TRIANGLES, 0, 0x40000001u);
+    CHECK(g_gl_err_seen == 1);
+    g_gl_err_window = 0; g_gl_err_seen = 0;
+    CHECK(g_draws == d0);
+    CHECK(g_gl_error == 0);
+}
 static void huge_count_case(void) {
     ps_target();
     ps_small_draw();
@@ -5008,6 +5060,9 @@ static int run_persist_suite(void) {
     ps_case(pst_null_fence, "sync failure: no sync object");
     ps_case(pst_wait_failed, "sync failure: GL_WAIT_FAILED");
     ps_case(pst_stuck_fence, "sync failure: a fence that never signals");
+    ps_case(pst_capture_drop_larger_than_ring, "a draw larger than the ring inside a capture window fails it");
+    ps_case(pst_capture_stuck_fence_retire, "a retire inside a capture window fails it");
+    ps_case(capture_vtx_plan_drop_case, "a vertex range dropped inside a capture window fails it");
     ps_case(pst_fitting_draw_wraps_first, "a draw that fits wraps before its first group");
     ps_case(midraw_wrap_case, "stream wrap inside a draw");
     ps_case(huge_count_case, "vertex count that overflows 32-bit sizes");

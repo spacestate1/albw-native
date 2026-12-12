@@ -4633,6 +4633,9 @@ static void ps_retire_ring(GLenum target, GLuint *buf, size_t cap, PStream *ps, 
  * pointers in the old buffers: its caller drops it. Happens once (the rings are gone afterwards). */
 static void ps_retire(const char *why) {
     rlog("GL: persistent vertex streaming given up (%s): map per upload", why);
+    /* the rings are replaced mid-frame and the draw being set up may be dropped, with no GL error to say so:
+       inside a frame-interpolation capture window a failure of the frame */
+    gl_fault_note();
     ps_retire_ring(GL_ARRAY_BUFFER, &R.vbo, STREAM_BYTES, &g_ps_vbo, &R.vbo_off);
     ps_retire_ring(GL_ELEMENT_ARRAY_BUFFER, &R.ibo, STREAM_BYTES / 4, &g_ps_ibo, &R.ibo_off);
     g_stream_mode = 0;
@@ -4697,6 +4700,7 @@ static bool ps_reserve(PStream *ps, size_t cap, size_t o, size_t n, bool wrapped
        bytes of issued draws like any other, and the writer leaves it and enters it again */
     for (int k = first; k <= last; k++)
         if ((wrapped || k != ps->cur) && (ps->inflight & (1u << k))) {
+            gl_fault_note();   /* dropped without a GL command: inside a capture window a failure of the frame */
             WARN_ONCE("a draw's vertex data is longer than the persistent stream ring (dropped)");
             return false;
         }
@@ -4851,7 +4855,11 @@ static bool draw_setup(uint32_t vmin, uint32_t vmax) {
     g_render_draws++;
     if (!R.cur_fbo) { WARN_ONCE("draw without a render target (dropped)"); return false; }
     VtxPlan pl;
-    if (!vtx_plan(vmax - vmin + 1, &pl)) { WARN_ONCE("vertex range too large for the stream buffer (dropped)"); return false; }
+    if (!vtx_plan(vmax - vmin + 1, &pl)) {
+        gl_fault_note();   /* dropped without a GL command: inside a capture window a failure of the frame */
+        WARN_ONCE("vertex range too large for the stream buffer (dropped)");
+        return false;
+    }
     bool cap = interp_capturing();
     if (cap) rcap_pre_draw();   /* first touches (seed snapshots) before this draw's state is applied */
     if (glshadow_disabled()) { gl_shadow_invalidate_all(); g_gl_rvao_enabled_valid = false; }
