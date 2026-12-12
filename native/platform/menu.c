@@ -53,6 +53,7 @@ static UiRect g_search_pill;   /* header pill, set by menu_draw (0 size: not dra
 static int g_menu_walk_pct;    /* slider mirror of input.cfg walk_speed */
 static int menu_find_item(int mi, int *sec, int *row);
 static MENU_NOINLINE void menu_search_open(int on);
+static MENU_NOINLINE void menu_sync_scroll(void);
 /* the save-state slot card (qol_plat.c): shown in place of the live preview while a slot row is selected */
 static int g_slot_preview_shown;
 static void plat_qol_slot_preview(const UiWorkspaceLayout *wl, int slot, int row);
@@ -832,11 +833,11 @@ static MENU_NOINLINE const char *menu_help(int i) {
     case MI_ABOUT_BUILD: return "Compilation timestamp.";
     case MI_ABOUT_SITE: return "Open the ALBW native port repository on GitHub.";
     case MI_UPD_INSTALL: return "Quit, download the update, check its SHA-256, install it and restart; the previous version is kept as a backup and comes back if the update does not start.";
-    case MI_UPD_GET: return "Open the release page to download the update (this copy cannot update itself: a source build, or a folder it cannot write to).";
+    case MI_UPD_GET: return "Open the release page to download the update (this copy cannot update itself, for example a source build or a folder it cannot write to).";
     case MI_UPD_LATER: return "Hide the title-screen update notice for 24 hours. The update stays here in Support.";
     case MI_UPD_SKIP: return "Hide the title-screen notice for this version; a newer one shows it again. The update stays here in Support.";
     case MI_UPD_STATUS: return "Result of the last update check; Enter opens the release notes on GitHub.";
-    case MI_UPD_CHECK: return "Ask GitHub for a newer release each time the game starts (sends only the game version; GitHub sees your IP address).";
+    case MI_UPD_CHECK: return "Ask GitHub for a newer release each time the game starts. The request carries the game version and the tag of GitHub's last answer (ETag); GitHub also sees your IP address.";
     case MI_WARP_COURSE: return "Developer tool: choose destination course area.";
     case MI_WARP_ROOM: return "Developer tool: choose destination room index.";
     case MI_WARP_GO: return "Developer tool: warp immediately to the selected area and room.";
@@ -1286,6 +1287,18 @@ static int menu_find_item(int mi, int *sec, int *row) {
     return 0;
 }
 
+/* select row `mi` in the current list if it is there (1); rows come and go after Later / Skip (review R7) */
+static int menu_select_mi(int mi) {
+    int ids[UI_MAX_VISIBLE_ROWS];
+    int k = menu_collect_items(g_menu_cur, ids, UI_MAX_VISIBLE_ROWS);
+    for (int j = 0; j < k; j++)
+        if (ids[j] == mi) { g_menu_sel = j; menu_sync_scroll(); return 1; }
+    return 0;
+}
+static void menu_upd_reselect(void) {
+    if (!menu_select_mi(MI_UPD_SKIP) && !menu_select_mi(MI_UPD_INSTALL)) menu_select_mi(MI_UPD_GET);
+}
+
 static MENU_NOINLINE int menu_collect_section(int sec, int *out, int max_n) {
     int n = 0;
 #define ADD(id) do { if (n < max_n) out[n++] = (id); } while (0)
@@ -1330,7 +1343,7 @@ static MENU_NOINLINE int menu_collect_section(int sec, int *out, int max_n) {
             if (update_ui_can_install()) ADD(MI_UPD_INSTALL);
             else ADD(MI_UPD_GET);
             if (ns == ALBW_UPD_NOTICE_SHOW) ADD(MI_UPD_LATER);
-            if (ns == ALBW_UPD_NOTICE_SHOW || ns == ALBW_UPD_NOTICE_SKIPPED) ADD(MI_UPD_SKIP);
+            if (ns != ALBW_UPD_NOTICE_NONE) ADD(MI_UPD_SKIP);   /* also while "later" runs (review R8) */
         }
         ADD(MI_UPD_STATUS); ADD(MI_UPD_CHECK);
         ADD(MI_LOG_COPY); ADD(MI_LOG_FOLDER); ADD(MI_REPORT); ADD(MI_LOG_PATH);
@@ -1550,11 +1563,13 @@ static MENU_NOINLINE void menu_activate(int i, int dir) {
     case MI_UPD_LATER:
         if (update_ui_later() == 0) menu_set_note("The update notice is hidden for 24 hours");
         else menu_set_note("Cannot save the reminder");
+        menu_upd_reselect();
         break;
     case MI_UPD_SKIP: {
         int skipped = update_ui_notice_state() == ALBW_UPD_NOTICE_SKIPPED;
         if (update_ui_skip(!skipped) != 0) menu_set_note("Cannot save the choice");
         else menu_set_note(skipped ? "The update notice is back" : "No notice for this version; a newer one shows it again");
+        menu_upd_reselect();
         break;
     }
     case MI_UPD_CHECK:
@@ -1701,6 +1716,7 @@ static MENU_NOINLINE void menu_wheel_scroll(int by) {
 }
 
 static MENU_NOINLINE void menu_search_open(int on);
+static MENU_NOINLINE void menu_sync_scroll(void);
 static MENU_NOINLINE void menu_search_jump(int mi);
 static MENU_NOINLINE void menu_search_pad(void);
 
