@@ -4169,6 +4169,43 @@ static void pst_full_ring_index_wrap(void) {
     free(idx);
 }
 
+/* #126 review, finding 3: only a fence that signalled (ALREADY_SIGNALED / CONDITION_SATISFIED) lets the writer
+   back into a segment. No sync object, GL_WAIT_FAILED or a fence that never signals within a bounded wait give
+   persistent streaming up: both rings are unmapped and replaced by map-per-upload buffers, nothing is written
+   into the old segment, and drawing goes on. how: 0 null fence, 1 GL_WAIT_FAILED, 2 a fence that never signals */
+static void ps_sync_failure(int how) {
+    g_ps_lag = 1;
+    ps_target();
+    unsigned d0 = g_draws, u0 = g_unmaps;
+    ps_big_geometry();
+    render_draw(RPRIM_TRIANGLES, 0, 180000);   /* D1: segments 0..3 */
+    if (how == 0) g_inject_fence_err = 1;      /* the fence of a segment D1 reads: no sync object */
+    ps_small_draw();                           /* D2 */
+    if (how == 1) g_inject_wait_failed = 1;
+    if (how == 2) g_ps_stuck = 1;
+    ps_big_geometry();
+    /* D3 wraps: its first group (1.98 MB) fits segment 0, which D1 still reads, and is written before any other
+       segment's fence is waited for */
+    render_draw(RPRIM_TRIANGLES, 3, 165000);
+    g_ps_stuck = 0;
+    ps_small_draw();
+    ps_big_geometry();
+    for (int i = 0; i < 4; i++) render_draw(RPRIM_TRIANGLES, 5 + (uint32_t)i, 180000);   /* laps of the new buffer */
+    render_draw_indexed(RPRIM_TRIANGLES, g_idx, 1, 6);
+    ps_small_draw();
+    CHECK(g_ps_races == 0);                    /* D1's bytes were never rewritten under it */
+    CHECK(!g_ps_runaway);                      /* the wait is bounded */
+    CHECK(g_ps_blocking_waits <= 8);
+    CHECK(ps_mapped() == 0);                   /* persistent streaming retired ... */
+    CHECK(g_unmaps > u0);                      /* ... for the map-per-upload path */
+    CHECK(g_draws >= d0 + 9 && g_draws <= d0 + 10);   /* only the draw being set up at the failure may be dropped */
+    CHECK(g_immutable_respecs == 0);
+    CHECK(g_gl_error == 0);                    /* the failure's GL error is taken, not left for the next bracket */
+}
+static void pst_null_fence(void) { ps_sync_failure(0); }
+static void pst_wait_failed(void) { ps_sync_failure(1); }
+static void pst_stuck_fence(void) { ps_sync_failure(2); }
+
 static int run_persist_suite(void) {
     setenv("ALBW_STREAM", "persist", 1);
     setenv("ALBW_NO_PROGRAM_CACHE", "1", 1);
@@ -4184,6 +4221,9 @@ static int run_persist_suite(void) {
     ps_case(pst_multi_group_straddle, "multi-group straddle");
     ps_case(pst_draw_larger_than_ring, "draw larger than the ring");
     ps_case(pst_full_ring_index_wrap, "full-ring index wrap");
+    ps_case(pst_null_fence, "sync failure: no sync object");
+    ps_case(pst_wait_failed, "sync failure: GL_WAIT_FAILED");
+    ps_case(pst_stuck_fence, "sync failure: a fence that never signals");
     if (g_failures) {
         fprintf(stderr, "interp_sandbox_test (%zu-bit, GLES 3.2 persistent stream): %d FAILED\n", sizeof(void *) * 8, g_failures);
         return 1;

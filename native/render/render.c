@@ -4504,10 +4504,14 @@ static void upload_uniforms(Program *p) {
  * busy area on a Pixel 6). An immutable buffer cannot be orphaned, so the ring is cut into PS_SEGS
  * segments: a segment gets a fence once every draw that reads it is issued (when the next draw's set-up
  * starts after the writer moved on: a draw makes several uploads, so "the next upload" is too early), and the
- * writer waits for that fence before it writes the segment again, a lap later.
+ * writer waits for that fence before it writes the segment again, a lap later. Only a fence that signalled
+ * lets the writer in: without a sync object, on a wait error or after PS_WAIT_TRIES blocking waits the ring is
+ * given up for the rest of the run (ps_retire: back to a buffer mapped per upload).
  * ALBW_STREAM=map | subdata | persist (default on Android: persist when the extension is there, else map;
  * elsewhere: map). */
 #define PS_SEGS 4
+#define PS_WAIT_NS 1000000000ull   /* one blocking wait for a segment's fence ... */
+#define PS_WAIT_TRIES 3            /* ... and how many of them before the GPU is taken for stuck */
 struct PStream {
     uint8_t *ptr;           /* the persistent mapping; NULL = this buffer streams the old way */
     void *fence[PS_SEGS];   /* GLsync: the GPU is done with that segment once it signals */
@@ -4579,31 +4583,78 @@ static void stream_buffer_init(GLenum target, GLuint *buf, size_t cap, PStream *
     glBufferData(target, (GLsizeiptr)cap, NULL, GL_STREAM_DRAW);
 }
 
-/* fence the segments in mask: every draw issued so far comes before the fence */
-static void ps_fence(PStream *ps, unsigned mask) {
+/* give one ring up: its buffer is deleted (GL keeps the store for the draws already issued from it) and replaced
+ * by an ordinary one that streams the old way */
+static void ps_retire_ring(GLenum target, GLuint *buf, size_t cap, PStream *ps, size_t *off) {
+    if (!ps->ptr) return;
+    for (int k = 0; k < PS_SEGS; k++)
+        if (ps->fence[k]) rgl_delete_sync(ps->fence[k]);
+    glBindBuffer(target, *buf);
+    (void)rgl_unmap(target);
+    glDeleteBuffers(1, buf);
+    glGenBuffers(1, buf);
+    glBindBuffer(target, *buf);
+    glBufferData(target, (GLsizeiptr)cap, NULL, GL_STREAM_DRAW);
+    memset(ps, 0, sizeof *ps);
+    *off = 0;
+}
+
+/* persistent streaming is given up for the rest of the run (a segment's fence could not be made or never
+ * signalled, so nothing says when the GPU is done with it): both rings go back to map-per-upload buffers. Called
+ * with the stream VAO bound (the index buffer binding is VAO state). A draw being set up has uploads and attribute
+ * pointers in the old buffers: its caller drops it. Happens once (the rings are gone afterwards). */
+static void ps_retire(const char *why) {
+    rlog("GL: persistent vertex streaming given up (%s): map per upload", why);
+    ps_retire_ring(GL_ARRAY_BUFFER, &R.vbo, STREAM_BYTES, &g_ps_vbo, &R.vbo_off);
+    ps_retire_ring(GL_ELEMENT_ARRAY_BUFFER, &R.ibo, STREAM_BYTES / 4, &g_ps_ibo, &R.ibo_off);
+    g_stream_mode = 0;
+    (void)gl_err_drain();   /* the failure's own GL error (no sync object: GL_OUT_OF_MEMORY) is not a later command's */
+}
+
+/* fence the segments in mask: every draw issued so far comes before the fence. false: no sync object */
+static bool ps_fence(PStream *ps, unsigned mask) {
     for (int k = 0; k < PS_SEGS; k++)
         if (mask & (1u << k)) {
             if (ps->fence[k]) rgl_delete_sync(ps->fence[k]);
             ps->fence[k] = rgl_fence_sync(0x9117 /* SYNC_GPU_COMMANDS_COMPLETE */, 0);
+            if (!ps->fence[k]) return false;
         }
     ps->pending &= ~mask;
+    return true;
 }
 
-/* a draw's set-up starts: every earlier draw is issued, so the segments the writer has left since get their
- * fence here - after the last draw that reads them - and no upload belongs to an unissued draw any more */
+/* wait until the GPU has read segment k (written a lap ago). true only when its fence signalled; a wait error
+ * or a fence still unsignalled after PS_WAIT_TRIES blocking waits is not a permission to write */
+static bool ps_wait(PStream *ps, int k) {
+    render_ps_waits++;
+    GLenum r = rgl_client_wait_sync(ps->fence[k], 0, 0);
+    if (r == 0x911B /* TIMEOUT_EXPIRED */) {
+        render_ps_blocked++;
+        for (int t = 0; t < PS_WAIT_TRIES && r == 0x911B; t++)
+            r = rgl_client_wait_sync(ps->fence[k], 0x00000001 /* FLUSH */, PS_WAIT_NS);
+    }
+    if (r != 0x911A /* ALREADY_SIGNALED */ && r != 0x911C /* CONDITION_SATISFIED */) return false;
+    rgl_delete_sync(ps->fence[k]);
+    ps->fence[k] = NULL;
+    return true;
+}
+
+/* a draw's set-up starts (its VAO is bound): every earlier draw is issued, so the segments the writer has left
+ * since get their fence here - after the last draw that reads them - and no upload belongs to an unissued draw
+ * any more */
 static void ps_draw_begin(void) {
     PStream *const rings[2] = {&g_ps_vbo, &g_ps_ibo};
     for (int i = 0; i < 2; i++) {
         PStream *ps = rings[i];
         if (!ps->ptr) continue;
         ps->inflight = 0;
-        if (ps->pending) ps_fence(ps, ps->pending);
+        if (ps->pending && !ps_fence(ps, ps->pending)) { ps_retire("no sync object"); return; }
     }
 }
 
 /* persistent ring: make [o, o + n) writable (o already aligned; o + n <= cap; wrapped: the writer went back to
- * offset 0 for it). false: the range holds bytes the draw being set up still needs (its uploads are longer than
- * the ring) - nothing is written, the draw is dropped */
+ * offset 0 for it). false, nothing written and the draw dropped: the range holds bytes the draw being set up
+ * still needs (its uploads are longer than the ring), or the GPU never released a segment (the ring is retired) */
 static bool ps_reserve(PStream *ps, size_t cap, size_t o, size_t n, bool wrapped) {
     size_t seg = cap / PS_SEGS;
     int first = (int)(o / seg), last = (int)((o + n - 1) / seg);
@@ -4621,17 +4672,8 @@ static bool ps_reserve(PStream *ps, size_t cap, size_t o, size_t n, bool wrapped
             if (k != ps->cur) ps->pending |= 1u << ps->cur;
             ps->cur = k;
             /* left since this draw's set-up began and not written for it: every draw that reads it is issued */
-            if (ps->pending & (1u << k)) ps_fence(ps, 1u << k);
-            if (ps->fence[k]) {   /* written a lap ago: wait until the GPU has read it */
-                render_ps_waits++;
-                GLenum r = rgl_client_wait_sync(ps->fence[k], 0, 0);
-                if (r == 0x911B /* TIMEOUT_EXPIRED */) {
-                    render_ps_blocked++;
-                    while ((r = rgl_client_wait_sync(ps->fence[k], 0x00000001 /* FLUSH */, 1000000000ull)) == 0x911B) {}
-                }
-                rgl_delete_sync(ps->fence[k]);
-                ps->fence[k] = NULL;
-            }
+            if ((ps->pending & (1u << k)) && !ps_fence(ps, 1u << k)) { ps_retire("no sync object"); return false; }
+            if (ps->fence[k] && !ps_wait(ps, k)) { ps_retire("a segment's fence failed or never signalled"); return false; }
         }
         ps->inflight |= 1u << k;
     }
