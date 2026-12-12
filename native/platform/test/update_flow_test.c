@@ -260,9 +260,40 @@ static void test_toast_and_dismiss(void) {
     fresh("0.5.0");
     CHECK(update_ui_banner_text(s, sizeof s) == 0 && update_ui_notice_state() == ALBW_UPD_NOTICE_NONE);
     unsetenv("ALBW_NO_UPDATE_CHECK");
-    /* an unwritable prefs location: an error, not a crash */
-    update_ui_init("/nonexistent-dir/albw", "0.5.0");
-    CHECK(update_ui_skip(1) == -1 || update_ui_notice_state() == ALBW_UPD_NOTICE_NONE);
+}
+
+/* ---- the prefs file is saved through a temp file of its own (review C4, R9) */
+static void test_prefs_save_safety(void) {
+    char buf[512], p[512], q[512];
+    unsetenv("ALBW_NO_UPDATE_CHECK");
+    unsetenv(ALBW_UPD_STATUS_ENV);
+    remove_file("update.prefs");
+    write_file("update.cache", "last_check_epoch=1765000000\nlatest_ver=v0.6.0\nchecked_ver=0.5.0\n");
+    g_now = 1765000000LL;
+    /* C4: a link planted at the old fixed temp name is not followed: the file it points at keeps its text */
+    write_file("sentinel", "keep");
+    snprintf(p, sizeof p, "%s/sentinel", g_dir);
+    snprintf(q, sizeof q, "%s/update.prefs.tmp", g_dir);
+    unlink(q);
+    CHECK(symlink(p, q) == 0);
+    fresh("0.5.0");
+    CHECK(update_ui_notice_state() == ALBW_UPD_NOTICE_SHOW);
+    CHECK(update_ui_later() == 0);
+    CHECK(read_file("sentinel", buf, sizeof buf) == 4 && !strcmp(buf, "keep"));
+    CHECK(read_file("update.prefs", buf, sizeof buf) > 0 && strstr(buf, "later_ver=v0.6.0\n"));
+    unlink(q);
+    remove_file("sentinel");
+    /* R9: a save that fails returns -1 and leaves the choice as it was, in memory too */
+    remove_file("update.prefs");
+    fresh("0.5.0");
+    CHECK(update_ui_notice_state() == ALBW_UPD_NOTICE_SHOW);
+    snprintf(g_upd.cfg_dir, sizeof g_upd.cfg_dir, "%s/no-such-dir", g_dir);
+    CHECK(update_ui_later() == -1);
+    CHECK(!g_upd.prefs.later_ver[0] && g_upd.prefs.later_until == 0);
+    CHECK(update_ui_skip(1) == -1);
+    CHECK(!g_upd.prefs.skip_ver[0]);
+    CHECK(update_ui_notice_state() == ALBW_UPD_NOTICE_SHOW);
+    snprintf(g_upd.cfg_dir, sizeof g_upd.cfg_dir, "%s", g_dir);
 }
 
 /* ---- startup status (after an update or a rollback) */
@@ -378,6 +409,7 @@ int main(void) {
     test_prefs();
     test_notice_state();
     test_toast_and_dismiss();
+    test_prefs_save_safety();
     test_startup_status();
     test_appimage_asset();
     char cmd[300];
