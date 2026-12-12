@@ -447,13 +447,13 @@ signal SDL does not turn into `SDL_EVENT_QUIT` in time, or by `KILL`, prints no 
 **Slow-frame line** (`ALBW_FRAME_MS=<ms>`, replacing today's format; nothing parses the old one):
 
 ```
-frame-ms: f=1234 92.00 ms: busy 86.10 (render 78.30: exec 74.00 frame_end 2.10 composite 0.90 scanout 0.40; blocked 0.40: sync 0.40; game 7.40) wait 5.90 (swap 1.20 pace 4.70) | top texpack_sync 70.20 | texpack_sync 70.20 exec 5.10 tex_decode 2.10 tex_upload 0.60 shader 0.30 | tex 3 shader 0c/1b | romfs 12 340KB 1.20 (main 0.00) | area 3:12->3:14
+frame-ms: f=1234 92.00 ms: busy 86.10 (render 77.40: exec 74.00 frame_end 2.10 composite 0.90 scanout 0.40; blocked 0.40: sync 0.40; game 8.30) wait 5.90 (swap 1.20 pace 4.70) | top texpack_sync 70.20 | texpack_sync 70.20 tex_decode 2.10 frame_end 2.10 composite 0.90 exec 0.80 tex_upload 0.60 scanout 0.40 shader 0.30 | tex 3 shader 0c/1b | romfs 12 340KB 1.20 (main 0.00) | area 3:12->3:14
 ```
 
 Printed when `frame_ms > lim` (new frame definition). `f` is the present's own `g_plat_frames`
 (today's line prints the previous frame's number). Render components are inclusive; the cause list
 after `top` is exclusive (there `exec`, `scanout`, `composite` and `frame_end` are each component's self
-time, so `exec 74.00` before `top` and `exec 5.10` after it are the same scope's inclusive and self time), largest first, causes under 0.05 ms omitted. Only nonzero blocked kinds
+time, so `exec 74.00` before `top` and `exec 0.80` after it are the same scope's inclusive and self time), largest first, causes under 0.05 ms omitted. Only nonzero blocked kinds
 are listed. In the `wait` part, `core_wait` and `other` appear only when nonzero (0.005 ms or more):
 `wait 20.97 (swap 0.03 pace 16.32 core_wait 4.62)`. `0c/1b` = compiled / binary-loaded. Capped at 1000 lines per session, then one
 `frame-ms: further lines suppressed`.
@@ -612,7 +612,7 @@ different model family, both families recorded in the merge basis.
   the timeout), so a low `--frame` / `-Frame` cannot stop a healthy run before the first window closes.
   The `perf: total` line and the CSV drain are checked in a separate dev run that ends with
   `ALBW_ROUTE='...;quit'`, not in the release smoke (AGENTS.md section 8). With `ALBW_FRAME_LOG`,
-  line 1 starts `# albw-frame-log v1` and line 2 has 43 columns; with `ALBW_PERF=0`, no `perf:` line.
+  line 1 starts `# albw-frame-log v1` and line 2 has 43 columns; with `ALBW_PERF=0` and no `ALBW_FRAME_MS`, no `perf:` line (with `ALBW_FRAME_MS`, the area markers still print).
 - **Windows** (Phase 1a): `tools/smoke_release_windows.ps1` already reads `albw.log`
   (`smoke_release_windows.ps1:67`); it gains the same `perf:` regex check (D11). The `imports, all
   provided` gate covers the loader.

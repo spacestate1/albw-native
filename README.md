@@ -208,8 +208,8 @@ is printed for the first window, after a pause, when frames ran late or the fps 
 minute; on exit a `perf: total` line covers the whole session. `ALBW_PERF=2` prints every window,
 `ALBW_PERF=0` none; `ALBW_PERF_INTERVAL=<seconds>` changes the window. `ALBW_FRAME_MS=<ms>` prints a
 `frame-ms:` breakdown of every frame longer than that (shader builds, texture uploads, texture-pack loads,
-waits, swap, pacing). Each area change prints a `perf: area <course:scene>-><course:scene> f=<frame>`
-marker. Details: [docs/specs/SPEC-perf-metrics.md](docs/specs/SPEC-perf-metrics.md).
+waits, swap, pacing). While either is on, each area change prints a
+`perf: area <course:scene>-><course:scene> f=<frame>` marker. Details: [docs/specs/SPEC-perf-metrics.md](docs/specs/SPEC-perf-metrics.md).
 
 **Laptops with NVIDIA + Intel / AMD graphics:** the game picks the NVIDIA GPU by itself (it needs the
 32-bit NVIDIA OpenGL library: Arch `lib32-nvidia-utils`, Ubuntu / Debian `libnvidia-gl-<version>:i386`).

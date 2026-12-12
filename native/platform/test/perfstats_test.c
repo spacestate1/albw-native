@@ -765,18 +765,29 @@ static void test_strings(void) {
     /* slow-frame line */
     PsFrame f; memset(&f, 0, sizeof f);
     f.frame = 1234; f.frame_ms = 92.0; f.busy_ms = 86.1; f.wait_ms = 5.9; f.swap_ms = 1.2; f.pace_ms = 4.7;
-    f.render_ms = 78.3; f.comp_ms[PS_EXEC] = 74.9; f.comp_ms[PS_FRAME_END] = 2.1; f.comp_ms[PS_COMPOSITE] = 0.9;
-    f.comp_ms[PS_SCANOUT] = 0.4; f.blocked_ms = 0.4; f.cause_ms[PC_WAIT_SYNC] = 0.4; f.cause_ms[PC_GAME] = 7.4;
+    /* the SPEC 4.7 example, consistent (Codex round 5): the render components (inclusive) sum to render, the
+     * render causes (exclusive: exec's self time is 74.00 - 70.20 - 2.10 - 0.60 - 0.30) sum to render too, and
+     * render + blocked + game = busy */
+    f.render_ms = 77.4; f.comp_ms[PS_EXEC] = 74.0; f.comp_ms[PS_FRAME_END] = 2.1; f.comp_ms[PS_COMPOSITE] = 0.9;
+    f.comp_ms[PS_SCANOUT] = 0.4; f.blocked_ms = 0.4; f.cause_ms[PC_WAIT_SYNC] = 0.4; f.cause_ms[PC_GAME] = 8.3;
     f.cause_ms[PC_SWAP] = 1.2; f.cause_ms[PC_PACE] = 4.7;
     f.cause_ms[PC_TEXPACK_SYNC] = 70.2; f.cause_ms[PC_TEX_DECODE] = 2.1; f.cause_ms[PC_TEX_UPLOAD] = 0.6;
-    f.cause_ms[PC_SHADER] = 0.3; f.cause_ms[PC_EXEC] = 5.1; f.cause_ms[PC_TEXPACK_DRAIN] = 0.04;
+    f.cause_ms[PC_SHADER] = 0.3; f.cause_ms[PC_EXEC] = 0.8; f.cause_ms[PC_FRAME_END] = 2.1; f.cause_ms[PC_COMPOSITE] = 0.9;
+    f.cause_ms[PC_SCANOUT] = 0.4; f.cause_ms[PC_TEXPACK_DRAIN] = 0.04;
+    {
+        double comp = 0, rc = 0;
+        for (int k = 0; k < 4; k++) comp += f.comp_ms[k];
+        for (int c = 0; c < PC_RENDER_N; c++) if (c != PC_TEXPACK_DRAIN) rc += f.cause_ms[c];
+        CHECK(NEAR(comp, f.render_ms, 1e-9) && NEAR(rc, f.render_ms, 1e-9) &&
+              NEAR(f.render_ms + f.blocked_ms + f.cause_ms[PC_GAME], f.busy_ms, 1e-9), "SPEC example sums %f %f", comp, rc);
+    }
     f.top = PC_TEXPACK_SYNC; f.tex_n = 3; f.shader_c = 0; f.shader_b = 1;
     f.romfs_n = 12; f.romfs_kb = 340; f.romfs_ms = 1.2; f.area_prev = PS_AREA(3, 12); f.area = PS_AREA(3, 14);
     ps_format_frame_ms(buf, sizeof buf, &f);
-    want = "frame-ms: f=1234 92.00 ms: busy 86.10 (render 78.30: exec 74.90 frame_end 2.10 composite 0.90 scanout 0.40; "
-           "blocked 0.40: sync 0.40; game 7.40) wait 5.90 (swap 1.20 pace 4.70) | top texpack_sync 70.20 | "
-           "texpack_sync 70.20 exec 5.10 tex_decode 2.10 tex_upload 0.60 shader 0.30 | tex 3 shader 0c/1b | "
-           "romfs 12 340KB 1.20 (main 0.00) | area 3:12->3:14";
+    want = "frame-ms: f=1234 92.00 ms: busy 86.10 (render 77.40: exec 74.00 frame_end 2.10 composite 0.90 scanout 0.40; "
+           "blocked 0.40: sync 0.40; game 8.30) wait 5.90 (swap 1.20 pace 4.70) | top texpack_sync 70.20 | "
+           "texpack_sync 70.20 tex_decode 2.10 frame_end 2.10 composite 0.90 exec 0.80 tex_upload 0.60 scanout 0.40 "
+           "shader 0.30 | tex 3 shader 0c/1b | romfs 12 340KB 1.20 (main 0.00) | area 3:12->3:14";
     CHECK(!strcmp(buf, want), "frame-ms\n got  %s\n want %s", buf, want);
     /* other wait, parallel worker, overlap, no area, nothing blocked */
     memset(&f, 0, sizeof f);
