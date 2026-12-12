@@ -34,7 +34,14 @@ dirty=$(git status --porcelain)
     || die "HEAD $(git rev-parse --short HEAD) is not origin/master $(git rev-parse --short origin/master) (merge the bump PR, then git reset --hard origin/master)"
 [[ $(cat VERSION) == "$VER" ]] || die "VERSION is $(cat VERSION), not $VER (the version-bump PR comes first)"
 PIN=$(tr -dc 0-9 < tools/llvm_version)
-[[ -x /usr/lib/llvm-$PIN/bin/clang ]] || die "pinned clang $PIN missing (apt.llvm.org: clang-$PIN lld-$PIN llvm-$PIN)"
+# Debian/Ubuntu keep each version in /usr/lib/llvm-N; other distributions (Arch, Fedora) have one clang in PATH
+if [[ -x /usr/lib/llvm-$PIN/bin/clang ]]; then
+    LLVM_DIR=/usr/lib/llvm-$PIN/bin
+elif [[ $(clang --version 2>/dev/null | sed -nE 's/.*clang version ([0-9]+).*/\1/p' | head -1) == "$PIN" ]]; then
+    LLVM_DIR=""
+else
+    die "pinned clang $PIN missing (apt.llvm.org: clang-$PIN lld-$PIN llvm-$PIN; or clang $PIN as the system clang)"
+fi
 CT=${ALBW_CONTAINER:-$(command -v podman || command -v docker || true)}
 [[ -n $CT ]] && "$CT" info >/dev/null 2>&1 || die "no working podman/docker (apt install podman; or ALBW_CONTAINER=<path>)"
 ROM=${ALBW_ROM:-$(cat "$HOME/.config/albw-port/rom_path" 2>/dev/null || true)}
@@ -42,7 +49,7 @@ ROM=${ALBW_ROM:-$(cat "$HOME/.config/albw-port/rom_path" 2>/dev/null || true)}
 for t in xvfb-run unzip sha256sum python3; do command -v $t >/dev/null || die "missing $t"; done
 echo "v$VER at $(git rev-parse --short HEAD), clang $PIN, container $(basename "$CT"), ROM ok"
 
-export ALBW_LLVM=$PIN PATH=/usr/lib/llvm-$PIN/bin:$PATH
+if [[ -n $LLVM_DIR ]]; then export ALBW_LLVM=$PIN PATH=$LLVM_DIR:$PATH; fi
 if [[ $SKIP_BUILD == 0 ]]; then
     step "build (clang $PIN)"
     ./build.sh --no-deps "$ROM"
