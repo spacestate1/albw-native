@@ -104,9 +104,13 @@ if not pn:
     fails.append("M104: gfx.c present_now not found (renamed?)")
 else:
     so = re.search(r"albw_perf_scope_begin\(PS_SCANOUT\);(.*?)albw_perf_scope_end\(PS_SCANOUT\);", pn, re.S)
-    if not so or not re.search(r"render_scanout\(.*interp_producer_screen\(", so.group(1), re.S):
-        fails.append("M104: present_now must read a screen back (interp_producer_screen) after its render_scanout, "
-                     "inside the scan-out loop")
+    # the readback of screen s in the same loop body as that screen's plat_begin_screen(s) and render_scanout(s, ...)
+    # (a second loop after the scan-outs would read the last-bound bottom target twice: Codex gpt-6.2-sol F7)
+    loop = body(so.group(1), "for (int s = 0; s < 2; s++)") if so else None
+    if not loop or not re.search(r"plat_begin_screen\(s\);.*render_scanout\(s,.*interp_producer_screen\(s,", loop, re.S) \
+            or len(re.findall(r"interp_producer_screen\(", so.group(1))) != 1:
+        fails.append("M104: present_now must read screen s back (interp_producer_screen(s, ...)) after its render_scanout, "
+                     "in the same scan-out loop body, once")
     if not re.search(r"albw_perf_scope_end\(PS_SCANOUT\);\s*if \(probe\) interp_producer_present\(\);\s*"
                      r"plat_end_frame\(\);", pn):
         fails.append("M104: present_now must run interp_producer_present() between the end of the PS_SCANOUT "

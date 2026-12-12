@@ -2713,7 +2713,12 @@ int render_transfer(const void *src, int sw, int sh, int sfmt, void *dst, int dw
         bind_fbo(R.cur_fbo);
         invalidate_frag_gl();
         R.frag_dirty = true;
-        if (d && copied) { d->valid = true; d->write_seq = ++g_disp_write_seq; }
+        if (d && copied) {
+            d->valid = true;
+            /* a GL write of at least one pixel: a destination that rounds down to nothing (a 1-pixel source with 2x
+               AA) wrote none (frame interpolation's producer seals only on a real display write) */
+            if (ow > 0 && oh > 0 && (int)(dy0f * S) != (int)(dy1f * S)) d->write_seq = ++g_disp_write_seq;
+        }
         ok = copied;
         R.st.transfers++;
         if (g_trace || dumping()) rlog("transfer %#lx (+%d rows of %#lx) %dx%d -> %s %#lx %dx%d flip %d aa %d", (unsigned long)a,
@@ -4700,7 +4705,9 @@ static bool ps_reserve(PStream *ps, size_t cap, size_t o, size_t n, bool wrapped
        bytes of issued draws like any other, and the writer leaves it and enters it again */
     for (int k = first; k <= last; k++)
         if ((wrapped || k != ps->cur) && (ps->inflight & (1u << k))) {
-            gl_fault_note();   /* dropped without a GL command: inside a capture window a failure of the frame */
+            /* a backstop: vtx_plan already caps a draw's uploads at the ring. Dropped without a GL command: inside a
+               capture window a failure of the frame */
+            gl_fault_note();
             WARN_ONCE("a draw's vertex data is longer than the persistent stream ring (dropped)");
             return false;
         }

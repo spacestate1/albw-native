@@ -998,7 +998,7 @@ __attribute__((noinline)) void interp_frame_maintenance(void) {
         static uint32_t n;
         if (++n % 600 == 0) {
             if (g_perf_on > 0) interp_perf_report(stderr);
-            interp_producer_report(stderr);
+            if (g_enabled > 0 || g_hash_path) interp_producer_report(stderr);   /* only while a producer runs */
         }
     }
 }

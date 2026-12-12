@@ -318,11 +318,13 @@ static void mk_glClear(GLbitfield m) { U(m); }
 static void mk_glFlush(void) {}
 static uint64_t tex_content(GLuint t);
 static int g_inject_read_err;   /* the next glReadPixels is rejected (GL_INVALID_OPERATION) */
+static int g_inject_read_skip;  /* ... after this many more reads succeed (0: the very next one) */
 static unsigned g_read_pixels;  /* glReadPixels calls (a synchronous readback: the producer probes' only ones) */
 static void mk_glReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum t, void *p) {
     U(x); U(y);
     g_read_pixels++;
-    if (g_inject_read_err) { g_inject_read_err = 0; g_gl_error = 0x0502; return; }
+    if (g_inject_read_err && g_inject_read_skip > 0) g_inject_read_skip--;
+    else if (g_inject_read_err) { g_inject_read_err = 0; g_gl_error = 0x0502; return; }
     if (!G.read_fbo) g_default_fb_touch++;   /* the window's framebuffer read */
     /* RGBA8 reads of an FBO: every pixel carries the colour attachment's content digest (the producer's verify
        readback compares a replayed image with the canonical one through this) */
@@ -4107,6 +4109,12 @@ static void producer_wiring_child(void) {
     CHECK(render_transfer(g_main, TOP_W, TOP_H, RFMT_RGBA8, g_disp_top, 0, TOP_H, RFMT_RGBA8, 0, 0) == 0);
     render_block_copy(g_main, g_disp_top, 64);
     CHECK(render_display_write_seq((uintptr_t)g_disp_top) == w0);
+    /* Codex (gpt-6.2-sol) F2: a transfer whose physical destination rounds down to zero pixels draws nothing either -
+       a 1-pixel-wide source with 2x horizontal AA (ow = 1 / 2), a 1-row source with 2x2 AA (oh = 1 / 2) */
+    render_transfer(g_main, 1, TOP_H, RFMT_RGBA8, g_disp_top, TOP_W, TOP_H, RFMT_RGBA8, 0, 1);
+    CHECK(render_display_write_seq((uintptr_t)g_disp_top) == w0);
+    render_transfer(g_main, TOP_W, 1, RFMT_RGBA8, g_disp_top, TOP_W, TOP_H, RFMT_RGBA8, 0, 2);
+    CHECK(render_display_write_seq((uintptr_t)g_disp_top) == w0);
     game_frame(0);
     CHECK(render_display_write_seq((uintptr_t)g_disp_top) > w0);
 
@@ -4262,6 +4270,16 @@ static void producer_wiring_child(void) {
     prod_frame(0, 1);
     interp_producer_stats(&s1);
     CHECK(s1.hash_write_failed == s0.hash_write_failed + 1 && s1.hashed == s0.hashed);
+    /* Codex (gpt-6.2-sol) F8: a write error after the file opened (/dev/full: fopen succeeds, the flush fails) is a
+       failure too, and the file takes no more lines */
+    if (access("/dev/full", W_OK) == 0) {
+        interp_debug_set_producer_modes(0, 0, "/dev/full");
+        interp_producer_stats(&s0);
+        prod_frame(0, 1);
+        prod_frame(0, 1);
+        interp_producer_stats(&s1);
+        CHECK(s1.hash_write_failed >= s0.hash_write_failed + 1 && s1.hashed == s0.hashed);
+    }
     /* the verify side: a failed readback of either image is a read error, never a verified frame */
     interp_set_enabled(1);
     interp_debug_set_producer_modes(1, -1, "");
@@ -4274,6 +4292,14 @@ static void producer_wiring_child(void) {
     prod_frame(1, 1);
     interp_producer_stats(&s1);
     CHECK(s1.read_errors == s0.read_errors + 1 && s1.identical == s0.identical);
+    /* Codex (gpt-6.2-sol) F8: the canonical read succeeds and the replay's read fails: a read error as well */
+    interp_producer_stats(&s0);
+    g_inject_read_err = 1;
+    g_inject_read_skip = 1;
+    prod_frame(1, 1);
+    CHECK(g_inject_read_err == 0);   /* the second read of the frame (the replay's) was the one rejected */
+    interp_producer_stats(&s1);
+    CHECK(s1.read_errors == s0.read_errors + 1 && s1.identical == s0.identical && s1.probe_replayed == s0.probe_replayed + 1);
     for (int r = 0; r < 4; r++) remove(hp[r]);
 
     /* review fix 5: debug dump files are created exclusively and never at a truncated path */
@@ -4502,6 +4528,7 @@ static void oversized_index_case(void);
 static void midraw_wrap_case(void);
 static void huge_count_case(void);
 static void capture_vtx_plan_drop_case(void);
+static void perf_only_no_producer_report_case(void);
 static void interleaved_big_case(void);
 static void unmap_false_midraw_case(void);
 static int run_suite(void) {
@@ -4608,6 +4635,7 @@ static int run_suite(void) {
     ps_case(midraw_wrap_case, "stream wrap inside a draw");
     ps_case(huge_count_case, "vertex count that overflows 32-bit sizes");
     ps_case(capture_vtx_plan_drop_case, "a vertex range dropped inside a capture window fails it");
+    ps_case(perf_only_no_producer_report_case, "ALBW_INTERP_PERF alone prints no producer report");
     ps_case(interleaved_big_case, "a large interleaved draw is one upload");   /* the desktop default path too */
     ps_case(unmap_false_midraw_case, "stream store lost between two uploads of a draw");
 
@@ -4851,8 +4879,10 @@ static void ps_sync_failure(int how) {
    window is opened by hand (render_cap_entry .. render_cap_end set and take these two in the real loop) */
 static void cap_window_open(void) { g_gl_err_window = 1; g_gl_err_seen = 0; }
 static unsigned cap_window_close(void) { unsigned seen = g_gl_err_seen; g_gl_err_window = 0; g_gl_err_seen = 0; return seen; }
-/* ps_reserve: a draw whose own uploads lap the ring is dropped. A draw that fits, in the same window, is not a fault */
-static void pst_capture_drop_larger_than_ring(void) {
+/* a draw whose uploads together exceed the ring (3 + 4 + 2 MiB into 8) on the persistent path: vtx_plan refuses it
+   before any upload (since #130 its byte budget is the ring, so ps_reserve's own overlap drop is a backstop no draw
+   reaches: Codex gpt-6.2-sol F6). A draw that fits, in the same window, is not a fault */
+static void pst_capture_drop_over_ring_budget(void) {
     g_ps_lag = 1;
     ps_target();
     ps_small_draw();
@@ -4862,7 +4892,7 @@ static void pst_capture_drop_larger_than_ring(void) {
     unsigned d0 = g_draws;
     cap_window_open();
     ps_big_geometry();
-    render_draw(RPRIM_TRIANGLES, 0, PS_NV);   /* 3 + 4 + 2 MiB into the 8 MiB ring: dropped */
+    render_draw(RPRIM_TRIANGLES, 0, PS_NV);   /* 3 + 4 + 2 MiB into the 8 MiB ring: dropped (vtx_plan) */
     CHECK(cap_window_close() == 1);
     CHECK(g_draws == d0);
     CHECK(g_gl_error == 0);
@@ -4942,6 +4972,28 @@ static void midraw_wrap_case(void) {
 /* Codex 4 (32-bit builds): a vertex count whose byte spans overflow size_t (2^30 + 1 vertices of 12, 16 and 8
    bytes: 12, 16 and 8 bytes mod 2^32) passed the size limit, one vertex went up and the draw was issued with the
    whole count */
+/* Codex (gpt-6.2-sol) F5: ALBW_INTERP_PERF alone (interpolation off, no hash file) keeps master's interp-perf report
+   and prints no producer report - nothing is producing (run_suite sets ALBW_INTERP_PERF=1) */
+static void perf_only_no_producer_report_case(void) {
+    interp_set_enabled(0);
+    interp_debug_set_producer_modes(0, -1, "");
+    fflush(stderr);
+    FILE *tf = tmpfile();
+    if (!tf) { CHECK(0); return; }
+    int save = dup(2);
+    dup2(fileno(tf), 2);
+    for (int i = 0; i < 1200; i++) interp_frame_maintenance();
+    fflush(stderr);
+    dup2(save, 2);
+    close(save);
+    char buf[16384];
+    rewind(tf);
+    size_t n = fread(buf, 1, sizeof buf - 1, tf);
+    buf[n] = 0;
+    fclose(tf);
+    CHECK(strstr(buf, "interp-perf:") != NULL);
+    CHECK(strstr(buf, "interp-producer:") == NULL);
+}
 /* vtx_plan: a vertex range too large for the stream buffer is dropped before any GL command (every profile) */
 static void capture_vtx_plan_drop_case(void) {
     ps_target();
@@ -5060,7 +5112,7 @@ static int run_persist_suite(void) {
     ps_case(pst_null_fence, "sync failure: no sync object");
     ps_case(pst_wait_failed, "sync failure: GL_WAIT_FAILED");
     ps_case(pst_stuck_fence, "sync failure: a fence that never signals");
-    ps_case(pst_capture_drop_larger_than_ring, "a draw larger than the ring inside a capture window fails it");
+    ps_case(pst_capture_drop_over_ring_budget, "a draw over the ring's budget inside a capture window fails it");
     ps_case(pst_capture_stuck_fence_retire, "a retire inside a capture window fails it");
     ps_case(capture_vtx_plan_drop_case, "a vertex range dropped inside a capture window fails it");
     ps_case(pst_fitting_draw_wraps_first, "a draw that fits wraps before its first group");
