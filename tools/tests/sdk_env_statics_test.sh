@@ -30,11 +30,17 @@ done
 names=$(sed -n '/define RENDER_ENV_LIST/,/^typedef/p' native/render/render.h | grep -oE 'X\([A-Z0-9_]+\)' | sed -E 's/^X\((.*)\)$/\1/')
 [[ -n $names ]] || { echo "sdk_env_statics: RENDER_ENV_LIST not found in native/render/render.h" >&2; exit 1; }
 for n in $names; do
-    if grep -nE "getenv\(\"ALBW_$n\"\)" native/sdk/*.c; then
+    if grep -nE "getenv[[:space:]]*\([[:space:]]*\"ALBW_$n\"" native/sdk/*.c; then
         echo "native/sdk: ALBW_$n is read with getenv (above); it is a render_env switch, use render_env(RENV_$n)" >&2
         bad=1
     fi
 done
+# ... and its answer is not kept in a static of the saved modules either (render_env is the cache): the lazy
+# "if (x < 0) x = render_env(...)" form is the one the old getenv caches had (Codex round 3, finding 7)
+if grep -nE 'if[[:space:]]*\([[:space:]]*[A-Za-z_0-9]+[[:space:]]*<[[:space:]]*0[[:space:]]*\)[^;]*=[^;=]*render_env[[:space:]]*\(' native/sdk/*.c; then
+    echo "native/sdk: a render_env switch is cached in a save-stated static (above); call render_env() each time" >&2
+    bad=1
+fi
 # the pattern itself: no getenv-caching macro in the saved modules
 if grep -nE 'define +env_cached' native/sdk/*.c; then
     echo "native/sdk: env_cached() caches getenv in a save-stated static; use render_env()" >&2

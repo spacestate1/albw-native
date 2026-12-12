@@ -3898,6 +3898,7 @@ static void ps_case(void (*fn)(void), const char *name);
 static void oversized_index_case(void);
 static void midraw_wrap_case(void);
 static void huge_count_case(void);
+static void interleaved_big_case(void);
 static void unmap_false_midraw_case(void);
 static int run_suite(void) {
     /* the program binary cache open (a program built inside a capture saves its binary: the reviewer's shader-cache
@@ -3995,6 +3996,7 @@ static int run_suite(void) {
     ps_case(oversized_index_case, "oversized indexed draw");   /* forks */
     ps_case(midraw_wrap_case, "stream wrap inside a draw");
     ps_case(huge_count_case, "vertex count that overflows 32-bit sizes");
+    ps_case(interleaved_big_case, "a large interleaved draw is one upload");   /* the desktop default path too */
     ps_case(unmap_false_midraw_case, "stream store lost between two uploads of a draw");
 
     /* the strict profile held throughout */
@@ -4304,6 +4306,7 @@ static void huge_count_case(void) {
 /* Codex round 2, finding 3: the draw's size is that of the uploads it makes. Three attributes interleaved in one
    36-byte record go up as ONE group: a draw of 80001 vertices uploads 2.88 MB once and must not be sized as three
    uploads (8.64 MB, over the 8 MiB buffer) and dropped. And two uploads of exactly 4 MiB fill the buffer exactly */
+extern unsigned long render_vtx_uploads, render_vtx_uploads_saved;
 static void interleaved_big_case(void) {
     ps_target();
     ps_big_geometry();
@@ -4312,13 +4315,17 @@ static void interleaved_big_case(void) {
     render_set_attrib(1, g_ps_big + 3, RATTR_FLOAT, 4, 36);
     render_set_attrib(2, g_ps_big + 7, RATTR_FLOAT, 2, 36);
     unsigned d0 = g_draws;
+    unsigned long up0 = render_vtx_uploads, sv0 = render_vtx_uploads_saved;
     render_draw(RPRIM_TRIANGLES, 0, 80001);
     CHECK(g_draws == d0 + 1);
+    /* ONE upload, really (Codex round 3, finding 5): two of 2.88 MB would fit and be issued as well */
+    CHECK(render_vtx_uploads - up0 == 1 && render_vtx_uploads_saved - sv0 == 2);
     render_disable_attribs();
     render_set_attrib(0, g_ps_big, RATTR_FLOAT, 4, 16);                     /* 262144 vertices of 16 bytes: 4 MiB */
     render_set_attrib(1, g_ps_big + 4 * (PS_NV + 8), RATTR_FLOAT, 4, 16);   /* and 4 MiB elsewhere */
     render_draw(RPRIM_TRIANGLES, 0, PS_NV);
     CHECK(g_draws == d0 + 2);
+    CHECK(render_vtx_uploads - up0 == 3 && render_vtx_uploads_saved - sv0 == 2);   /* two uploads, none saved */
     CHECK(g_ps_races == 0);
     CHECK(g_gl_error == 0);
 }
