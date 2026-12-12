@@ -393,14 +393,9 @@ static void dec_write(Dec *d, uint32_t reg, uint32_t v, uint32_t mask) {
     } else if (reg >= 0x2C1 && reg <= 0x2C8) {
         uniform_word(d, v);
     } else if (reg >= 0x1C8 && reg <= 0x1CF) {
-        /* LUT entry: value 0.12 unsigned (bits 0-11), delta to the next entry signed 1.11
-           (bits 12-23) */
-        if (d->nlut < 256) {
-            int32_t diff = (int32_t)(v << 8) >> 20;
-            d->lut[d->nlut][0] = (float)(v & 0xFFF) / 4095.0f;
-            d->lut[d->nlut][1] = (float)diff / 2047.0f;
-            d->nlut++;
-        }
+        /* LUT entry: value 0.12 unsigned (bits 0-11), delta to the next entry sign-magnitude 1.11
+           (bits 12-23; render/fraglight_lut.h) */
+        if (d->nlut < 256) fraglight_lut_word(v, d->lut[d->nlut++]);
     } else if (reg == 0x2B0) {
         flush_uniforms(d);
         ROp op = op_new(ROP_VS_BOOL);
