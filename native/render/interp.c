@@ -248,7 +248,6 @@ static Retired *g_ret; static size_t g_nret, g_capret;
 typedef struct { uint64_t serial; InterpSync s; uint32_t tick; } FencePt;
 static FencePt *g_fq; static size_t g_nfq, g_capfq;
 static uint64_t g_fence_issued, g_fence_done;
-static uint64_t g_last_replay_fence;   /* the point after the newest replay */
 static uint32_t g_maint_tick;          /* interp_frame_maintenance calls (no-sync grace) */
 #ifdef ALBW_TEST_HOOKS
 static int g_fences_on = 1;
@@ -957,7 +956,6 @@ __attribute__((noinline)) InterpStatus interp_replay_frame(float alpha, int out_
        is dropped (ip_frame_clear) */
     uint64_t fence = ip_fence_mark();
     f->last_replay_fence = fence;
-    g_last_replay_fence = fence;
     ip_retire_stamp(NULL, fence);
     /* a loader / configuration change while the replay ran (after the per-node checks, during the scan-out
        or the fence): the output may mix old and new data - discard it */
