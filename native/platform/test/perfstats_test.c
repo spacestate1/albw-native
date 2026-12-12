@@ -91,6 +91,51 @@ static void test_helpers(void) {
     CHECK(PS_AREA_COURSE(PS_AREA(-1, 0)) == -1, "area signed course");
 }
 
+/* ------------------------------------------------------------------ perf.c's own cost (self=, 4.9) */
+static void test_self(void) {
+    PsSelf s;
+    ps_self_init(&s, 40.0);   /* one scope / note hook call costs 40 ns (calibrated once at init) */
+    ps_self_add(&s, 1000);    /* the present hooks' measured work */
+    for (int i = 0; i < 200; i++) ps_self_event(&s);   /* 100 scope pairs: priced, not timed */
+    ps_self_frame(&s);
+    CHECK(s.n == 1 && s.sum_ns == 1000 + 200 * 40 && s.max_ns == 9000, "hook calls counted: n %ld sum %llu max %llu", s.n,
+          (unsigned long long)s.sum_ns, (unsigned long long)s.max_ns);
+    CHECK(s.frame_ns == 0 && s.events == 0, "per-frame totals reset");
+    ps_self_add(&s, 500);
+    ps_self_frame(&s);
+    CHECK(NEAR(ps_self_mean_us(&s), 4.75, 1e-9) && NEAR(ps_self_max_us(&s), 9.0, 1e-9), "mean %f max %f",
+          ps_self_mean_us(&s), ps_self_max_us(&s));
+    PsSelf z;
+    ps_self_init(&z, 40.0);
+    CHECK(ps_self_mean_us(&z) == 0.0 && ps_self_max_us(&z) == 0.0, "no frame yet");
+}
+
+/* ------------------------------------------------------------------ counter snapshots -> frame inputs */
+static void test_counters(void) {
+    PsCounters start, pres, now;
+    memset(&start, 0, sizeof start); memset(&pres, 0, sizeof pres); memset(&now, 0, sizeof now);
+    /* last present: any-thread counters (RomFS on every thread, texpack worker, uploads) */
+    pres.rfs[0] = 10; pres.rfs[1] = 2048; pres.rfs[2] = 500; pres.rfs[3] = 90; pres.tpw = 0xFFFFFFF0u; pres.tex = 7;
+    pres.mw[0] = MS(1);
+    /* frame start (after albw_sched_block_end): the main thread's counters, inside busy only */
+    start.mw[0] = MS(5); start.mw[1] = MS(2); start.mw[2] = MS(1); start.rfs[3] = 100;
+    now.mw[0] = MS(8); now.mw[1] = MS(2); now.mw[2] = MS(0.5);   /* [2] below its start: clamped, never huge */
+    now.rfs[0] = 13; now.rfs[1] = 2048 + 3 * 1024; now.rfs[2] = 1500; now.rfs[3] = 400;
+    now.tpw = 0x10u; now.tex = 9;
+    PsIn in; memset(&in, 0, sizeof in);
+    in.frame = 77;
+    ps_counters_in(&now, &pres, &start, &in);
+    CHECK(in.os_wait_ns[PS_W_SYNC] == MS(3) && in.os_wait_ns[PS_W_SLEEP] == 0 && in.os_wait_ns[PS_W_SCHED] == 0,
+          "main-thread waits since the frame start: %llu %llu %llu", (unsigned long long)in.os_wait_ns[0],
+          (unsigned long long)in.os_wait_ns[1], (unsigned long long)in.os_wait_ns[2]);
+    CHECK(in.romfs_main_ns == 300000u, "main-thread RomFS since the frame start, not the present: %llu",
+          (unsigned long long)in.romfs_main_ns);
+    CHECK(in.romfs_n == 3 && in.romfs_kb == 3 && in.romfs_ns == 1000000u, "RomFS since the present: n %u kb %u ns %llu",
+          in.romfs_n, in.romfs_kb, (unsigned long long)in.romfs_ns);
+    CHECK(in.texpack_worker_ns == 32000u, "worker us across a 32-bit wrap: %llu", (unsigned long long)in.texpack_worker_ns);
+    CHECK(in.tex_n == 2 && in.frame == 77, "uploads since the present %u; other fields untouched", in.tex_n);
+}
+
 /* ------------------------------------------------------------------ histogram (session totals) */
 static void test_histogram(void) {
     static PsSession ss;
@@ -118,6 +163,46 @@ static void test_histogram(void) {
     CHECK(s.max == 900.0, "session max exact %f", s.max);
     double sum = 0; for (int i = 0; i < 1000; i++) sum += x[i];
     CHECK(NEAR(s.fps, 1000.0 * 1000.0 / sum, 1e-6), "session fps exact %f", s.fps);
+    /* the session 1% low (avg) and work99 against the exact values of the same data (window formulas) */
+    double tail = 0; int nt = 0;
+    for (int i = 999; i >= 0 && sorted[i] >= e99; i--) { tail += sorted[i]; nt++; }
+    double el1 = 1000.0 / (tail / nt);
+    CHECK(NEAR(s.low1, el1, el1 * 0.01), "hist low1 %f exact %f (within 1%%)", s.low1, el1);
+    double wsorted[1000];
+    for (int i = 0; i < 1000; i++) wsorted[i] = sorted[i] / 2;
+    double ew99 = ps_pct(wsorted, 1000, 0.99);
+    CHECK(NEAR(s.work99, ew99, 1.0), "hist work99 %f exact %f (bin width at that value)", s.work99, ew99);
+    /* fine-grained 0.05 ms bins: 60 000 frames of 14..30 ms, low1 within one bin's worth */
+    static PsSession s2;
+    static double y[60000];
+    memset(&s2, 0, sizeof s2);
+    uint32_t r = 12345u;
+    for (int i = 0; i < 60000; i++) {
+        r = r * 1103515245u + 12345u;
+        double v = 14.0 + 16.0 * (double)(r >> 8) / 16777216.0;
+        y[i] = v;
+        PsFrame f; memset(&f, 0, sizeof f);
+        f.frame_ms = v; f.work_ms = v - 10.0; f.top = PC_GAME;
+        ps_session_add(&s2, &f);
+    }
+    qsort(y, 60000, sizeof *y, ps_cmp_d);
+    double y99 = ps_pct(y, 60000, 0.99);
+    tail = 0; nt = 0;
+    for (int i = 59999; i >= 0 && y[i] >= y99; i--) { tail += y[i]; nt++; }
+    double yl1 = 1000.0 / (tail / nt);
+    ps_session_stats(&s2, &s);
+    CHECK(NEAR(s.p99, y99, 0.05), "60k p99 %f exact %f", s.p99, y99);
+    CHECK(NEAR(1000.0 / s.low1, 1000.0 / yl1, 0.05), "60k low1 %f exact %f (mean within 0.05 ms)", s.low1, yl1);
+    CHECK(NEAR(s.work99, y99 - 10.0, 0.05), "60k work99 %f exact %f", s.work99, y99 - 10.0);
+    /* exact ties straddling p99 with nothing above them: every tied frame has the same value, so low1 agrees */
+    memset(&s2, 0, sizeof s2);
+    for (int i = 0; i < 1000; i++) {
+        PsFrame f; memset(&f, 0, sizeof f);
+        f.frame_ms = i < 900 ? 16.0 : 33.0; f.top = PC_GAME;
+        ps_session_add(&s2, &f);
+    }
+    ps_session_stats(&s2, &s);
+    CHECK(NEAR(1000.0 / s.low1, 33.0, 0.05), "tied tail low1 %f exact %f", s.low1, 1000.0 / 33.0);
     /* bins: 0.05 ms below 100, 1 ms to 2000, then overflow */
     CHECK(ps_hist_bin(0.0) == 0 && ps_hist_bin(0.049) == 0 && ps_hist_bin(0.05) == 1, "first bins");
     CHECK(ps_hist_bin(99.99) == 1999 && ps_hist_bin(100.0) == 2000 && ps_hist_bin(1999.5) == 3899, "1 ms bins");
@@ -480,6 +565,8 @@ int main(void) {
     test_percentiles();
     test_stats();
     test_helpers();
+    test_self();
+    test_counters();
     test_histogram();
     test_scopes();
     test_frames();

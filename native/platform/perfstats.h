@@ -142,17 +142,27 @@ static inline double ps_hist_pct(const uint32_t *h, long n, double q, double max
     if (i >= n - 1) return a;
     return a + (k - (double)i) * (ps_hist_rank(h, i + 1, max) - a);
 }
-/* 1000 / mean of the samples at or above p (bin-centre estimate, the bin holding p prorated) */
-static inline double ps_hist_low1(const uint32_t *h, double p, double max) {
-    double sum = 0.0, cnt = 0.0;
-    for (int b = PS_HBINS - 1; b >= 0; b--) {
+/* 1% low (avg) from the histogram: 1000 / mean of the samples at or above the type-7 p99, chosen by rank (the
+ * ranks above floor((n-1) * 0.99), and that rank too when p99 falls on it), each valued like ps_hist_rank. By
+ * rank, not by value, so the tail always holds the right number of samples: prorating the bin that holds p99
+ * by value missed by a fraction of a sample, which with a few long frames in the tail moved the mean by
+ * several percent. Frames tied exactly at p99 cannot be told apart in a bin: the tail keeps only its share
+ * of them (the window's exact formula takes them all). */
+static inline double ps_hist_low1(const uint32_t *h, long n, double max) {
+    if (n <= 0) return 0.0;
+    double k = (double)(n - 1) * 0.99;
+    long i = (long)k;
+    long cnt = n - (k > (double)i ? i + 1 : i);
+    double sum = 0.0;
+    long need = cnt;
+    for (int b = PS_HBINS - 1; b >= 0 && need > 0; b--) {
         if (!h[b]) continue;
-        double lo = ps_hist_lo(b), w = ps_hist_width(b, max), hi = lo + w;
-        if (lo >= p) { sum += h[b] * (lo + w / 2); cnt += h[b]; continue; }
-        if (hi > p && w > 0.0) { double f = (hi - p) / w; sum += h[b] * f * (p + hi) / 2; cnt += h[b] * f; }
-        break;
+        long t = (long)h[b] < need ? (long)h[b] : need;
+        /* the top t of the bin's h[b] samples, at lo + (j + 0.5) / h[b] * w for j = h[b] - t .. h[b] - 1 */
+        sum += (double)t * ps_hist_lo(b) + ps_hist_width(b, max) / h[b] * ((double)t * (2.0 * h[b] - (double)t) / 2.0);
+        need -= t;
     }
-    return cnt > 0.0 && sum > 0.0 ? 1000.0 / (sum / cnt) : 0.0;
+    return sum > 0.0 ? 1000.0 / (sum / (double)cnt) : 0.0;
 }
 
 /* ------------------------------------------------------------------ scope stack (4.3) */
@@ -366,6 +376,54 @@ static inline void ps_frame_present(PsFrameState *f, uint64_t t, const PsIn *in,
     if (in->area != -1) f->area_prev = in->area;
 }
 
+/* ------------------------------------------------------------------ counter snapshots (4.3) */
+/* the producers' counters as perf.c reads them: albw_os_main_waits (ns), albw_fs_romfs_stats (reads, bytes, us,
+ * main-thread us; 32-bit, wrapping), albw_texpack_worker_us (32-bit, wrapping), render_stats().tex_uploads */
+typedef struct {
+    uint64_t mw[3];
+    uint32_t rfs[4];
+    uint32_t tpw;
+    uint64_t tex;
+} PsCounters;
+/* frame n's counter inputs: the main thread's waits and RomFS time since the frame start (they lie inside busy),
+ * the parallel counters since the last present. Fills only the counter fields of *in. */
+static inline void ps_counters_in(const PsCounters *now, const PsCounters *pres, const PsCounters *start, PsIn *in) {
+    for (int k = 0; k < 3; k++) in->os_wait_ns[k] = now->mw[k] > start->mw[k] ? now->mw[k] - start->mw[k] : 0;
+    in->romfs_main_ns = (uint64_t)ps_d32(now->rfs[3], start->rfs[3]) * 1000u;
+    in->romfs_n = ps_d32(now->rfs[0], pres->rfs[0]);
+    in->romfs_kb = ps_d32(now->rfs[1], pres->rfs[1]) / 1024u;
+    in->romfs_ns = (uint64_t)ps_d32(now->rfs[2], pres->rfs[2]) * 1000u;
+    in->texpack_worker_ns = (uint64_t)ps_d32(now->tpw, pres->tpw) * 1000u;
+    in->tex_n = (uint32_t)(now->tex - pres->tex);
+}
+
+/* ------------------------------------------------------------------ perf.c's own cost (self=, 4.9) */
+/* per frame: the present / pace / frame-start hooks' measured work, plus every scope and shader-note hook call
+ * on the main thread priced at a cost calibrated once at init (timing each call would double its cost) */
+typedef struct {
+    uint64_t frame_ns;      /* measured this frame */
+    uint32_t events;        /* hook calls this frame */
+    double event_ns;        /* calibrated price of one hook call */
+    uint64_t sum_ns, max_ns;
+    long n;
+} PsSelf;
+static inline void ps_self_init(PsSelf *s, double event_ns) {
+    memset(s, 0, sizeof *s);
+    s->event_ns = event_ns > 0.0 ? event_ns : 0.0;
+}
+static inline void ps_self_add(PsSelf *s, uint64_t ns) { s->frame_ns += ns; }
+static inline void ps_self_event(PsSelf *s) { s->events++; }
+static inline void ps_self_frame(PsSelf *s) {
+    uint64_t f = s->frame_ns + (uint64_t)((double)s->events * s->event_ns + 0.5);
+    s->sum_ns += f;
+    if (f > s->max_ns) s->max_ns = f;
+    s->n++;
+    s->frame_ns = 0;
+    s->events = 0;
+}
+static inline double ps_self_mean_us(const PsSelf *s) { return s->n ? (double)s->sum_ns / (double)s->n / 1000.0 : 0.0; }
+static inline double ps_self_max_us(const PsSelf *s) { return (double)s->max_ns / 1000.0; }
+
 /* ------------------------------------------------------------------ summary window (4.2) */
 typedef struct {
     double x[PS_RING], work[PS_RING];   /* included frame_ms / work_ms */
@@ -463,7 +521,7 @@ static inline void ps_session_stats(const PsSession *s, PsStats *o) {
     o->p50 = ps_hist_pct(s->h, s->n, 0.50, s->max);
     o->p95 = ps_hist_pct(s->h, s->n, 0.95, s->max);
     o->p99 = ps_hist_pct(s->h, s->n, 0.99, s->max);
-    o->low1 = ps_hist_low1(s->h, o->p99, s->max);
+    o->low1 = ps_hist_low1(s->h, s->n, s->max);
     o->max = s->max;
     o->gt20 = s->gt20;
     o->gt33 = s->gt33;

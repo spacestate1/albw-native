@@ -32,28 +32,26 @@ static struct {
     int done;               /* the total line was printed */
     long fm_lines;
     /* counter snapshots: at the last present (any thread) and at the frame start (main thread) */
-    uint32_t rfs_prev[4], tpw_prev, rfs_main_start;
-    uint64_t tex_prev, mw_start[3];
+    PsCounters c_pres, c_start;
+    uint64_t t_pres;        /* the primary present's stamp (taken just before the swap) */
     uint64_t pace_t0;
-    /* perf.c's own cost */
-    uint64_t self_frame, self_sum, self_max;
-    long self_n;
 } g_perf;
 static PsFrameState g_pf;
 static PsWindow g_pwin;
 static PsPolicy g_ppol;
 static PsSession g_psess;
+static PsSelf g_pself;      /* perf.c's own cost: the "self=" of the total line */
 
 #define PERF_MAIN() (g_perf.on && pthread_self() == g_perf.tid)
 
 void albw_perf_scope_begin(int id) {
-    if (PERF_MAIN()) ps_scope_push(&g_pf.sc, id, plat_ticks_ns());
+    if (PERF_MAIN()) { ps_self_event(&g_pself); ps_scope_push(&g_pf.sc, id, plat_ticks_ns()); }
 }
 void albw_perf_scope_end(int id) {
-    if (PERF_MAIN()) ps_scope_pop(&g_pf.sc, id, plat_ticks_ns());
+    if (PERF_MAIN()) { ps_self_event(&g_pself); ps_scope_pop(&g_pf.sc, id, plat_ticks_ns()); }
 }
 void albw_perf_shader_note(int binary) {
-    if (PERF_MAIN()) ps_frame_shader(&g_pf, binary);
+    if (PERF_MAIN()) { ps_self_event(&g_pself); ps_frame_shader(&g_pf, binary); }
 }
 /* pace_restart (Esc menu, name entry, prewarm, plat_init, state load, background pause): every pause path */
 void albw_perf_discontinuity(void) {
@@ -102,6 +100,27 @@ static int32_t perf_area(void) {
     return PS_AREA((int8_t)mp[0x18], scene);
 }
 
+/* the price of one scope / note hook call for self= (4.9): the same thread check, clock read and push / pop,
+ * timed once at init (timing every call would double its cost) */
+static double perf_hook_ns(void) {
+    enum { K = 256 };
+    PsScopes sc;
+    ps_scope_reset(&sc);
+    uint64_t a = plat_ticks_ns();
+    for (int i = 0; i < K; i++) {
+        if (pthread_self() == g_perf.tid) ps_scope_push(&sc, PS_EXEC, plat_ticks_ns());
+        if (pthread_self() == g_perf.tid) ps_scope_pop(&sc, PS_EXEC, plat_ticks_ns());
+    }
+    return (double)(plat_ticks_ns() - a) / (2.0 * K);
+}
+/* the producers' counters (4.3) */
+static void perf_counters(PsCounters *c) {
+    albw_os_main_waits(c->mw);
+    albw_fs_romfs_stats(c->rfs);
+    c->tpw = albw_texpack_worker_us();
+    c->tex = render_stats().tex_uploads;
+}
+
 static void perf_env_notice(const char *name, const char *v, const char *want) {
     fprintf(stderr, "platform: perf: ignoring %s=%.16s (%s)\n", name, v, want);
 }
@@ -134,40 +153,38 @@ static void perf_init(void) {
     ps_window_reset(&g_pwin);
     memset(&g_ppol, 0, sizeof g_ppol);
     memset(&g_psess, 0, sizeof g_psess);
+    ps_self_init(&g_pself, g_perf.on ? perf_hook_ns() : 0.0);
     if (!g_perf.summary) fprintf(stderr, "platform: perf: summary off (ALBW_PERF=0)\n");
     else if (g_perf.every) fprintf(stderr, "platform: perf: every summary window printed (ALBW_PERF=2)\n");
     if (g_perf.summary && iv != 10) fprintf(stderr, "platform: perf: summary window %ld s (ALBW_PERF_INTERVAL)\n", iv);
     if (fm >= 0) fprintf(stderr, "platform: perf: slow-frame breakdown over %ld ms (ALBW_FRAME_MS)\n", fm);
 }
 
-/* immediately before the primary swap: frame n's record, the slow-frame line, the summary window */
+/* immediately before the primary swap: only the stamp t_pres. Frame n's record is built after the swap returns
+ * (perf_present_end), so formatting, printing and a window close's sorting never delay the swap itself */
 static void perf_present_begin(void) {
+    if (!g_perf.on) return;
+    ps_self_event(&g_pself);
+    g_perf.t_pres = plat_ticks_ns();
+}
+/* after the primary swap returned: frame n's record (it ends at t_pres), the swap's duration, the slow-frame
+ * line, the summary window. This work falls in frame n+1's wait part, ahead of the pacer's sleep */
+static void perf_present_end(void) {
     if (!g_perf.on) return;
     uint64_t t = plat_ticks_ns();
     PsIn in;
     memset(&in, 0, sizeof in);
     in.frame = g_plat_frames;
-    uint64_t mw[3];
-    albw_os_main_waits(mw);
-    for (int k = 0; k < 3; k++) in.os_wait_ns[k] = mw[k] > g_perf.mw_start[k] ? mw[k] - g_perf.mw_start[k] : 0;
-    uint32_t rf[4];
-    albw_fs_romfs_stats(rf);
-    in.romfs_n = ps_d32(rf[0], g_perf.rfs_prev[0]);
-    in.romfs_kb = ps_d32(rf[1], g_perf.rfs_prev[1]) / 1024u;
-    in.romfs_ns = (uint64_t)ps_d32(rf[2], g_perf.rfs_prev[2]) * 1000u;
-    in.romfs_main_ns = (uint64_t)ps_d32(rf[3], g_perf.rfs_main_start) * 1000u;
-    uint32_t tw = albw_texpack_worker_us();
-    in.texpack_worker_ns = (uint64_t)ps_d32(tw, g_perf.tpw_prev) * 1000u;
-    uint64_t tex = render_stats().tex_uploads;
-    in.tex_n = (uint32_t)(tex - g_perf.tex_prev);
+    PsCounters c;
+    perf_counters(&c);
+    ps_counters_in(&c, &g_perf.c_pres, &g_perf.c_start, &in);
+    g_perf.c_pres = c;
     in.period_ns = perf_period_ns();
     in.speed = g_dbg_speed;
     in.area = perf_area();
-    memcpy(g_perf.rfs_prev, rf, sizeof rf);
-    g_perf.tpw_prev = tw;
-    g_perf.tex_prev = tex;
     PsFrame fr;
-    ps_frame_present(&g_pf, t, &in, &fr);
+    ps_frame_present(&g_pf, g_perf.t_pres, &in, &fr);
+    ps_frame_swapped(&g_pf, t);
     char line[512];
     if (g_perf.frame_ms_lim >= 0 && !(fr.flags & PF_X) && fr.frame_ms > (double)g_perf.frame_ms_lim) {
         if (g_perf.fm_lines < PERF_FRAME_MS_LINES) {
@@ -179,32 +196,26 @@ static void perf_present_begin(void) {
     if (g_perf.summary) {
         PsStats st;
         ps_session_add(&g_psess, &fr);
-        if (ps_window_add(&g_pwin, &fr, g_perf.interval_ns, &st) && ps_policy_print(&g_ppol, &st, t, g_perf.every)) {
-            ps_format_summary(line, sizeof line, (long)((t - g_perf.t_init) / 1000000000ull), &st, perf_mode(),
+        if (ps_window_add(&g_pwin, &fr, g_perf.interval_ns, &st) &&
+            ps_policy_print(&g_ppol, &st, g_perf.t_pres, g_perf.every)) {
+            ps_format_summary(line, sizeof line, (long)((g_perf.t_pres - g_perf.t_init) / 1000000000ull), &st, perf_mode(),
                               g_dbg_speed, g_perf.gpu_sw);
             fprintf(stderr, "%s\n", line);
         }
     }
-    /* perf.c's own cost this frame (present_begin, present_end, the pace and frame-start stamps) */
-    g_perf.self_frame += plat_ticks_ns() - t;
-    g_perf.self_sum += g_perf.self_frame;
-    if (g_perf.self_frame > g_perf.self_max) g_perf.self_max = g_perf.self_frame;
-    g_perf.self_n++;
-    g_perf.self_frame = 0;
-}
-/* after the primary swap returned */
-static void perf_present_end(void) {
-    if (!g_perf.on) return;
-    uint64_t t = plat_ticks_ns();
-    ps_frame_swapped(&g_pf, t);
-    g_perf.self_frame += plat_ticks_ns() - t;
+    /* perf.c's own cost this frame: this hook and the frame-start hook measured, every other hook call priced */
+    ps_self_add(&g_pself, plat_ticks_ns() - t);
+    ps_self_frame(&g_pself);
 }
 /* around frame_pace (the pacer's sleep, spin and late-start delay) */
 static void perf_pace_begin(void) {
-    if (g_perf.on) g_perf.pace_t0 = plat_ticks_ns();
+    if (!g_perf.on) return;
+    ps_self_event(&g_pself);
+    g_perf.pace_t0 = plat_ticks_ns();
 }
 static void perf_pace_end(void) {
     if (!g_perf.on) return;
+    ps_self_event(&g_pself);
     uint64_t t = plat_ticks_ns();
     ps_frame_paced(&g_pf, t > g_perf.pace_t0 ? t - g_perf.pace_t0 : 0);
 }
@@ -213,11 +224,9 @@ static void perf_frame_start(void) {
     if (!g_perf.on) return;
     uint64_t t = plat_ticks_ns();
     ps_frame_start(&g_pf, t);
-    albw_os_main_waits(g_perf.mw_start);
-    uint32_t rf[4];
-    albw_fs_romfs_stats(rf);
-    g_perf.rfs_main_start = rf[3];
-    g_perf.self_frame += plat_ticks_ns() - t;
+    albw_os_main_waits(g_perf.c_start.mw);
+    albw_fs_romfs_stats(g_perf.c_start.rfs);
+    ps_self_add(&g_pself, plat_ticks_ns() - t);
 }
 /* plat_ss_loaded: the loading process's open scopes are gone; the frame is excluded */
 static void perf_ss_loaded(void) {
@@ -231,7 +240,5 @@ static void perf_shutdown(void) {
     ps_session_stats(&g_psess, &st);
     char line[512];
     ps_format_total(line, sizeof line, (long)((plat_ticks_ns() - g_perf.t_init) / 1000000000ull), &st, perf_mode(),
-                    g_perf.self_n ? (double)g_perf.self_sum / (double)g_perf.self_n / 1000.0 : 0.0,
-                    (double)g_perf.self_max / 1000.0);
-    fprintf(stderr, "%s\n", line);
-}
+                    ps_self_mean_us(&g_pself), ps_self_max_us(&g_pself));
+    fprintf(stderr, "%s\n", line);}
