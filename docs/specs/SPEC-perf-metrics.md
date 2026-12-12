@@ -282,8 +282,10 @@ precedent `qol_plat.c:61`). No locks, no 64-bit atomics.
 ### 4.4 Hitch attribution
 
 Each frame record holds per-cause **exclusive** ms: `shader`, `tex_decode`, `tex_upload`,
-`texpack_sync`, `texpack_drain` (self time only), `render_other` (`render_ms` minus the render
-causes above, always `>= 0` because causes are exclusive and nested inside render scopes),
+`texpack_sync`, `texpack_drain` (self time only), the self time of each render component, `exec`,
+`scanout`, `composite` and `frame_end` (together `render_ms` minus the render causes above, each
+`>= 0` because causes are exclusive and nested inside render scopes; one `render_other` until review
+round 5, which hid whether a first-draw `exec` or a `scanout` stall made the hitch),
 `gfx_wait`, `wait_sync`, `sleep`, `sched`, `swap0`, `romfs_main`, and `game` (derived). The causes
 sum to at most `busy_ms`; if a counter overlap pushes them over (for example a main-thread RomFS
 read that also waits in `os.c`), `game` is clamped to 0 and the frame gets flag `O` (overlap). The
@@ -445,12 +447,13 @@ signal SDL does not turn into `SDL_EVENT_QUIT` in time, or by `KILL`, prints no 
 **Slow-frame line** (`ALBW_FRAME_MS=<ms>`, replacing today's format; nothing parses the old one):
 
 ```
-frame-ms: f=1234 92.00 ms: busy 86.10 (render 78.30: exec 74.00 frame_end 2.10 composite 0.90 scanout 0.40; blocked 0.40: sync 0.40; game 7.40) wait 5.90 (swap 1.20 pace 4.70) | top texpack_sync 70.20 | texpack_sync 70.20 tex_decode 2.10 tex_upload 0.60 shader 0.30 render_other 5.10 | tex 3 shader 0c/1b | romfs 12 340KB 1.20 (main 0.00) | area 3:12->3:14
+frame-ms: f=1234 92.00 ms: busy 86.10 (render 78.30: exec 74.00 frame_end 2.10 composite 0.90 scanout 0.40; blocked 0.40: sync 0.40; game 7.40) wait 5.90 (swap 1.20 pace 4.70) | top texpack_sync 70.20 | texpack_sync 70.20 exec 5.10 tex_decode 2.10 tex_upload 0.60 shader 0.30 | tex 3 shader 0c/1b | romfs 12 340KB 1.20 (main 0.00) | area 3:12->3:14
 ```
 
 Printed when `frame_ms > lim` (new frame definition). `f` is the present's own `g_plat_frames`
 (today's line prints the previous frame's number). Render components are inclusive; the cause list
-after `top` is exclusive, largest first, causes under 0.05 ms omitted. Only nonzero blocked kinds
+after `top` is exclusive (there `exec`, `scanout`, `composite` and `frame_end` are each component's self
+time, so `exec 74.00` before `top` and `exec 5.10` after it are the same scope's inclusive and self time), largest first, causes under 0.05 ms omitted. Only nonzero blocked kinds
 are listed. In the `wait` part, `core_wait` and `other` appear only when nonzero (0.005 ms or more):
 `wait 20.97 (swap 0.03 pace 16.32 core_wait 4.62)`. `0c/1b` = compiled / binary-loaded. Capped at 1000 lines per session, then one
 `frame-ms: further lines suppressed`.
@@ -588,7 +591,7 @@ different model family, both families recorded in the merge basis.
   µs consume-stamp rebuild across a wrap, and a stamp older than `t_deq` left pending. State-machine cases (event sequences fed to
   `perfstats.h`): present / scope / discontinuity / save events produce the expected `X` frames and
   window contents; early window close on a full ring; the print policy (first window, heartbeat,
-  late, fps change); nested scopes charge exclusive time, `render_other >= 0`, causes sum to at most
+  late, fps change); nested scopes charge exclusive time, the render components' self times `>= 0`, causes sum to at most
   `busy`, overflow sets `O`; top-cause selection, including a 90 ms primary swap plus 4 ms of game work that must name `swap`; exact strings from the summary, total, frame-ms and
   CSV formatters (byte limits, percent-encoding, empty GPU and latency fields); a lone overflow-bin
   stall and a bin-bottom cluster in the session totals; the pacer's period across a speed change.

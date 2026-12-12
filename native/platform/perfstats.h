@@ -16,17 +16,21 @@
 #include "perf.h"   /* PS_* scope ids */
 
 /* ------------------------------------------------------------------ causes and flags */
-/* per-frame exclusive causes (4.4): the busy causes (shader .. game), then the wait-side components */
+/* per-frame exclusive causes (4.4): the busy causes (shader .. game), then the wait-side components. The render
+ * components' own self time is one cause per component (exec .. frame_end, in PS_EXEC.. order), so top names the
+ * one that stalled (review round 5; it was one "render_other") */
 enum {
-    PC_SHADER, PC_TEX_DECODE, PC_TEX_UPLOAD, PC_TEXPACK_SYNC, PC_TEXPACK_DRAIN, PC_RENDER_OTHER,   /* render */
+    PC_SHADER, PC_TEX_DECODE, PC_TEX_UPLOAD, PC_TEXPACK_SYNC, PC_TEXPACK_DRAIN,                    /* render */
+    PC_EXEC, PC_SCANOUT, PC_COMPOSITE, PC_FRAME_END,                                               /* render self */
     PC_GFX_WAIT, PC_WAIT_SYNC, PC_SLEEP, PC_SCHED, PC_SWAP0, PC_ROMFS_MAIN,                        /* blocked */
     PC_GAME,                                                                                       /* derived */
     PC_SWAP, PC_PACE, PC_CORE_WAIT, PC_WAIT_OTHER,                                                 /* wait */
     PC_N
 };
-#define PC_RENDER_N (PC_RENDER_OTHER + 1)
+#define PC_RENDER_N (PC_FRAME_END + 1)
+_Static_assert(PC_FRAME_END - PC_EXEC == PS_FRAME_END - PS_EXEC && PS_EXEC == 0, "render self causes follow PS_EXEC..");
 static const char *const ps_cause_name[PC_N] = {
-    "shader", "tex_decode", "tex_upload", "texpack_sync", "texpack_drain", "render_other",
+    "shader", "tex_decode", "tex_upload", "texpack_sync", "texpack_drain", "exec", "scanout", "composite", "frame_end",
     "gfx_wait", "wait_sync", "sleep", "sched", "swap0", "romfs_main", "game", "swap", "pace", "core_wait",
     "wait_other"};
 /* the main thread's os.c wait totals (albw_os_main_waits order) */
@@ -375,14 +379,13 @@ static inline void ps_frame_present(PsFrameState *f, uint64_t t, const PsIn *in,
     o->cause_ms[PC_CORE_WAIT] = ps_ms(f->core_prev_ns);
     o->cause_ms[PC_WAIT_OTHER] = ps_ms(wait_ns > sp ? wait_ns - sp : 0);
     /* busy causes: scope self times, the os.c waits, main-thread RomFS */
-    uint64_t render_other = ex[PS_EXEC] + ex[PS_SCANOUT] + ex[PS_COMPOSITE] + ex[PS_FRAME_END];
     uint64_t c_ns[PC_GAME] = {0};
     c_ns[PC_SHADER] = ex[PS_SHADER];
     c_ns[PC_TEX_DECODE] = ex[PS_TEX_DECODE];
     c_ns[PC_TEX_UPLOAD] = ex[PS_TEX_UPLOAD];
     c_ns[PC_TEXPACK_SYNC] = ex[PS_TEXPACK_SYNC];
     c_ns[PC_TEXPACK_DRAIN] = ex[PS_TEXPACK_DRAIN];
-    c_ns[PC_RENDER_OTHER] = render_other;
+    for (int k = 0; k < 4; k++) c_ns[PC_EXEC + k] = ex[PS_EXEC + k];   /* each component's self time */
     c_ns[PC_GFX_WAIT] = ex[PS_GFX_WAIT];
     c_ns[PC_WAIT_SYNC] = in->os_wait_ns[PS_W_SYNC];
     c_ns[PC_SLEEP] = in->os_wait_ns[PS_W_SLEEP];

@@ -320,7 +320,8 @@ static void test_frames(void) {
           f.frame_ms, f.busy_ms, f.wait_ms);
     CHECK(NEAR(f.swap_ms, 1, 1e-9) && NEAR(f.pace_ms, 4, 1e-9) && NEAR(f.cause_ms[PC_WAIT_OTHER], 1, 1e-9), "wait parts");
     CHECK(NEAR(f.render_ms, 4, 1e-9) && NEAR(f.comp_ms[PS_EXEC], 3, 1e-9) && NEAR(f.comp_ms[PS_COMPOSITE], 1, 1e-9), "render");
-    CHECK(NEAR(f.cause_ms[PC_RENDER_OTHER], 4, 1e-9), "render_other %f", f.cause_ms[PC_RENDER_OTHER]);
+    CHECK(NEAR(f.cause_ms[PC_EXEC], 3, 1e-9) && NEAR(f.cause_ms[PC_COMPOSITE], 1, 1e-9), "exec %f composite %f",
+          f.cause_ms[PC_EXEC], f.cause_ms[PC_COMPOSITE]);
     CHECK(NEAR(f.blocked_ms, 2, 1e-9) && NEAR(f.cause_ms[PC_SLEEP], 2, 1e-9), "blocked %f", f.blocked_ms);
     CHECK(NEAR(f.cause_ms[PC_GAME], 8, 1e-9) && NEAR(f.work_ms, 12, 1e-9), "game %f work %f", f.cause_ms[PC_GAME], f.work_ms);
     CHECK(f.top == PC_GAME, "game over half of busy is the top cause (%d)", f.top);
@@ -455,7 +456,7 @@ static void test_attribution(void) {
     ps_frame_scope_pop(&st, PS_EXEC, MS(175));
     ps_frame_present(&st, MS(190), &in, &f);
     CHECK(f.top == PC_TEXPACK_SYNC, "texpack_sync hitch: top %s", ps_cause_name[f.top]);
-    CHECK(NEAR(f.cause_ms[PC_TEXPACK_SYNC], 70, 1e-9) && NEAR(f.cause_ms[PC_RENDER_OTHER], 5, 1e-9), "exclusive");
+    CHECK(NEAR(f.cause_ms[PC_TEXPACK_SYNC], 70, 1e-9) && NEAR(f.cause_ms[PC_EXEC], 5, 1e-9), "exclusive");
     CHECK(NEAR(f.cause_ms[PC_GAME], 15, 1e-9), "game %f", f.cause_ms[PC_GAME]);
     /* overlap: counters past busy clamp game to 0 and flag O */
     ps_frame_swapped(&st, MS(191));
@@ -466,7 +467,8 @@ static void test_attribution(void) {
     in.romfs_main_ns = MS(5);
     ps_frame_present(&st, MS(208), &in, &f);
     CHECK((f.flags & PF_O) && f.cause_ms[PC_GAME] == 0.0, "overlap O (flags %#x game %f)", f.flags, f.cause_ms[PC_GAME]);
-    CHECK(f.cause_ms[PC_RENDER_OTHER] >= 0.0, "render_other never negative");
+    CHECK(f.cause_ms[PC_EXEC] >= 0.0 && f.cause_ms[PC_SCANOUT] >= 0.0 && f.cause_ms[PC_COMPOSITE] >= 0.0 &&
+          f.cause_ms[PC_FRAME_END] >= 0.0, "render self times never negative");
     /* swap0 is blocked time, not game */
     in = in0();
     ps_frame_swapped(&st, MS(209));
@@ -527,7 +529,7 @@ static void test_pace_cause(void) {
     ps_frame_scope_pop(&st, PS_COMPOSITE, t0 + MS(33.15));
     ps_frame_present(&st, t0 + MS(33.43), &in, &f);
     CHECK(NEAR(f.busy_ms, 17.09, 1e-6) && NEAR(f.pace_ms, 16.31, 1e-6), "f=4930 busy %f pace %f", f.busy_ms, f.pace_ms);
-    CHECK(f.top == PC_RENDER_OTHER, "f=4930: top %s %.2f (want the render self time, not pace)", ps_cause_name[f.top],
+    CHECK(f.top == PC_EXEC, "f=4930: top %s %.2f (want exec, not pace)", ps_cause_name[f.top],
           f.cause_ms[f.top]);
     ps_session_add(&sess, &f);
     PsStats s;
@@ -591,6 +593,63 @@ static void test_core_wait(void) {
     ps_frame_present(&st, MS(80), &in, &f);
     CHECK(f.cause_ms[PC_CORE_WAIT] == 0.0 && NEAR(f.cause_ms[PC_WAIT_OTHER], 1, 1e-6), "no core wait seen: %f other %f",
           f.cause_ms[PC_CORE_WAIT], f.cause_ms[PC_WAIT_OTHER]);
+}
+
+/* review round 5 (Fable 5.2, finding 5): the render components' self time names its component in top and in
+ * the cause list (exec, scanout, composite, frame_end), not one render_other: a first-draw exec frame and a
+ * scanout stall are different transition hitches. Checked by name */
+static int cause_is(int c, const char *name) { return c >= 0 && c < PC_N && !strcmp(ps_cause_name[c], name); }
+static void test_render_component(void) {
+    PsFrameState st;
+    PsFrame f;
+    PsIn in = in0();
+    ps_frame_init(&st);
+    ps_frame_present(&st, MS(0), &in, &f);
+    /* f=3661: 76.82 ms, a first draw of the new area: exec 56.10 inclusive, 47 textures (tex_upload 2.5) */
+    ps_frame_swapped(&st, MS(0.1));
+    ps_frame_paced(&st, MS(1), 16666667, 100);
+    ps_frame_start(&st, MS(1.2));
+    ps_frame_scope_push(&st, PS_EXEC, MS(2));
+    ps_frame_scope_push(&st, PS_TEX_UPLOAD, MS(10));
+    ps_frame_scope_pop(&st, PS_TEX_UPLOAD, MS(12.5));
+    ps_frame_scope_pop(&st, PS_EXEC, MS(58.1));
+    ps_frame_scope_push(&st, PS_SCANOUT, MS(60));
+    ps_frame_scope_pop(&st, PS_SCANOUT, MS(62));
+    ps_frame_present(&st, MS(76.82), &in, &f);
+    CHECK(cause_is(f.top, "exec") && NEAR(f.cause_ms[f.top], 53.6, 1e-6), "f=3661: top %s %.2f (want exec 53.60)",
+          ps_cause_name[f.top], f.cause_ms[f.top]);
+    /* f=3665: 81.32 ms, a scanout stall (the driver's sync): scanout 65.86, exec 6 */
+    uint64_t t0 = MS(76.82);
+    ps_frame_swapped(&st, t0 + MS(0.1));
+    ps_frame_paced(&st, MS(1), 16666667, 100);
+    ps_frame_start(&st, t0 + MS(1.2));
+    ps_frame_scope_push(&st, PS_EXEC, t0 + MS(2));
+    ps_frame_scope_pop(&st, PS_EXEC, t0 + MS(8));
+    ps_frame_scope_push(&st, PS_SCANOUT, t0 + MS(10));
+    ps_frame_scope_pop(&st, PS_SCANOUT, t0 + MS(75.86));
+    ps_frame_present(&st, t0 + MS(81.32), &in, &f);
+    CHECK(cause_is(f.top, "scanout") && NEAR(f.cause_ms[f.top], 65.86, 1e-6), "f=3665: top %s %.2f (want scanout)",
+          ps_cause_name[f.top], f.cause_ms[f.top]);
+    char buf[512];
+    ps_format_frame_ms(buf, sizeof buf, &f);
+    CHECK(strstr(buf, "| top scanout 65.86 | scanout 65.86 exec 6.00 |") != NULL, "f=3665 line: %s", buf);
+    /* composite and frame_end self time too */
+    t0 += MS(81.32);
+    ps_frame_swapped(&st, t0 + MS(0.1));
+    ps_frame_paced(&st, MS(1), 16666667, 100);
+    ps_frame_start(&st, t0 + MS(1.2));
+    ps_frame_scope_push(&st, PS_FRAME_END, t0 + MS(2));
+    ps_frame_scope_push(&st, PS_TEXPACK_DRAIN, t0 + MS(3));
+    ps_frame_scope_pop(&st, PS_TEXPACK_DRAIN, t0 + MS(4));
+    ps_frame_scope_pop(&st, PS_FRAME_END, t0 + MS(30));
+    ps_frame_scope_push(&st, PS_COMPOSITE, t0 + MS(31));
+    ps_frame_scope_pop(&st, PS_COMPOSITE, t0 + MS(33));
+    ps_frame_present(&st, t0 + MS(35), &in, &f);
+    CHECK(cause_is(f.top, "frame_end") && NEAR(f.cause_ms[f.top], 27, 1e-6), "frame_end: top %s %.2f",
+          ps_cause_name[f.top], f.cause_ms[f.top]);
+    double rsum = 0;
+    for (int c = 0; c < PC_RENDER_N; c++) rsum += f.cause_ms[c];
+    CHECK(NEAR(rsum, f.render_ms, 1e-6), "render causes sum to render_ms: %f %f", rsum, f.render_ms);
 }
 
 /* ------------------------------------------------------------------ windows and the print policy */
@@ -710,13 +769,13 @@ static void test_strings(void) {
     f.comp_ms[PS_SCANOUT] = 0.4; f.blocked_ms = 0.4; f.cause_ms[PC_WAIT_SYNC] = 0.4; f.cause_ms[PC_GAME] = 7.4;
     f.cause_ms[PC_SWAP] = 1.2; f.cause_ms[PC_PACE] = 4.7;
     f.cause_ms[PC_TEXPACK_SYNC] = 70.2; f.cause_ms[PC_TEX_DECODE] = 2.1; f.cause_ms[PC_TEX_UPLOAD] = 0.6;
-    f.cause_ms[PC_SHADER] = 0.3; f.cause_ms[PC_RENDER_OTHER] = 5.1; f.cause_ms[PC_TEXPACK_DRAIN] = 0.04;
+    f.cause_ms[PC_SHADER] = 0.3; f.cause_ms[PC_EXEC] = 5.1; f.cause_ms[PC_TEXPACK_DRAIN] = 0.04;
     f.top = PC_TEXPACK_SYNC; f.tex_n = 3; f.shader_c = 0; f.shader_b = 1;
     f.romfs_n = 12; f.romfs_kb = 340; f.romfs_ms = 1.2; f.area_prev = PS_AREA(3, 12); f.area = PS_AREA(3, 14);
     ps_format_frame_ms(buf, sizeof buf, &f);
     want = "frame-ms: f=1234 92.00 ms: busy 86.10 (render 78.30: exec 74.90 frame_end 2.10 composite 0.90 scanout 0.40; "
            "blocked 0.40: sync 0.40; game 7.40) wait 5.90 (swap 1.20 pace 4.70) | top texpack_sync 70.20 | "
-           "texpack_sync 70.20 render_other 5.10 tex_decode 2.10 tex_upload 0.60 shader 0.30 | tex 3 shader 0c/1b | "
+           "texpack_sync 70.20 exec 5.10 tex_decode 2.10 tex_upload 0.60 shader 0.30 | tex 3 shader 0c/1b | "
            "romfs 12 340KB 1.20 (main 0.00) | area 3:12->3:14";
     CHECK(!strcmp(buf, want), "frame-ms\n got  %s\n want %s", buf, want);
     /* other wait, parallel worker, overlap, no area, nothing blocked */
@@ -764,6 +823,7 @@ int main(void) {
     test_attribution();
     test_pace_cause();
     test_core_wait();
+    test_render_component();
     test_windows();
     test_strings();
     printf("perfstats_test: %d checks, %d failed\n", g_checks, g_fail);
