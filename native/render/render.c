@@ -4608,21 +4608,23 @@ static void ps_reserve(PStream *ps, size_t cap, size_t o, size_t n) {
     }
 }
 
-/* append to a streaming buffer, orphaning it when full; returns the offset */
-static size_t stream(GLenum target, GLuint buf, size_t *off, size_t cap, const void *data, size_t n) {
-    if (rrp_guard()) return 0;   /* replay never streams (it draws from the frame-owned buffers) */
+/* append to a streaming buffer, orphaning it when full: *out is the offset of the data. false: nothing was
+ * uploaded and the caller drops its draw (0 is a valid offset, so failure is not an offset) */
+static bool stream(GLenum target, GLuint buf, size_t *off, size_t cap, const void *data, size_t n, size_t *out) {
+    if (rrp_guard()) return false;   /* replay never streams (it draws from the frame-owned buffers) */
+    /* larger than the whole buffer: the persistent ring would write past its mapping, the map / subdata paths
+       raise a GL error and leave the old bytes. The callers bound their sizes first; this is the backstop */
+    if (n > cap) { WARN_ONCE("stream upload of %zu bytes is larger than its %zu-byte buffer (dropped)", n, cap); return false; }
     glBindBuffer(target, buf);
     size_t o = (*off + 15) & ~(size_t)15;
     PStream *ps = buf == R.vbo ? &g_ps_vbo : buf == R.ibo ? &g_ps_ibo : NULL;
     if (ps && ps->ptr && n) {
-        /* larger than the whole ring (an index count from a corrupt command list): writing it would run past
-           the mapping. The map / subdata paths fail such an upload with a GL error; here it is dropped */
-        if (n > cap) { WARN_ONCE("stream upload of %zu bytes is larger than its %zu-byte buffer (dropped)", n, cap); return 0; }
         if (o + n > cap) o = 0;
         ps_reserve(ps, cap, o, n);
         memcpy(ps->ptr + o, data, n);
         *off = o + n;
-        return o;
+        *out = o;
+        return true;
     }
     if (g_gl_es && rgl_map_range && n && g_stream_mode != 1) {
         GLbitfield fl = 0x0002 /* MAP_WRITE */ | 0x0020 /* MAP_UNSYNCHRONIZED */ | 0x0004 /* MAP_INVALIDATE_RANGE */;
@@ -4632,7 +4634,8 @@ static size_t stream(GLenum target, GLuint buf, size_t *off, size_t cap, const v
             memcpy(p, data, n);
             if (rgl_unmap(target)) {
                 *off = o + n;
-                return o;
+                *out = o;
+                return true;
             }
             /* GL_FALSE (OpenGL ES 3.2 §6.3.1): the data store became undefined while it was mapped (a display mode
                change...). Re-specify the whole store (orphan) and upload this range again; draws issued earlier from
@@ -4642,7 +4645,8 @@ static size_t stream(GLenum target, GLuint buf, size_t *off, size_t cap, const v
             glBufferData(target, (GLsizeiptr)cap, NULL, GL_STREAM_DRAW);
             glBufferSubData(target, 0, (GLsizeiptr)n, data);
             *off = n;
-            return 0;
+            *out = 0;
+            return true;
         }
     }
     if (o + n > cap) {
@@ -4651,7 +4655,8 @@ static size_t stream(GLenum target, GLuint buf, size_t *off, size_t cap, const v
     }
     glBufferSubData(target, (GLintptr)o, (GLsizeiptr)n, data);
     *off = o + n;
-    return o;
+    *out = o;
+    return true;
 }
 
 static const int ATTR_SIZE[4] = {1, 1, 2, 4};
@@ -4662,16 +4667,16 @@ static const GLenum PRIM_GL[3] = {GL_TRIANGLES, GL_TRIANGLE_STRIP, GL_TRIANGLE_F
  * stream() of the union of their ranges instead of one nearly identical copy each; each attribute's offset is
  * the group's plus its byte distance from the group's first attribute, so the GPU reads exactly the bytes the
  * per-attribute uploads gave it. An attribute joins the group only when that distance is below the stride and a
- * multiple of its component size (the per-attribute offsets were 16-aligned). Returns false - nothing uploaded,
- * the caller does it per attribute - when an attribute is over the size limit (draw_setup then drops the draw at
- * the same attribute as before). */
-static bool vtx_upload_coalesced(uint32_t vmin, uint32_t nv, size_t *off) {
+ * multiple of its component size (the per-attribute offsets were 16-aligned). Returns 1 when everything is
+ * uploaded; 0 - nothing uploaded, the caller does it per attribute - when an attribute is over the size limit
+ * (draw_setup then drops the draw at the same attribute as before); -1 when an upload failed (the draw is dropped). */
+static int vtx_upload_coalesced(uint32_t vmin, uint32_t nv, size_t *off) {
     int ord[RENDER_MAX_ATTRIBS], na = 0;
     for (int i = 0; i < RENDER_MAX_ATTRIBS; i++) {
         if (!R.attr[i].array) continue;
         int esz = ATTR_SIZE[R.attr[i].type] * R.attr[i].count;
         int stride = R.attr[i].stride ? R.attr[i].stride : esz;
-        if ((size_t)(nv - 1) * (size_t)stride + (size_t)esz > STREAM_BYTES / 2) return false;
+        if ((size_t)(nv - 1) * (size_t)stride + (size_t)esz > STREAM_BYTES / 2) return 0;
         int k = na++;   /* insertion sort by address (RENDER_MAX_ATTRIBS entries at most) */
         while (k > 0 && R.attr[ord[k - 1]].ptr > R.attr[i].ptr) { ord[k] = ord[k - 1]; k--; }
         ord[k] = i;
@@ -4693,14 +4698,15 @@ static bool vtx_upload_coalesced(uint32_t vmin, uint32_t nv, size_t *off) {
             if (ej > STREAM_BYTES / 2) break;
             if (ej > end) end = ej;
         }
-        size_t o = stream(GL_ARRAY_BUFFER, R.vbo, &R.vbo_off, STREAM_BYTES,
-                          (const uint8_t *)base + (size_t)vmin * stride, end);
+        size_t o;
+        if (!stream(GL_ARRAY_BUFFER, R.vbo, &R.vbo_off, STREAM_BYTES, (const uint8_t *)base + (size_t)vmin * stride, end, &o))
+            return -1;
         render_vtx_uploads++;
         render_vtx_uploads_saved += (unsigned long)(m - g - 1);
         for (int k = g; k < m; k++) off[ord[k]] = o + (size_t)(R.attr[ord[k]].ptr - base);
         g = m;
     }
-    return true;
+    return 1;
 }
 
 static bool draw_setup(uint32_t vmin, uint32_t vmax) {
@@ -4725,7 +4731,9 @@ static bool draw_setup(uint32_t vmin, uint32_t vmax) {
     bind_vao(R.vao);
     uint32_t nv = vmax - vmin + 1;
     size_t coff[RENDER_MAX_ATTRIBS];
-    bool coalesced = vtx_opt() && vtx_upload_coalesced(vmin, nv, coff);
+    int co = vtx_opt() ? vtx_upload_coalesced(vmin, nv, coff) : 0;
+    if (co < 0) return false;   /* a failed upload: nothing to draw from */
+    bool coalesced = co > 0;
     for (int i = 0; i < RENDER_MAX_ATTRIBS; i++) {
         uint16_t bit = (uint16_t)(1u << i);
         if (!R.attr[i].array) {
@@ -4745,9 +4753,10 @@ static bool draw_setup(uint32_t vmin, uint32_t vmax) {
         int stride = R.attr[i].stride ? R.attr[i].stride : esz;
         size_t n = (size_t)(nv - 1) * (size_t)stride + (size_t)esz;
         if (n > STREAM_BYTES / 2) { WARN_ONCE("vertex range too large (%zu bytes)", n); return false; }
-        size_t o = coalesced ? coff[i]
-                             : stream(GL_ARRAY_BUFFER, R.vbo, &R.vbo_off, STREAM_BYTES,
-                                      (const uint8_t *)R.attr[i].ptr + (size_t)vmin * (size_t)stride, n);
+        size_t o = 0;
+        if (coalesced) o = coff[i];
+        else if (!stream(GL_ARRAY_BUFFER, R.vbo, &R.vbo_off, STREAM_BYTES,
+                         (const uint8_t *)R.attr[i].ptr + (size_t)vmin * (size_t)stride, n, &o)) return false;
         if (!coalesced) render_vtx_uploads++;
         glVertexAttribPointer((GLuint)i, R.attr[i].count, ATTR_GL[R.attr[i].type], GL_FALSE, stride,
                               (const void *)(uintptr_t)o);
@@ -4909,6 +4918,13 @@ void render_draw(int prim, uint32_t first, uint32_t count) {
 void render_draw_indexed(int prim, const void *indices, int index_u16, uint32_t count) {
     if (!count || !indices || !render_ready()) return;
     lock();
+    /* more indices than the index stream buffer holds (a count from a corrupt command list): dropped here, before
+       the indices are read - the scan below and the capture's copy would run count entries into the input */
+    if (count > (STREAM_BYTES / 4) / (index_u16 ? 2u : 1u)) {
+        WARN_ONCE("indexed draw of %u indices is larger than the index stream buffer (dropped)", count);
+        unlock();
+        return;
+    }
     uint32_t mn = 0xFFFFFFFFu, mx = 0;
     if (vtx_opt()) idx_scan(indices, index_u16, count, &mn, &mx);   /* T2-2: branchless scan */
     else
@@ -4929,6 +4945,10 @@ void render_draw_indexed(int prim, const void *indices, int index_u16, uint32_t 
     }
     if (rrp_guard()) { unlock(); return; }
     bool ok = draw_setup(mn, mx);
+    /* the indices go up before the draw is captured: a failed upload drops the draw, captured or not */
+    size_t ibo_o = 0;
+    if (ok && !stream(GL_ELEMENT_ARRAY_BUFFER, R.ibo, &R.ibo_off, STREAM_BYTES / 4, indices,
+                      (size_t)count * (index_u16 ? 2 : 1), &ibo_o)) ok = false;
     if (!ok) g_cap_pending = false;
     if (ok && g_cap_pending) {
         if (dumping()) { g_cap_pending = false; interp_cap_fail(INTERP_FB_UNCAPTURED_DRAW); }
@@ -4948,8 +4968,7 @@ void render_draw_indexed(int prim, const void *indices, int index_u16, uint32_t 
         }
     }
     if (ok) {
-        size_t isz = (size_t)count * (index_u16 ? 2 : 1);
-        size_t o = stream(GL_ELEMENT_ARRAY_BUFFER, R.ibo, &R.ibo_off, STREAM_BYTES / 4, indices, isz);
+        size_t o = ibo_o;
         uint8_t *before = NULL;
         bool dmp = dumping();
         if (dmp) { dump_read(&before); bind_vao(R.vao); }

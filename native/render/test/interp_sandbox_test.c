@@ -3886,6 +3886,8 @@ static void test_perf(void) {
 }
 
 static char g_cache_paths[2][128];
+static void ps_case(void (*fn)(void), const char *name);
+static void oversized_index_case(void);
 static int run_suite(void) {
     /* the program binary cache open (a program built inside a capture saves its binary: the reviewer's shader-cache
        drain), in fresh per-process files */
@@ -3979,6 +3981,7 @@ static int run_suite(void) {
     test_rc2_rtt_no_tex();
     test_rc2_dump_no_fbo();
     test_perf();
+    ps_case(oversized_index_case, "oversized indexed draw");   /* forks */
 
     /* the strict profile held throughout */
     CHECK(g_core_violations == 0);
@@ -4028,7 +4031,7 @@ static void ps_case(void (*fn)(void), const char *name) {
     int st = 0;
     waitpid(pid, &st, 0);
     if (pid < 0 || !WIFEXITED(st) || WEXITSTATUS(st)) {
-        fprintf(stderr, "FAIL persistent stream case: %s%s\n", name, pid > 0 && WIFSIGNALED(st) ? " (crashed)" : "");
+        fprintf(stderr, "FAIL case (own process): %s%s\n", name, pid > 0 && WIFSIGNALED(st) ? " (crashed)" : "");
         g_failures++;
     }
 }
@@ -4054,6 +4057,35 @@ static void pst_basic(void) {
     CHECK(g_gl_error == 0);
 }
 
+/* #126 review, finding 4: an indexed draw whose indices cannot fit the index stream buffer is dropped before its
+   indices are read - nothing is drawn from the stale indices at offset 0, the index memory is never scanned. Every
+   profile (the map / glBufferSubData paths drew from stale data too) */
+static void oversized_index_case(void) {
+    size_t cap = (8u << 20) / 4;   /* render.c: STREAM_BYTES / 4, the index stream buffer */
+    uint8_t *big = malloc(cap + 16);
+    if (!big) abort();
+    for (size_t i = 0; i < cap + 16; i++) big[i] = (uint8_t)(i & 3);
+    ps_target();
+    render_draw_indexed(RPRIM_TRIANGLES, g_idx, 1, 6);
+    unsigned d0 = g_draws;
+    render_draw_indexed(RPRIM_TRIANGLES, big, 0, (uint32_t)cap + 3);       /* u8: one triangle too many */
+    CHECK(g_draws == d0);
+    render_draw_indexed(RPRIM_TRIANGLES, big, 1, (uint32_t)(cap / 2) + 3); /* u16: the same */
+    CHECK(g_draws == d0);
+    /* a count from a corrupt command list: the indices are one readable page, then nothing */
+    size_t pg = (size_t)sysconf(_SC_PAGESIZE);
+    uint8_t *m = mmap(NULL, 2 * pg, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (m == MAP_FAILED || mprotect(m + pg, pg, PROT_NONE)) abort();
+    render_draw_indexed(RPRIM_TRIANGLES, m, 1, 0x7FFFFFF0u);
+    CHECK(g_draws == d0);
+    munmap(m, 2 * pg);
+    render_draw_indexed(RPRIM_TRIANGLES, g_idx, 1, 6);   /* the next draw is unaffected */
+    CHECK(g_draws == d0 + 1);
+    CHECK(g_ps_races == 0);
+    CHECK(g_gl_error == 0);
+    free(big);
+}
+
 static int run_persist_suite(void) {
     setenv("ALBW_STREAM", "persist", 1);
     setenv("ALBW_NO_PROGRAM_CACHE", "1", 1);
@@ -4065,6 +4097,7 @@ static int run_persist_suite(void) {
     init_mock_gl();
     CHECK(render_ready() == 1);
     ps_case(pst_basic, "basic");
+    ps_case(oversized_index_case, "oversized indexed draw");
     if (g_failures) {
         fprintf(stderr, "interp_sandbox_test (%zu-bit, GLES 3.2 persistent stream): %d FAILED\n", sizeof(void *) * 8, g_failures);
         return 1;
