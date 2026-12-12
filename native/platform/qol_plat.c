@@ -943,6 +943,7 @@ static __attribute__((noinline)) int qol_write_durable(const char *path, const u
  * main thread inside albw_ss_frame_point, which runs after this frame's scanout into screens[] and
  * before anything changes them (composite, swap, resolution changes, the menu). */
 __attribute__((noinline)) void albw_ss_committed(const char *path, const void *hdr, const void *payload) {
+    albw_perf_ss_saved();   /* perf metrics: this frame saved a state (excluded, V) */
     uint64_t t0 = SDL_GetTicksNS(), pn = 0;
     memcpy(&pn, (const uint8_t *)hdr + 48, 8);   /* FileHdr.packed (little-endian, as written) */
     uint64_t digest = qol_fnv1a64(qol_fnv1a64(QOL_FNV64_INIT, hdr, QOL_SS_HDR), payload, (size_t)pn);

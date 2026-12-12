@@ -47,6 +47,13 @@ extern int texpack_request(int fmt, int w, int h, const void *raw, size_t rawsiz
     __attribute__((weak));
 extern int texpack_poll(TexpackResult *out) __attribute__((weak));
 
+/* perf metrics hooks (docs/specs/SPEC-perf-metrics.md 4.3): strong in native/platform/perf.c; these weak no-op
+   defaults let the Qt frontend and render_shadow_test link render.c (and sdk/gfx.c) without the platform layer */
+#include "../platform/perf.h"
+__attribute__((weak)) void albw_perf_scope_begin(int id) { (void)id; }
+__attribute__((weak)) void albw_perf_scope_end(int id) { (void)id; }
+__attribute__((weak)) void albw_perf_shader_note(int binary) { (void)binary; }
+
 /* ================================================================== GL functions beyond gl.h */
 
 #define GL_READ_FRAMEBUFFER 0x8CA8
@@ -805,6 +812,12 @@ static void program_init_locs(Program *p, GLuint prog, bool fl) {
 }
 
 unsigned long render_variant_builds;   /* h3d program variants compiled so far (frame-time debug) */
+/* a shader program is ready (counted once, by the frame that finalizes it): its debug counter, and the perf
+   metrics' compiled / binary-loaded counts (shader_c / shader_b; their time is the platform's gl_* scopes) */
+static void shader_note(int binary, unsigned long *counter) {
+    (*counter)++;
+    albw_perf_shader_note(binary);
+}
 static char *g_variant_vs[RENDER_PROG_VARIANTS];   /* their vertex sources */
 static GLuint g_base_vs_obj[RPROG_COUNT + RENDER_PROG_VARIANTS];   /* reusable compiled VS objects per base_id */
 
@@ -1059,7 +1072,7 @@ static void variant_finalize_pending(void) {
     uint8_t bkey[5];
     prog_bin_key_base(bkey, RPROG_COUNT + v);
     prog_cache_save_program(prog, bkey, sizeof bkey);
-    render_variant_builds++;
+    shader_note(0, &render_variant_builds);
     if (g_trace) rlog("built h3d program variant %d (async)", v);
 }
 
@@ -1088,7 +1101,7 @@ static Program *build_variant(int v) {
     GLuint prog = prog_cache_try_load(bkey, sizeof bkey, NULL);
     if (prog) {
         program_init_locs(p, prog, true);
-        render_variant_builds++;
+        shader_note(1, &render_variant_builds);
         if (g_trace) rlog("loaded h3d program variant %d from binary cache", v);
         return p;
     }
@@ -1101,7 +1114,7 @@ static Program *build_variant(int v) {
     gl_program_finish(prog, vs_obj, fs_obj, 1);
     program_init_locs(p, prog, true);
     prog_cache_save_program(prog, bkey, sizeof bkey);
-    render_variant_builds++;
+    shader_note(0, &render_variant_builds);
     if (g_trace) rlog("built h3d program variant %d", v);
     return p;
 }
@@ -1129,7 +1142,7 @@ static __attribute__((noinline)) void variant_prewarm_step(void) {
             GLuint bin_prog = prog_cache_try_load(bkey, sizeof bkey, NULL);
             if (bin_prog) {
                 program_init_locs(&R.variants[v], bin_prog, true);
-                render_variant_builds++;
+                shader_note(1, &render_variant_builds);
                 glUseProgram(0);
                 g_glprog_bound = 0;
                 break;
@@ -1298,7 +1311,7 @@ static void spec_finalize_pending(SpecProg *e) {
         uint8_t bkey[1 + sizeof(SpecKey)];
         prog_bin_key_spec(bkey, &e->key);
         prog_cache_save_program(prog, bkey, sizeof bkey);
-        render_spec_builds++;
+        shader_note(0, &render_spec_builds);
         if (g_trace) rlog("specialised fragment program %lu for base %p (async ready)", render_spec_builds, (const void *)e->base);
     } else if (link_ok) {
         gl_delete_program(prog);
@@ -1407,7 +1420,7 @@ static __attribute__((noinline)) Program *spec_program(Program *base) {
         spec_record_key(&disk_key);
         e->next = *head;
         *head = e;
-        render_spec_builds++;
+        shader_note(1, &render_spec_builds);
         if (g_trace) rlog("specialised fragment program %lu for base %p (bin hit)", render_spec_builds, (const void *)base);
         m->state_gen = g_spec_state_gen;
         m->cache_gen = g_spec_cache_gen;
@@ -1504,7 +1517,7 @@ static __attribute__((noinline)) Program *spec_program(Program *base) {
     program_init_locs(&e->p, prog, base->fl);
     spec_record_key(&disk_key);
     prog_cache_save_program(prog, bkey, sizeof bkey);
-    render_spec_builds++;
+    shader_note(0, &render_spec_builds);
     if (g_trace) rlog("specialised fragment program %lu for base %p", render_spec_builds, (const void *)base);
     m->state_gen = g_spec_state_gen;
     m->cache_gen = g_spec_cache_gen;
@@ -1711,7 +1724,7 @@ static void startup_prewarm(int *bin_hits, int *bin_fails) {
                     GLuint prog = prog_cache_try_load(bkey, sizeof bkey, &rejected);
                     if (prog) {
                         program_init_locs(&R.variants[v], prog, true);
-                        render_variant_builds++;
+                        shader_note(1, &render_variant_builds);
                         (*bin_hits)++;
                         base_var_ready++;
                     } else if (rejected) {
@@ -1763,7 +1776,7 @@ static void startup_prewarm(int *bin_hits, int *bin_fails) {
                 uint8_t bkey[5];
                 prog_bin_key_base(bkey, RPROG_COUNT + v);
                 prog_cache_save_program(batch[j].prog, bkey, sizeof bkey);
-                render_variant_builds++;
+                shader_note(0, &render_variant_builds);
                 base_var_ready++;
             }
             base_done += cnt;
@@ -1809,7 +1822,7 @@ static void startup_prewarm(int *bin_hits, int *bin_fails) {
                 spec_bin_hits++;
                 (*bin_hits)++;
                 done++;
-                render_spec_builds++;
+                shader_note(1, &render_spec_builds);
                 render_spec_prewarmed++;
                 if (plat_prewarm_progress(base_done + done, prog_total)) { user_quit = 1; break; }
             } else if (rejected) {
@@ -1884,7 +1897,7 @@ static void startup_prewarm(int *bin_hits, int *bin_fails) {
                     prog_bin_key_spec(bkey, k);
                     prog_cache_save_program(batch[j].prog, bkey, sizeof bkey);
                     spec_compiled++;
-                    render_spec_builds++;
+                    shader_note(0, &render_spec_builds);
                     render_spec_prewarmed++;
                 } else {
                     gl_delete_program(batch[j].prog);
@@ -1936,6 +1949,7 @@ static __attribute__((noinline)) void spec_prewarm(void) {
         uint8_t bkey[1 + sizeof(SpecKey)];
         prog_bin_key_spec(bkey, k);
         GLuint prog = prog_cache_try_load(bkey, sizeof bkey, NULL);
+        int from_bin = prog != 0;
         if (!prog) {
             GLuint vs_obj = base_vs_obj(id);
             if (!vs_obj) continue;
@@ -1968,7 +1982,7 @@ static __attribute__((noinline)) void spec_prewarm(void) {
         program_init_locs(&e->p, prog, base->fl);
         e->next = *head;
         *head = e;
-        render_spec_builds++;
+        shader_note(from_bin, &render_spec_builds);
         render_spec_prewarmed++;
         touched = true;
         if (plat_ticks_ns() - t0 > 4000000ull) break;
@@ -3172,7 +3186,7 @@ static int tex_replacement_fits(int cw, int ch) {
 /* Returns 1 when it is in, 0 when it does not fit (nothing was touched), -1 on a GL error (GL_OUT_OF_MEMORY...):
    the bound object's storage is then undefined - the caller uploads the game's own texture into it, or (tp_drain's
    candidate) drops the candidate and keeps the entry's object - and a capture in progress is ineligible. */
-static int tex_put_replacement(TexEnt *t, GLenum target, uint8_t *cp, int cw, int ch, int max_first) {
+static int tex_put_replacement_body(TexEnt *t, GLenum target, uint8_t *cp, int cw, int ch, int max_first) {
     if (!tex_replacement_fits(cw, ch)) {
         free(cp);
         return 0;
@@ -3201,6 +3215,13 @@ static int tex_put_replacement(TexEnt *t, GLenum target, uint8_t *cp, int cw, in
     R.st.tex_uploads++;
     return 1;
 }
+/* perf metrics: a replacement's upload is tex_upload time (inside tp_drain too: innermost scope) */
+static int tex_put_replacement(TexEnt *t, GLenum target, uint8_t *cp, int cw, int ch, int max_first) {
+    albw_perf_scope_begin(PS_TEX_UPLOAD);
+    int r = tex_put_replacement_body(t, target, cp, cw, ch, max_first);
+    albw_perf_scope_end(PS_TEX_UPLOAD);
+    return r;
+}
 
 /* T2-4: the asynchronous texture pack is in use (texpack.c linked, a pack found, ALBW_NO_ASYNC_TEXPACK unset) */
 static uint32_t g_tp_seq;
@@ -3208,7 +3229,7 @@ static int tp_async_on(void) {
     return texpack_async_enabled && texpack_request && texpack_poll && texpack_async_enabled();
 }
 
-static void tex_upload(TexEnt *t) {
+static void tex_upload_body(TexEnt *t) {
     static uint8_t *buf;
     static size_t cap;
     if (rrp_guard()) return;
@@ -3284,7 +3305,9 @@ static void tex_upload(TexEnt *t) {
                 render_texpack_queued++;
             } else {   /* queue full: as before, on this thread */
                 x->tp_seq = 0;
+                albw_perf_scope_begin(PS_TEXPACK_SYNC);
                 uint8_t *cp = texpack_load(t->fmt, t->w, t->h, (const void *)t->addr, rawn, &cw, &ch);
+                albw_perf_scope_end(PS_TEXPACK_SYNC);
                 if (cp && tex_put_replacement(t, target, cp, cw, ch, 1) > 0) {
                     x->tp_shown = 1;
                     x->tp_hash = t->hash;
@@ -3293,7 +3316,9 @@ static void tex_upload(TexEnt *t) {
                 }
             }
         } else {
+            albw_perf_scope_begin(PS_TEXPACK_SYNC);   /* the classic PNG-decode hitch */
             uint8_t *cp = texpack_load(t->fmt, t->w, t->h, (const void *)t->addr, rawn, &cw, &ch);
+            albw_perf_scope_end(PS_TEXPACK_SYNC);
             if (cp && tex_put_replacement(t, target, cp, cw, ch, 0) > 0) return;
         }
     }
@@ -3304,7 +3329,10 @@ static void tex_upload(TexEnt *t) {
         for (; l < t->levels; l++) {
             int lw = t->w >> l, lh = t->h >> l;
             if (lw < 8 || lh < 8) break;
-            if (tex_decode(t->fmt, src, lw, lh, buf)) break;
+            albw_perf_scope_begin(PS_TEX_DECODE);
+            int bad = tex_decode(t->fmt, src, lw, lh, buf);
+            albw_perf_scope_end(PS_TEX_DECODE);
+            if (bad) break;
             {   /* debug: ALBW_TEX_DEBUG=1: every texture becomes a flat colour unique to its address, with an
                    8-texel checker (UV scale), a red band on the top rows and a blue band on the left
                    columns (orientation); alpha kept so cut-outs / masks still apply */
@@ -3369,6 +3397,13 @@ static void tex_upload(TexEnt *t) {
     }
     t->dirty = false;
     R.st.tex_uploads++;
+}
+/* perf metrics: tex_upload's self time (glTexImage2D and the rest), texdecode and a synchronous texpack load
+   charged to their own scopes inside it */
+static void tex_upload(TexEnt *t) {
+    albw_perf_scope_begin(PS_TEX_UPLOAD);
+    tex_upload_body(t);
+    albw_perf_scope_end(PS_TEX_UPLOAD);
 }
 
 static uint64_t tex_key_hash(uintptr_t addr, int w, int h, int fmt, bool cube, const uintptr_t *faces) {
@@ -5125,7 +5160,9 @@ void render_frame_end(void) {
         variant_prewarm_step();   /* pre-build remaining h3d program variants */
         spec_prewarm();           /* fallback incremental prewarm when ALBW_NO_STARTUP_PREWARM=1 */
     }
+    albw_perf_scope_begin(PS_TEXPACK_DRAIN);
     tp_drain();       /* finished texture-pack replacements (T2-4) */
+    albw_perf_scope_end(PS_TEXPACK_DRAIN);
     tex_prewarm();    /* textures of models just loaded */
     for (size_t i = 0; i < R.ndead; i++) {   /* canonical objects unregistered since the last frame end */
         GLuint n = R.dead[i].name;

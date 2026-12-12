@@ -1,6 +1,7 @@
 /* SDL3 + OpenGL 3.3 platform layer. */
 #include "platform.h"
 #include "pacing.h"   /* the 60 Hz master clock and the pacer's arithmetic (pacing_test.c) */
+#include "perf.h"     /* perf metrics scopes and hooks (perf.c, #included after qol_plat.c) */
 /* native/sdk/os.c (app-core scheduler) in the game build; weak no-ops here so the platform layer
  * also links on its own (asset viewer, Qt frontend, tests) */
 __attribute__((weak)) void albw_sched_block_begin(void) {}
@@ -194,18 +195,29 @@ static const char *es_source(const char *src, char **owned) {
     return *owned = o;
 }
 
+/* perf metrics: compile, link and binary-load time is the "shader" cause wherever it runs (a driver may
+ * spend the whole compile in glCompileShader / glLinkProgram, or in the status query that waits for it) */
 GLuint gl_shader_start(GLenum type, const char *src) {
+    albw_perf_scope_begin(PS_SHADER);
     GLuint s = glCreateShader(type);
-    if (!s) return 0;
+    if (!s) { albw_perf_scope_end(PS_SHADER); return 0; }
     char *owned = NULL;
     const char *gl_src = es_source(src, &owned);
     glShaderSource(s, 1, &gl_src, NULL);
     glCompileShader(s);
     free(owned);
+    albw_perf_scope_end(PS_SHADER);
     return s;
 }
 
+static int gl_shader_finish_body(GLuint shader, const char *src, int abort_on_fail);
 int gl_shader_finish(GLuint shader, const char *src, int abort_on_fail) {
+    albw_perf_scope_begin(PS_SHADER);
+    int ok = gl_shader_finish_body(shader, src, abort_on_fail);
+    albw_perf_scope_end(PS_SHADER);
+    return ok;
+}
+static int gl_shader_finish_body(GLuint shader, const char *src, int abort_on_fail) {
     GLint ok = 0;
     if (shader) glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
     if (!ok) {
@@ -226,17 +238,26 @@ int gl_shader_finish(GLuint shader, const char *src, int abort_on_fail) {
 
 GLuint gl_program_start(GLuint vs_obj, GLuint fs_obj, int binary_retrievable) {
     gl_ext_init();
+    albw_perf_scope_begin(PS_SHADER);
     GLuint p = glCreateProgram();
-    if (!p) return 0;
+    if (!p) { albw_perf_scope_end(PS_SHADER); return 0; }
     if (binary_retrievable && g_gl_program_binary && p_glProgramParameteri)
         p_glProgramParameteri(p, ALBW_GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
     if (vs_obj) glAttachShader(p, vs_obj);
     if (fs_obj) glAttachShader(p, fs_obj);
     glLinkProgram(p);
+    albw_perf_scope_end(PS_SHADER);
     return p;
 }
 
+static int gl_program_finish_body(GLuint prog, GLuint vs_obj, GLuint fs_obj, int abort_on_fail);
 int gl_program_finish(GLuint prog, GLuint vs_obj, GLuint fs_obj, int abort_on_fail) {
+    albw_perf_scope_begin(PS_SHADER);
+    int ok = gl_program_finish_body(prog, vs_obj, fs_obj, abort_on_fail);
+    albw_perf_scope_end(PS_SHADER);
+    return ok;
+}
+static int gl_program_finish_body(GLuint prog, GLuint vs_obj, GLuint fs_obj, int abort_on_fail) {
     gl_ext_init();
     GLint ok = 0;
     if (prog) glGetProgramiv(prog, GL_LINK_STATUS, &ok);
@@ -311,12 +332,13 @@ int gl_get_program_binary(GLuint prog, GLsizei buf_size, GLsizei *len, GLenum *f
 int gl_load_program_binary(GLuint prog, GLenum fmt, const void *bin, GLsizei len) {
     gl_ext_init();
     if (!g_gl_program_binary || !prog || !bin || len <= 0) return 0;
+    albw_perf_scope_begin(PS_SHADER);   /* perf: a binary-cache load is shader time too */
     (void)gl_err_drain();
     p_glProgramBinary(prog, fmt, bin, len);
     GLenum err = gl_err_drain();
-    if (err != 0) return 0;
     GLint ok = 0;
-    glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+    if (err == 0) glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+    albw_perf_scope_end(PS_SHADER);
     return ok != 0;
 }
 
@@ -378,6 +400,17 @@ static void plat_qol_prewarm_done(void);
 static void plat_qol_ss_loaded(void);
 static void plat_qol_gl_reset(void);
 static void plat_qol_cursor_show(void);
+/* perf metrics (perf.c, #included after qol_plat.c) */
+static void perf_init(void);
+static void perf_present_snap(void);
+static void perf_present_begin(void);
+static void perf_present_end(uint64_t t);
+static void perf_pace_begin(void);
+static void perf_pace_end(void);
+static void perf_core_wait_begin(void);
+static void perf_frame_start(void);
+static void perf_ss_loaded(void);
+static void perf_shutdown(void);
 /* native/audio/output.c (audio.h); qol_plat.c has silent weak defaults for builds without it */
 void aud_out_set_volume(float gain);
 void aud_out_set_mute(int on);
@@ -421,6 +454,7 @@ void plat_ss_loaded(void) {
     rumble_hooks_reset();
     plat_qol_ss_loaded();   /* controller light & slot picture: loaded health is no damage, no frame presented yet */
     plat_ss_reset_ui();
+    perf_ss_loaded();   /* the frame is excluded (V), the loading process's open scopes dropped */
     pace_restart();   /* the loaded state's frame measures no frame time and no work */
 }
 /* Debug menu switches (menu.c): read by sdk/eft.c and render/render.c through weak references, so
@@ -1152,6 +1186,7 @@ sdl_ok:
     } else if (g_layout_cfg.fullscreen) {
         SDL_SetWindowFullscreen(win, true);
     }
+    perf_init();      /* perf metrics: settings, the main thread, the clock origin (GL renderer known) */
     plat_qol_init();
     pace_restart();   /* the frame grid starts here */
     return 0;
@@ -1161,6 +1196,7 @@ void texpack_shutdown_bounded(void) __attribute__((weak));
 static __attribute__((noinline)) void ui_gl_reset(void);
 
 void plat_shutdown(void) {
+    perf_shutdown();   /* the "perf: total" line */
     if (texpack_shutdown_bounded) texpack_shutdown_bounded();
     plat_qol_shutdown();   /* recording flushed, controller light back to rest */
     rumble_hard_stop(true);
@@ -3028,7 +3064,11 @@ static void plat_composite_to(GLuint fbo, const Layout *l) {
     pace_mark_work_end();   /* the frame is submitted: the late start measures the work up to here */
 }
 
-static void plat_composite(const Layout *l) { plat_composite_to(0, l); }
+static void plat_composite(const Layout *l) {
+    albw_perf_scope_begin(PS_COMPOSITE);   /* perf metrics: render component */
+    plat_composite_to(0, l);
+    albw_perf_scope_end(PS_COMPOSITE);
+}
 
 
 /* 60 Hz pacing: plat_end_frame (Debug > Speed: speed percent, 0 = unlimited) and the Esc menu / name entry
@@ -3131,6 +3171,7 @@ static int g_late_speed = 100;     /* the speed the estimate was measured at */
 static uint64_t g_frame_last;      /* the previous frame's swap return (0: none: a pause) */
 static uint64_t g_late_prev_delay; /* the late start the previous frame took (0: none, or not locked) */
 static uint64_t g_wake_err;        /* the latest wake after a target this trace second */
+static uint64_t g_swap_ret;        /* frame_pace's pace_to only: the primary swap's return (0: none, use now) */
 static struct { uint64_t t0, dmin, dmax, dsum, delay_sum; unsigned n, frames, late; } g_ptrace;
 
 /* the game's frame is submitted (plat_composite_to: the last composite before the swap) */
@@ -3178,8 +3219,10 @@ static __attribute__((noinline)) void pace_to(uint64_t now, int speed) {
         uint64_t d;
         /* the swap came back at once (within 0.5 ms of the submit): it did not wait. After a late-started
          * frame that ends the late start (its delay would pad the frame to about a period), and under
-         * 96 % of the period the frame counts as short (not ALBW_PACING_LEGACY=1: the old lock rule) */
-        int fast_swap = !g_pcfg.legacy && pace_swap_fast(g_work.end, now);
+         * 96 % of the period the frame counts as short (not ALBW_PACING_LEGACY=1: the old lock rule). The
+         * swap's own return when plat_end_frame stamped it: the perf hook after the swap (a summary's sort and
+         * stderr write) must not turn a fast swap into a slow one */
+        int fast_swap = !g_pcfg.legacy && pace_swap_fast(g_work.end, g_swap_ret ? g_swap_ret : now);
         pace_late_check_swap(&g_late, g_late_prev_delay, fast_swap);
         g_late_prev_delay = 0;
         if (pace_lock_step(&g_pace, now, pace_lock_period(g_vsync_k, g_vsync_hz), fast_swap, &d) == PACE_LOCK_LOST) {
@@ -3205,6 +3248,7 @@ static __attribute__((noinline)) void pace_to(uint64_t now, int speed) {
  * prewarm; plat_init; a save-state load): the grid starts at now (the count never goes back), the next pace_to measures no
  * frame time (the next frame is not "fast"; a lock stays) and the paused frame no work */
 static __attribute__((noinline)) void pace_restart(void) {
+    albw_perf_discontinuity();   /* perf metrics: the frame in progress is excluded (every pause path) */
     if (!g_pcfg.init) pace_cfg_load();
     next_frame_ns = plat_ticks_ns();
     g_pace.last = 0;
@@ -3280,9 +3324,12 @@ static __attribute__((noinline)) void pace_frame_after(void) {
     g_work.start = plat_ticks_ns();
 }
 
-/* plat_end_frame's pacing (Debug > Speed), out of its stack frame */
-static __attribute__((noinline)) void frame_pace(uint64_t now) {
+/* plat_end_frame's pacing (Debug > Speed), out of its stack frame. swap_ret: the primary swap's return (0: no
+ * primary swap), for pace_to's fast-swap test only (the Esc menu's own pace_to calls see 0) */
+static __attribute__((noinline)) void frame_pace(uint64_t now, uint64_t swap_ret) {
+    g_swap_ret = swap_ret;
     pace_to(now, g_dbg_speed);
+    g_swap_ret = 0;
     pace_frame_after();
 }
 
@@ -3290,38 +3337,13 @@ static __attribute__((noinline)) void frame_pace(uint64_t now) {
 #include "ui_draw.c"   /* OpenGL 6-mode SDF/MTSDF widget kit, live preview & OSD */
 #include "menu.c"      /* Pause workspace & Name Entry overlay (pauses inside plat_end_frame) */
 #include "qol_plat.c"  /* quality-of-life features: background, record / replay, report, light */
+#include "perf.c"      /* perf metrics: the summary line, ALBW_FRAME_MS, the total line */
 #ifdef ALBW_ANDROID
 #include "vpad.c"   /* on-screen controls */
 #include "screen2.c"   /* the bottom screen on a second display */
 #endif
 
-/* debug: ALBW_FRAME_MS (kept out of plat_end_frame: its stack frame must stay as in older builds,
- * save states resume inside it) */
-static __attribute__((noinline)) void frame_ms_trace(void) {
-{   /* debug: ALBW_FRAME_MS=<ms>: log every frame that took longer (game + render, wall clock) */
-    static long lim = -2;
-    static uint64_t last;
-    if (lim == -2) { const char *e = getenv("ALBW_FRAME_MS"); lim = e ? atol(e) : -1; }
-    if (lim >= 0) {
-        uint64_t now = SDL_GetTicksNS();
-        extern unsigned long render_variant_builds, render_spec_builds;
-        static unsigned long pb, ps; static uint64_t pt;
-        RStats rs = render_stats();
-        if (last && (now - last) / 1000000 > (uint64_t)lim) {
-            struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
-            fprintf(stderr, "frame-ms: f=%ld %.1f ms end %ld.%09ld (shader variants built %lu, specialised programs %lu, textures uploaded %llu)\n",
-                    g_plat_frames, (double)(now - last) / 1e6, (long)ts.tv_sec, (long)ts.tv_nsec,
-                    render_variant_builds - pb, render_spec_builds - ps, (unsigned long long)(rs.tex_uploads - pt));
-        }
-        pb = render_variant_builds; ps = render_spec_builds; pt = rs.tex_uploads;
-        last = now;
-    }
-}
-}
-
 void plat_end_frame(void) {
-    frame_ms_trace();
-
     /* save / load state requests (keys, menu) run here: the main game thread still holds the app
      * core (released below for the swap). A load continues from the saved frame's same point. */
     if (albw_ss_request) {   /* ALBW_SS_AT=<frame>:save|load:<slot 1..>[,...] (debug, headless tests) */
@@ -3390,14 +3412,24 @@ void plat_end_frame(void) {
             SDL_GL_MakeCurrent(plat_window_of(s), ctx);
             plat_window_layout(s, &l);
             plat_composite(&l);
-            if (k == 0) SDL_GL_SwapWindow(plat_window_of(s));
-            else last = plat_window_of(s);
+            if (k == 0) {   /* not a frame: blocked time (a driver ignoring interval 0 waits here) */
+                albw_perf_scope_begin(PS_SWAP0);
+                SDL_GL_SwapWindow(plat_window_of(s));
+                albw_perf_scope_end(PS_SWAP0);
+            } else last = plat_window_of(s);
         }
     }
     /* swap + pacing block the calling thread; when that is a game thread (os.c app-core
      * scheduling) the other game threads run meanwhile, as during a 3DS vblank wait */
+    if (last) perf_present_snap();   /* perf metrics: counters and area while the core is still held */
     albw_sched_block_begin();
-    if (last) SDL_GL_SwapWindow(last);
+    uint64_t swap_ret = 0;   /* the primary swap's return: the pacer's fast-swap test (pace_to) */
+    if (last) {   /* the primary present: a frame ends here (perf metrics) */
+        perf_present_begin();
+        SDL_GL_SwapWindow(last);
+        swap_ret = plat_ticks_ns();
+        perf_present_end(swap_ret);
+    }
     if (g_want_render_scale && render_ready()) {   /* the start scale, once the renderer is up */
         if (g_want_render_scale != render_get_scale()) plat_apply_render_scale(g_want_render_scale);
         g_want_render_scale = 0;
@@ -3425,7 +3457,9 @@ void plat_end_frame(void) {
         }
         if (until > 0 && ++nf == until) g_dbg_speed = 100;
     }
-    frame_pace(now);
+    perf_pace_begin();
+    frame_pace(now, swap_ret);
+    perf_pace_end();
     {   /* Debug > Show FPS: game frames per second in the window title, updated twice a second */
         static uint64_t t0; static int n, shown;
         n++;
@@ -3444,7 +3478,9 @@ void plat_end_frame(void) {
             n = 0;
         }
     }
+    perf_core_wait_begin();   /* perf metrics: getting the core back is core_wait, not frame work */
     albw_sched_block_end();
+    perf_frame_start();   /* the next frame's work starts once the core is back (perf metrics) */
 }
 
 /* Prewarm progress bar overlay shown during startup shader pre-loading.

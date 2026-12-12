@@ -104,6 +104,18 @@ suite_scripts_and_metadata() {
     for sh in tools/link.sh tools/run_host_tests.sh packaging/android/build_apk.sh packaging/appimage/AppRun; do
         bash -n "$sh" || return 1
     done
+    # Executable bit: tools/release.sh runs some scripts directly (not through bash), so they must stay
+    # mode 100755 in git; an edit made from Windows can silently drop the bit. Reads the git index;
+    # skipped when there is none (an unpacked tarball).
+    if [ -n "$(git ls-files tools/release.sh 2>/dev/null)" ]; then
+        local x mode n=0
+        for x in tools/release.sh $(sed -nE 's#^[[:space:]]*(tools/[A-Za-z0-9_]+\.sh).*#\1#p' tools/release.sh | sort -u); do
+            mode=$(git ls-files -s -- "$x" | cut -d' ' -f1)
+            [ "$mode" = 100755 ] || { echo "exec bit: $x is mode ${mode:-untracked} in git but tools/release.sh runs it directly (git update-index --chmod=+x $x)" >&2; return 1; }
+            n=$((n + 1))
+        done
+        [ "$n" -ge 3 ] || { echo "exec bit: found only $n direct exec(s) in tools/release.sh (parse broke?)" >&2; return 1; }
+    fi
     # LF tripwire (F11): no tracked text file may contain a CR byte (.gitattributes: eol=lf). Reads the
     # git index; a tree git cannot read or lists nothing for (an unpacked tarball, a Windows-made
     # worktree opened from WSL) falls back to walking the tree on disk (root build/ gen/ screenshots/,
@@ -481,6 +493,8 @@ suite_platform_standalone() {
     local m
     local -a SDL_CFLAGS=()
     sed -n '/ALBW_RB_BLOCK_BEGIN/,/ALBW_RB_BLOCK_END/p' native/platform/platform.c > "$TMP/rb_block.inc" || return 1
+    # perf metrics: hook placement around the swap, the core and the event pump; smoke summary wait (SPEC 4.3)
+    python3 native/platform/test/perf_wiring_check.py || return 1
     for m in "${ARCHES[@]}"; do
         # render-then-present wrapper of 0032259C (sdk/render_early.c; SPEC-frame-interpolation section 4)
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror \
@@ -489,6 +503,10 @@ suite_platform_standalone() {
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror \
             native/platform/test/pacing_test.c -o "$TMP/pacing_test$m" || return 1
         "$TMP/pacing_test$m" || return 1
+        # perf metrics: window statistics, attribution, state machine, output strings (SPEC-perf-metrics 6)
+        clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror \
+            native/platform/test/perfstats_test.c -lm -o "$TMP/perfstats_test$m" || return 1
+        "$TMP/perfstats_test$m" || return 1
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror \
             native/platform/test/update_ui_test.c -o "$TMP/update_ui_test$m" || return 1
         "$TMP/update_ui_test$m" || return 1
@@ -888,7 +906,7 @@ suite_lms() {
 run_suite "check_arm_ptrs" suite_arm_ptrs
 run_suite "scripts_and_metadata" suite_scripts_and_metadata
 run_suite "render_standalone (spec_key, prog_cache, fogcmd, fraglight_lut, render_shadow, interp_sandbox, texpack_async)" suite_render_standalone
-run_suite "platform_standalone (render_early, pacing, update_ui, update_install, rumble, readback)" suite_platform_standalone
+run_suite "platform_standalone (render_early, pacing, perfstats, update_ui, update_install, rumble, readback)" suite_platform_standalone
 run_suite "linux_launch (GL symbol export / LD_PRELOAD interposition #82, video driver retry #81)" suite_linux_launch
 run_suite "layout (layout.cfg, window geometry)" suite_layout
 run_suite "qt_c_compile (fe_gl, fe_plat, input_no_rumble)" suite_qt_c_compile

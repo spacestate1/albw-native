@@ -14,6 +14,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 
 AI="" FRAME=900 TIMEOUT=300 ONLY="x11,wayland-fallback,steam-overlay,gamescope" VER=""
+PERF_RE='^perf: t=[0-9]+ n=[0-9]+ fps=[0-9.]+ p50='   # a perf: summary line (each run sets ALBW_PERF_INTERVAL=1)
 while [[ $# -gt 0 ]]; do
     case $1 in
         --frame) FRAME=$2; shift 2 ;;
@@ -100,12 +101,13 @@ scenario() {
         ALBW_ROM="$ROM" ALBW_SAVE_DIR="$S/save" ALBW_STATE_DIR="$S/states" ALBW_LAYOUT_CFG="$S/cfg/layout.cfg" \
         ALBW_PROGRAM_CACHE="$S/cache/prog" ALBW_PROGRAM_BIN="$S/cache/progbin" ALBW_TEXTURE_PACK="$S/none" \
         ALBW_SHOT="$FRAME" ALBW_SHOT_DIR="$S/shots" ALBW_NO_UPDATE_CHECK=1 ALBW_NO_POPUP=1 ALBW_AUDIO=0 \
-        LIBGL_ALWAYS_SOFTWARE=1 APPIMAGE_EXTRACT_AND_RUN=1 "$@" \
+        ALBW_PERF_INTERVAL=1 LIBGL_ALWAYS_SOFTWARE=1 APPIMAGE_EXTRACT_AND_RUN=1 "$@" \
         xvfb-run -a -s "-screen 0 1280x960x24" "$AI" --rom "$ROM" > "$S/stdout.txt" 2>&1 &
     local pid=$! shot=$S/shots/shot_${FRAME}_bottom.ppm
     CUR_PG=$pid
+    # the screenshot and the first perf: summary (a 1 s window: a low --frame cannot end the run before it)
     while kill -0 "$pid" 2>/dev/null; do
-        [[ -s $shot ]] && { sleep 2; break; }
+        [[ -s $shot ]] && grep -Eq "$PERF_RE" "$log" 2>/dev/null && { sleep 2; break; }
         (( SECONDS - start > TIMEOUT )) && break
         sleep 2
     done
@@ -122,6 +124,9 @@ scenario() {
     [[ -f $log ]] || why+=("no last-run.log")
     grep -q "ALBW native $VER " "$log" 2>/dev/null || why+=("log does not name ALBW native $VER")
     grep -q "OpenGL renderer ready" "$log" 2>/dev/null || why+=("renderer never ready")
+    # the perf metrics summary (SPEC-perf-metrics D11): its first window always prints, so a release without
+    # one has a broken frame loop. Periodic lines only: this run is killed, so there is no "perf: total"
+    grep -Eq "$PERF_RE" "$log" 2>/dev/null || why+=("no perf: summary line")
     local bad
     bad=$(grep -E -m1 "stub .*called|runtime_fatal|Segmentation|SIGSEGV|SIGABRT|Aborted|INTERPOSED" "$log" 2>/dev/null)
     [[ -z $bad ]] || why+=("log: $bad")
