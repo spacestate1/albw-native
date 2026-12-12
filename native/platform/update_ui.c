@@ -362,6 +362,12 @@ void update_ui_status_text(char *buf, size_t n) {
     snprintf(buf, n, "Up to date (latest %s)", g_upd.cache.latest_ver);
 }
 
+int update_ui_banner_due(void) {
+    if (update_ui_notice_state() != ALBW_UPD_NOTICE_SHOW || !update_ui_available(NULL, 0)) return 0;
+    if (!albw_upd_streq(g_upd.toast_ver, g_upd.cache.latest_ver)) return 1;   /* a (newer) version: its own toast */
+    return !g_upd.toast_done && g_upd.toast_frames < ALBW_UPD_TOAST_FRAMES;
+}
+
 int update_ui_banner_text(char *buf, size_t n) {
     char v[ALBW_UPD_VER_MAX + 2];
     if (buf && n) buf[0] = 0;

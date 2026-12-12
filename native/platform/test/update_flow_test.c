@@ -273,7 +273,11 @@ static void test_banner_due(void) {
     write_file("update.cache", "last_check_epoch=1765000000\nlatest_ver=v0.6.0\nchecked_ver=0.5.0\n");
     g_now = 1765000000LL;
     fresh("0.5.0");
-    for (int k = 0; k < 5000; k++) CHECK(update_ui_banner_due() == 1);   /* asking uses nothing up */
+    {
+        int due = 1;
+        for (int k = 0; k < 5000; k++) due &= update_ui_banner_due() == 1;   /* asking uses nothing up */
+        CHECK(due);
+    }
     {
         int shown = 1;
         for (int f = 1; f <= ALBW_UPD_TOAST_FRAMES; f++) shown &= update_ui_banner_text(s, sizeof s) == 1 && update_ui_banner_due() == (f < ALBW_UPD_TOAST_FRAMES);

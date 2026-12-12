@@ -1012,6 +1012,9 @@ void update_ui_status_text(char *buf, size_t n);
  * - open the menu (Esc / L3) > Support" for the first ALBW_UPD_TOAST_FRAMES calls per launch and version,
  * while the notice state is SHOW; 0 otherwise */
 int update_ui_banner_text(char *buf, size_t n);
+/* 1 while update_ui_banner_text would still show the toast, without using up a frame of it: the game holds
+ * the toast until the top screen shows a picture, and looks at the screen only while this is 1 */
+int update_ui_banner_due(void);
 /* open the release page (the cached URL, else .../releases/latest) after checking it starts with
  * ALBW_UPD_REPO_URL: 0 opened, -1 refused (bad URL), -2 the system could not open it */
 int update_ui_open_releases(void);
