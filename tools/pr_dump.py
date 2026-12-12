@@ -3,8 +3,9 @@
 
     python tools/pr_dump.py [--since vX.Y.Z] [--until origin/master] [--repo spacestate1/albw-native] [-o FILE]
 
-PR numbers come from the commit subjects in <since>..<until>: "(#N)" (squash merges) and
-"Merge pull request #N". For each PR: title, merge time, author, body, issue comments, review bodies
+PR numbers come from GitHub's commit-to-PR lookup for every commit in <since>..<until> (any merge
+method, rebase merges included), plus the subject patterns "(#N)" and "Merge pull request #N"; only
+PRs merged into --base (default master) are kept. For each PR: title, merge time, author, body, issue comments, review bodies
 and review comments, read with `gh api` (gh must be signed in). Default --since: the newest release tag.
 The release-notes agent reads this file and nothing else.
 """
@@ -20,8 +21,9 @@ def run(*cmd):
 
 
 def gh(path):
-    return json.loads(run("gh", "api", "--paginate", "--slurp", path)) if "?" in path or path.endswith("comments") \
-        or path.endswith("reviews") else json.loads(run("gh", "api", path))
+    lists = ("comments", "reviews", "pulls")   # list endpoints: every page
+    return json.loads(run("gh", "api", "--paginate", "--slurp", path)) if path.endswith(lists) \
+        else json.loads(run("gh", "api", path))
 
 
 def flat(pages):
@@ -34,21 +36,24 @@ def main():
     ap.add_argument("--since", help="tag to start after (default: the newest v* tag)")
     ap.add_argument("--until", default="origin/master")
     ap.add_argument("--repo", default="spacestate1/albw-native")
+    ap.add_argument("--base", default="master", help="keep PRs merged into this branch")
     ap.add_argument("-o", "--out", default="-")
     a = ap.parse_args()
     since = a.since or run("git", "describe", "--tags", "--abbrev=0", "--match", "v*", a.until).strip()
-    subjects = run("git", "log", "--format=%s", f"{since}..{a.until}").splitlines()
-    nums = []
-    for s in subjects:
+    log = run("git", "log", "--format=%H %s", f"{since}..{a.until}").splitlines()
+    nums = set()
+    for line in log:
+        sha, _, s = line.partition(" ")
         for m in re.finditer(r"\(#(\d+)\)\s*$|^Merge pull request #(\d+)", s):
-            n = int(m.group(1) or m.group(2))
-            if n not in nums:
-                nums.append(n)
-    nums.sort()
+            nums.add(int(m.group(1) or m.group(2)))
+        for pr in flat(gh(f"repos/{a.repo}/commits/{sha}/pulls")):
+            if pr.get("merged_at") and pr.get("base", {}).get("ref") == a.base:
+                nums.add(pr["number"])
+    nums = sorted(nums)
     out = []
     for n in nums:
         p = gh(f"repos/{a.repo}/pulls/{n}")
-        if not p.get("merged_at"):
+        if not p.get("merged_at") or p["base"]["ref"] != a.base:
             continue
         ic = flat(gh(f"repos/{a.repo}/issues/{n}/comments"))
         rv = flat(gh(f"repos/{a.repo}/pulls/{n}/reviews"))

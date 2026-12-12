@@ -49,13 +49,17 @@ This takes ~15-20 min; run it in the background and wait on it.
 
 ## 5. Draft release
 ```
-gh release create vX.Y.Z -R spacestate1/albw-native --draft --target <full 40-char master SHA> --title vX.Y.Z --notes-file notes.md
+gh release create vX.Y.Z -R spacestate1/albw-native --draft --target "$(cat CANDIDATE_SHA)" --title vX.Y.Z --notes-file notes.md
 gh release upload vX.Y.Z -R spacestate1/albw-native ALBW-native-vX.Y.Z-x86_64.AppImage ALBW-windows-vX.Y.Z-experimental.zip SHA256SUMS
 ```
-`--target` needs the full SHA; a short one is rejected. Stop here and report to Sean: the assets, checksums, the smoke verdicts (Linux scenarios plus Windows), and the draft issue replies.
+`--target` needs the full SHA (`CANDIDATE_SHA` from `release.sh`); a short one is rejected. Stop here and report to Sean: the assets, checksums, the smoke verdicts (Linux scenarios plus Windows), and the draft issue replies.
 
 ## 6. After Sean says go
-1. `gh release edit vX.Y.Z --draft=false --latest --tag vX.Y.Z --target <full SHA>`. Then check the tag points at that SHA and that `releases/latest` is vX.Y.Z.
+1. The tag first, at the smoke-tested candidate (`build/release/vX.Y.Z/CANDIDATE_SHA`), **before** anything is public.
+   - `git ls-remote --tags origin vX.Y.Z` must print nothing, or print exactly that SHA. Any other SHA: stop and tell Sean.
+   - If it's absent, create it: `gh api repos/spacestate1/albw-native/git/refs -f ref=refs/tags/vX.Y.Z -f sha=<SHA>`.
+   - Then publish: `gh release edit vX.Y.Z --draft=false --latest --tag vX.Y.Z --verify-tag`.
+   - Finally check that `releases/latest` is vX.Y.Z.
 2. Issue replies, one per issue, as AbstractMonkey:
    - the closed issues the release fixed;
    - open issues it fixed (reply, then close as completed, inviting a reopen);
@@ -69,3 +73,4 @@ gh release upload vX.Y.Z -R spacestate1/albw-native ALBW-native-vX.Y.Z-x86_64.Ap
 - **Host tests:** run them in WSL only. Git Bash on Windows lacks the 32-bit toolchain, so every suite fails there.
 - **Containers:** podman is installed in `mac-recomp`. Docker Desktop has no WSL integration for that distro, so don't use it.
 - **Release checkout:** `/root/albw-release` (keeps the SDL3 deps and the decomp object cache). Other checkouts are temporary; prune them after their PR merges, bundling any unpushed commits first.
+  Before deleting one, find the checkouts that link into it: `find /root -maxdepth 3 -lname '*<name>*'`. Build caches (`build/deps`, `win-deps`, `rom`, `llvm_bin`) are often symlinks into another checkout. Pruning `albw-work` on 2026-12-11 left `/root/albw-release` and `/root/albw-onescreen` with dangling links.

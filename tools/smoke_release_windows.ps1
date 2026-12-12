@@ -42,6 +42,11 @@ $envs = @{
     ALBW_PROGRAM_BIN = (Join-Path $work 'progbin'); ALBW_TEXTURE_PACK = (Join-Path $work 'none')
     ALBW_SHOT = "$Frame"; ALBW_SHOT_DIR = $shots; ALBW_NO_UPDATE_CHECK = '1'; ALBW_NO_POPUP = '1'; ALBW_AUDIO = '0'
 }
+# nothing inherited may point the game at a player's folders: ALBW_DATA_DIR / XDG_CONFIG_HOME outrank HOME
+# (windows/update_check.h), and the launcher deletes update.req in that folder (windows/loader.c)
+foreach ($k in @($psi.Environment.Keys)) {
+    if ($k -like 'ALBW_*' -or $k -like 'XDG_*' -or $k -eq 'HOME') { [void]$psi.Environment.Remove($k) }
+}
 foreach ($k in $envs.Keys) { $psi.Environment[$k] = $envs[$k] }
 $sw = [Diagnostics.Stopwatch]::StartNew()
 $p = [Diagnostics.Process]::Start($psi)
@@ -68,14 +73,30 @@ $top = Join-Path $shots "shot_${Frame}_top.ppm"
 if (-not ((Test-Path $top) -and (Test-Path $bottom))) { $why += "no screenshots at frame $Frame within ${TimeoutSec}s" }
 if ($exited) { $why += "ALBW.exe exited early (code $code)" }
 $colours = 0
+# a P6 PPM's pixel offset, or -1 when the file is truncated or not a P6 (the header scan is bounded)
+function Get-PpmPixels([byte[]]$b) {
+    $nl = 0; $i = 0
+    while ($i -lt $b.Length -and $nl -lt 3) { if ($b[$i] -eq 10) { $nl++ }; $i++ }
+    if ($nl -lt 3) { return -1 }
+    $hdr = [Text.Encoding]::ASCII.GetString($b, 0, $i) -split '\s+'
+    if ($hdr[0] -ne 'P6') { return -1 }
+    $w = 0; $h = 0
+    if (-not ([int]::TryParse($hdr[1], [ref]$w) -and [int]::TryParse($hdr[2], [ref]$h))) { return -1 }
+    if ($b.Length - $i -ne $w * $h * 3) { return -1 }
+    return $i
+}
+foreach ($f in @($top, $bottom)) {
+    if ((Test-Path $f) -and (Get-PpmPixels ([IO.File]::ReadAllBytes($f))) -lt 0) { $why += "$(Split-Path -Leaf $f) is truncated or not a P6 PPM" }
+}
 if (Test-Path $top) {
-    # distinct colours in a 1-in-97 pixel sample (v0.5.0's title screen: ~958)
-    $b = [IO.File]::ReadAllBytes($top); $nl = 0; $i = 0
-    while ($nl -lt 3) { if ($b[$i] -eq 10) { $nl++ }; $i++ }
-    $set = [Collections.Generic.HashSet[int]]::new()
-    for ($j = $i; $j + 2 -lt $b.Length; $j += 3 * 97) { [void]$set.Add(($b[$j] -shl 16) -bor ($b[$j + 1] -shl 8) -bor $b[$j + 2]) }
-    $colours = $set.Count
-    if ($colours -lt 100) { $why += "top screen nearly blank ($colours colours)" }
+    # distinct colours in a 1-in-97 pixel sample (title screen: ~958 under llvmpipe, ~220 on an RTX 3090)
+    $b = [IO.File]::ReadAllBytes($top); $i = Get-PpmPixels $b
+    if ($i -ge 0) {
+        $set = [Collections.Generic.HashSet[int]]::new()
+        for ($j = $i; $j + 2 -lt $b.Length; $j += 3 * 97) { [void]$set.Add(($b[$j] -shl 16) -bor ($b[$j + 1] -shl 8) -bor $b[$j + 2]) }
+        $colours = $set.Count
+        if ($colours -lt 100) { $why += "top screen nearly blank ($colours colours)" }
+    }
 }
 $vf = Join-Path $exe.DirectoryName 'VERSION'
 $zv = if (Test-Path $vf) { (Get-Content $vf -TotalCount 1).Trim() } else { '' }
@@ -85,7 +106,7 @@ if (-not $text) { $why += 'no albw.log next to ALBW.exe' }
 if ($text -notmatch 'OpenGL renderer ready') { $why += 'renderer never ready' }
 $bad = [regex]::Match($text, 'stub .*called|runtime_fatal|Segmentation|SIGSEGV|SIGABRT|Aborted|EXCEPTION_[A-Z_]+')
 if ($bad.Success) { $why += "log: $($bad.Value)" }
-$gl = [regex]::Match($text, 'GL: [^\r\n]+').Value
+$gl = [regex]::Match($text, 'GL: [^\r\n|]+\|[^\r\n|]+').Value   # 'GL: <vendor> | <renderer>'
 $verdict = if ($why.Count -eq 0) { "PASS windows v$Version (${secs}s, top screen $colours colours) $gl" }
            else { "FAIL windows v$Version (${secs}s)`n" + (($why | ForEach-Object { "  - $_" }) -join "`n") }
 $verdict | Tee-Object -FilePath (Join-Path $report 'verdict.txt')

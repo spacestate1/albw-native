@@ -27,7 +27,9 @@ die() { echo "release: $*" >&2; exit 1; }
 
 step "preflight"
 git fetch -q origin
-[[ -z $(git status --porcelain --untracked-files=no) ]] || die "tracked files changed: commit or reset first"
+# untracked files count: tools/link.sh compiles e.g. native/runtime/*.c from disk, so a stray experiment would ship
+dirty=$(git status --porcelain)
+[[ -z $dirty ]] || die "the checkout is not clean (changed or untracked files would ship): $(head -5 <<<"$dirty" | tr '\n' ' ')"
 [[ $(git rev-parse HEAD) == "$(git rev-parse origin/master)" ]] \
     || die "HEAD $(git rev-parse --short HEAD) is not origin/master $(git rev-parse --short origin/master) (merge the bump PR, then git reset --hard origin/master)"
 [[ $(cat VERSION) == "$VER" ]] || die "VERSION is $(cat VERSION), not $VER (the version-bump PR comes first)"
@@ -76,5 +78,7 @@ mv build/release/smoke "$OUT/smoke"
 
 step "SHA256SUMS"
 ( cd "$OUT" && sha256sum "$(basename "$AI")" "$(basename "$ZIP")" | tee SHA256SUMS )
+git rev-parse HEAD > "$OUT/CANDIDATE_SHA"   # the tag must point here (release skill step 6)
+echo "candidate: v$VER = $(cat "$OUT/CANDIDATE_SHA")"
 step "done: $OUT"
 echo "Next (Windows side, release skill): smoke-test the zip with tools/smoke_release_windows.ps1, upload to a draft release."

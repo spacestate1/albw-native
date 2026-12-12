@@ -35,7 +35,18 @@ OUT=build/release/smoke
 rm -rf "$OUT" && mkdir -p "$OUT"
 OUT=$(realpath "$OUT")
 WORK=$(mktemp -d /tmp/albw-smoke.XXXXXX)
-trap 'rm -rf "$WORK"' EXIT
+CUR_PG=""   # the running scenario's process group (setsid): stopped on any exit, including Ctrl-C / TERM
+stop_pg() {
+    [[ -n $CUR_PG ]] || return 0
+    kill -TERM -- "-$CUR_PG" 2>/dev/null; sleep 2; kill -KILL -- "-$CUR_PG" 2>/dev/null; wait "$CUR_PG" 2>/dev/null
+    CUR_PG=""
+}
+trap 'stop_pg; rm -rf "$WORK"' EXIT
+trap 'exit 130' INT TERM
+
+# a private byte-for-byte copy: no <AppImage>.home / .config sidecars and no sibling albw-data folder
+# (native/runtime/entry.c portable mode) can redirect the run into a player's real folders
+mkdir -p "$WORK/bin" && cp "$AI" "$WORK/bin/" && AI=$WORK/bin/$(basename "$AI") && chmod +x "$AI"
 
 # the #82 probe, as a 32-bit preload (the game is i386)
 PROBE=$WORK/gl_probe32.so
@@ -47,8 +58,14 @@ colours() {
     python3 - "$1" <<'EOF'
 import sys
 d = open(sys.argv[1], 'rb').read()
-p = d.split(b'\n', 3)[3]
-print(len({p[i:i + 3] for i in range(0, len(p) - 2, 3 * 97)}))
+parts = d.split(b'\n', 3)
+try:
+    w, h = map(int, parts[1].split())
+    p = parts[3]
+    ok = parts[0] == b'P6' and len(p) == w * h * 3
+except (IndexError, ValueError):
+    ok = False
+print(len({p[i:i + 3] for i in range(0, len(p) - 2, 3 * 97)}) if ok else 0)   # 0: truncated / not a P6
 EOF
 }
 # PPM -> PNG beside it (for people reading the report)
@@ -86,12 +103,13 @@ scenario() {
         LIBGL_ALWAYS_SOFTWARE=1 APPIMAGE_EXTRACT_AND_RUN=1 "$@" \
         xvfb-run -a -s "-screen 0 1280x960x24" "$AI" --rom "$ROM" > "$S/stdout.txt" 2>&1 &
     local pid=$! shot=$S/shots/shot_${FRAME}_bottom.ppm
+    CUR_PG=$pid
     while kill -0 "$pid" 2>/dev/null; do
         [[ -s $shot ]] && { sleep 2; break; }
         (( SECONDS - start > TIMEOUT )) && break
         sleep 2
     done
-    kill -TERM -- "-$pid" 2>/dev/null; sleep 2; kill -KILL -- "-$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+    stop_pg
     local secs=$((SECONDS - start))
     cp -f "$log" "$R/last-run.log" 2>/dev/null; cp -f "$S/stdout.txt" "$R/" 2>/dev/null
     cp -f "$S"/shots/*.ppm "$R/" 2>/dev/null && topng "$R"/*.ppm
@@ -115,7 +133,11 @@ scenario() {
             grep -q "SDL_VIDEO_DRIVER=wayland,x11" "$log" 2>/dev/null \
                 || why+=("AppRun chose Wayland without the X11 fallback") ;;
         steam-overlay)
-            grep -q "probe: verdict:" "$log" 2>/dev/null || why+=("not exercised: no probe verdict in the log") ;;
+            # as run_host_tests.sh linux_launch: resolved to libGL AND the call returned (a probe error or an
+            # unresolved symbol proves nothing)
+            grep -q "probe: verdict: clean" "$log" 2>/dev/null || why+=("not exercised: no clean probe verdict")
+            grep -q "probe: calling it: returned normally" "$log" 2>/dev/null \
+                || why+=("not exercised: the probe's glGetString call did not return normally") ;;
         gamescope)
             grep -q "game mode=1" "$log" 2>/dev/null || why+=("not exercised: AppRun did not detect game mode")
             grep -q "SDL_VIDEO_DRIVER=x11 " "$log" 2>/dev/null || why+=("game mode did not pick x11")
