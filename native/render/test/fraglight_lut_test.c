@@ -5,7 +5,8 @@
  * with a C copy of RENDER_FS_FRAGLIGHT's fl_lut_u / fl_lut_s (value + delta * fraction). A falling
  * table must come out as the smooth curve it encodes: no jump between neighbouring samples larger
  * than the curve's own slope allows (the banding this guards against was a drop of ~1.0 inside every
- * falling entry, one contour line per entry). */
+ * falling entry, one contour line per entry). fraglight_lut_repair_v1 (save states of older builds) must
+ * turn every old decode into the new one. */
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -108,8 +109,30 @@ static void test_words(void) {
     CHECK(NEAR(e[0], 0x123 / 4095.0f, 1e-6f) && e[1] == 0.0f);
 }
 
+/* the decode of builds before the fix (two's-complement delta): what FLR1 save-state sections hold */
+static void decode_v1(uint32_t w, float e[2]) {
+    e[0] = (float)(w & 0xFFF) / 4095.0f;
+    e[1] = (float)((int32_t)(w << 8) >> 20) / 2047.0f;
+}
+
+/* every 24-bit entry: an old decode repaired is bit for bit the new decode */
+static void test_repair_v1_exhaustive(void) {
+    unsigned bad = 0;
+    for (uint32_t w = 0; w < 1u << 24; w++) {
+        float o[2], n[2];
+        decode_v1(w, o);
+        fraglight_lut_repair_v1(o);
+        fraglight_lut_word(w, n);
+        if (o[0] != n[0] || o[1] != n[1]) {
+            if (!bad++) fprintf(stderr, "  repair %06x: %g %g, want %g %g\n", (unsigned)w, o[0], o[1], n[0], n[1]);
+        }
+    }
+    CHECK(bad == 0);
+}
+
 int main(void) {
     test_words();
+    test_repair_v1_exhaustive();
     check_smooth("fresnel (unsigned, falling)", f_fresnel, 0);
     check_smooth("cosine (unsigned, falling)", f_fall, 0);
     check_smooth("specular (unsigned, rising)", f_spec, 0);

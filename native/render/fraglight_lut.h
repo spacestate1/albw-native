@@ -21,3 +21,6 @@ static inline void fraglight_lut_word(uint32_t w, float e[2]) {
     e[0] = (float)(w & 0xFFF) / 4095.0f;
     e[1] = (d & 0x800) ? -mag : mag;
 }
+
+/* RED: not implemented yet */
+static inline void fraglight_lut_repair_v1(float e[2]) { (void)e; }
