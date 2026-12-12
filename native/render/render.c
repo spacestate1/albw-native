@@ -4502,8 +4502,9 @@ static void upload_uniforms(Program *p) {
  * coherent, and each upload is a memcpy. A glMapBufferRange / glUnmapBuffer pair per draw costs a driver
  * call and, on Mali, a kernel cache-sync ioctl (basep_ioctl_mem_sync: about 9 % of the main thread in a
  * busy area on a Pixel 6). An immutable buffer cannot be orphaned, so the ring is cut into PS_SEGS
- * segments: a segment gets a fence once the draws that read it are issued (at the next upload after the
- * writer moved on), and the writer waits for that fence before it writes the segment again, a lap later.
+ * segments: a segment gets a fence once every draw that reads it is issued (when the next draw's set-up
+ * starts after the writer moved on: a draw makes several uploads, so "the next upload" is too early), and the
+ * writer waits for that fence before it writes the segment again, a lap later.
  * ALBW_STREAM=map | subdata | persist (default on Android: persist when the extension is there, else map;
  * elsewhere: map). */
 #define PS_SEGS 4
@@ -4511,6 +4512,7 @@ struct PStream {
     uint8_t *ptr;           /* the persistent mapping; NULL = this buffer streams the old way */
     void *fence[PS_SEGS];   /* GLsync: the GPU is done with that segment once it signals */
     unsigned pending;       /* segments the writer left whose fence is still to be inserted */
+    unsigned inflight;      /* segments written for the draw being set up: not issued yet, nothing can wait for it */
     int cur;                /* the segment the writer is in */
 };
 static PStream g_ps_vbo, g_ps_ibo;
@@ -4577,22 +4579,44 @@ static void stream_buffer_init(GLenum target, GLuint *buf, size_t cap, PStream *
     glBufferData(target, (GLsizeiptr)cap, NULL, GL_STREAM_DRAW);
 }
 
-/* persistent ring: make [o, o + n) writable (o already aligned; o + n <= cap) */
-static void ps_reserve(PStream *ps, size_t cap, size_t o, size_t n) {
-    size_t seg = cap / PS_SEGS;
-    if (ps->pending) {   /* the draws reading the segments left last time are issued now: fence them */
-        for (int k = 0; k < PS_SEGS; k++)
-            if (ps->pending & (1u << k)) {
-                if (ps->fence[k]) rgl_delete_sync(ps->fence[k]);
-                ps->fence[k] = rgl_fence_sync(0x9117 /* SYNC_GPU_COMMANDS_COMPLETE */, 0);
-            }
-        ps->pending = 0;
+/* fence the segments in mask: every draw issued so far comes before the fence */
+static void ps_fence(PStream *ps, unsigned mask) {
+    for (int k = 0; k < PS_SEGS; k++)
+        if (mask & (1u << k)) {
+            if (ps->fence[k]) rgl_delete_sync(ps->fence[k]);
+            ps->fence[k] = rgl_fence_sync(0x9117 /* SYNC_GPU_COMMANDS_COMPLETE */, 0);
+        }
+    ps->pending &= ~mask;
+}
+
+/* a draw's set-up starts: every earlier draw is issued, so the segments the writer has left since get their
+ * fence here - after the last draw that reads them - and no upload belongs to an unissued draw any more */
+static void ps_draw_begin(void) {
+    PStream *const rings[2] = {&g_ps_vbo, &g_ps_ibo};
+    for (int i = 0; i < 2; i++) {
+        PStream *ps = rings[i];
+        if (!ps->ptr) continue;
+        ps->inflight = 0;
+        if (ps->pending) ps_fence(ps, ps->pending);
     }
-    int last = (int)((o + n - 1) / seg);
-    for (int k = (int)(o / seg);; k = (k + 1) % PS_SEGS) {
+}
+
+/* persistent ring: make [o, o + n) writable (o already aligned; o + n <= cap). false: the range holds bytes the
+ * draw being set up still needs (its uploads are longer than the ring) - nothing is written, the draw is dropped */
+static bool ps_reserve(PStream *ps, size_t cap, size_t o, size_t n) {
+    size_t seg = cap / PS_SEGS;
+    int first = (int)(o / seg), last = (int)((o + n - 1) / seg);
+    for (int k = first; k <= last; k++)
+        if (k != ps->cur && (ps->inflight & (1u << k))) {
+            WARN_ONCE("a draw's vertex data is longer than the persistent stream ring (dropped)");
+            return false;
+        }
+    for (int k = first; k <= last; k++) {
         if (k != ps->cur) {
             ps->pending |= 1u << ps->cur;
             ps->cur = k;
+            /* left since this draw's set-up began and not written for it: every draw that reads it is issued */
+            if (ps->pending & (1u << k)) ps_fence(ps, 1u << k);
             if (ps->fence[k]) {   /* written a lap ago: wait until the GPU has read it */
                 render_ps_waits++;
                 GLenum r = rgl_client_wait_sync(ps->fence[k], 0, 0);
@@ -4604,8 +4628,9 @@ static void ps_reserve(PStream *ps, size_t cap, size_t o, size_t n) {
                 ps->fence[k] = NULL;
             }
         }
-        if (k == last) break;
+        ps->inflight |= 1u << k;
     }
+    return true;
 }
 
 /* append to a streaming buffer, orphaning it when full: *out is the offset of the data. false: nothing was
@@ -4620,7 +4645,7 @@ static bool stream(GLenum target, GLuint buf, size_t *off, size_t cap, const voi
     PStream *ps = buf == R.vbo ? &g_ps_vbo : buf == R.ibo ? &g_ps_ibo : NULL;
     if (ps && ps->ptr && n) {
         if (o + n > cap) o = 0;
-        ps_reserve(ps, cap, o, n);
+        if (!ps_reserve(ps, cap, o, n)) return false;
         memcpy(ps->ptr + o, data, n);
         *off = o + n;
         *out = o;
@@ -4729,6 +4754,7 @@ static bool draw_setup(uint32_t vmin, uint32_t vmax) {
         rcap_draw_vertices(vmin, vmax - vmin + 1);
     }
     bind_vao(R.vao);
+    ps_draw_begin();
     uint32_t nv = vmax - vmin + 1;
     size_t coff[RENDER_MAX_ATTRIBS];
     int co = vtx_opt() ? vtx_upload_coalesced(vmin, nv, coff) : 0;

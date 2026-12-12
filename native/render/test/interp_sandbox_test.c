@@ -4086,6 +4086,67 @@ static void oversized_index_case(void) {
     free(big);
 }
 
+/* big vertex arrays for laps of the 8 MiB vertex ring (4 segments of 2 MiB): three attributes far apart in one
+   block - three upload groups a draw - whose bytes differ from vertex to vertex, so a rewrite with other vertices
+   changes what an earlier draw's range hashes to */
+#define PS_NV 262144u
+static float *g_ps_big;
+static void ps_big_geometry(void) {
+    const size_t nv = PS_NV + 16;
+    if (!g_ps_big) {
+        g_ps_big = malloc(nv * 9 * sizeof(float));
+        if (!g_ps_big) abort();
+        for (size_t i = 0; i < nv * 9; i++) g_ps_big[i] = (float)(i % 9973) * 0.25f + 1.0f;
+    }
+    render_disable_attribs();
+    render_set_attrib(0, g_ps_big, RATTR_FLOAT, 3, 12);
+    render_set_attrib(1, g_ps_big + nv * 3, RATTR_FLOAT, 4, 16);
+    render_set_attrib(2, g_ps_big + nv * 7, RATTR_FLOAT, 2, 8);
+}
+static void ps_small_draw(void) {
+    geometry();
+    render_draw(RPRIM_STRIP, 0, 4);
+}
+
+/* #126 review, finding 1: a draw with several upload groups whose first group straddles two segments. The segment
+   it left must be fenced after that draw is issued, not at the draw's next upload: on the next lap the writer waits
+   for that fence and then rewrites the segment, which the draw may still be reading if the fence predates it */
+static void pst_multi_group_straddle(void) {
+    g_ps_lag = 1;
+    ps_target();
+    unsigned d0 = g_draws;
+    ps_big_geometry();
+    render_draw(RPRIM_TRIANGLES, 0, 180000);   /* D1: 2.16 MB (segments 0-1), then 2.88 MB and 1.44 MB */
+    ps_small_draw();                           /* D2 */
+    ps_big_geometry();
+    render_draw(RPRIM_TRIANGLES, 3, 180000);   /* D3: wraps, rewrites segments 0 and 1 with other vertices */
+    ps_small_draw();                           /* D4 (the oracle looks at what D1..D3 still read) */
+    CHECK(g_draws == d0 + 4);
+    CHECK(g_ps_races == 0);
+    CHECK(ps_mapped() == 2);
+    CHECK(g_gl_error == 0);
+}
+
+/* ... and a draw whose own uploads lap the ring (3 + 4 + 2 MiB into 8) cannot be issued: its last group would
+   overwrite its first, which no fence can wait for. It is dropped; the ring goes on */
+static void pst_draw_larger_than_ring(void) {
+    g_ps_lag = 1;
+    ps_target();
+    ps_small_draw();
+    unsigned d0 = g_draws;
+    ps_big_geometry();
+    render_draw(RPRIM_TRIANGLES, 0, PS_NV);
+    CHECK(g_draws == d0);
+    ps_small_draw();
+    ps_big_geometry();
+    render_draw(RPRIM_TRIANGLES, 5, 180000);
+    ps_small_draw();
+    CHECK(g_draws == d0 + 3);
+    CHECK(g_ps_races == 0);
+    CHECK(ps_mapped() == 2);
+    CHECK(g_gl_error == 0);
+}
+
 static int run_persist_suite(void) {
     setenv("ALBW_STREAM", "persist", 1);
     setenv("ALBW_NO_PROGRAM_CACHE", "1", 1);
@@ -4098,6 +4159,8 @@ static int run_persist_suite(void) {
     CHECK(render_ready() == 1);
     ps_case(pst_basic, "basic");
     ps_case(oversized_index_case, "oversized indexed draw");
+    ps_case(pst_multi_group_straddle, "multi-group straddle");
+    ps_case(pst_draw_larger_than_ring, "draw larger than the ring");
     if (g_failures) {
         fprintf(stderr, "interp_sandbox_test (%zu-bit, GLES 3.2 persistent stream): %d FAILED\n", sizeof(void *) * 8, g_failures);
         return 1;
