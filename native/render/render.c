@@ -4614,6 +4614,9 @@ static size_t stream(GLenum target, GLuint buf, size_t *off, size_t cap, const v
     size_t o = (*off + 15) & ~(size_t)15;
     PStream *ps = buf == R.vbo ? &g_ps_vbo : buf == R.ibo ? &g_ps_ibo : NULL;
     if (ps && ps->ptr && n) {
+        /* larger than the whole ring (an index count from a corrupt command list): writing it would run past
+           the mapping. The map / subdata paths fail such an upload with a GL error; here it is dropped */
+        if (n > cap) { WARN_ONCE("stream upload of %zu bytes is larger than its %zu-byte buffer (dropped)", n, cap); return 0; }
         if (o + n > cap) o = 0;
         ps_reserve(ps, cap, o, n);
         memcpy(ps->ptr + o, data, n);
