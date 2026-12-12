@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | DRAFT rev 2 (2026-12-11): Codex SPEC review applied (section 8) |
+| Status | IMPLEMENTED rev 3 (2026-12-11): Codex SPEC review applied (section 8); implementation notes in section 9 |
 | Base | `master` @ `1ad40974` (v0.5.0 + #109..#112) |
 | Related | GitHub #38 (update notifier, phases 1 and 2), PR #71 (menu overhaul), [SPEC-release-flow.md](SPEC-release-flow.md), [AGENTS.md](../../AGENTS.md) sections 2, 5, 7, 8 |
 | Decision owner | Sean |
@@ -211,7 +211,7 @@ AppRun sets `ALBW_CAN_SELF_UPDATE=1`, plus a fresh request token and request-fil
 
 #### 5.4.4 The install (AppRun, after the game exits with 42)
 
-0. **Lock:** take an exclusive lock keyed to the installed file (`flock` on `<config dir>/update.lock`, else a `mkdir` lock), held until the boot check or the rollback is over. Under the lock, check that `T` is still the file this AppRun was started from (device and inode recorded at AppRun start). A second installer on the same AppImage gives up with "Another update is in progress" (review finding 2; Windows has the per-folder mutex).
+0. **Lock:** take an exclusive lock keyed to the installed file (`flock` on `.<name>.update-lock` next to `T`, so two copies with different config folders still share it; else a `mkdir` lock), held until the boot check or the rollback is over. Under the lock, check that `T` is still the file this AppRun was started from (device and inode recorded at AppRun start). A second installer on the same AppImage gives up with "Another update is in progress" (review finding 2; Windows has the per-folder mutex).
 1. **Authenticate:** read the request file once. Its first line must equal the token AppRun generated. Delete the file right away. On a mismatch, exit 42 as today.
 2. **Parse:** the request file also carries `ver=`, `sha256=` and `size=`, written by the game from 5.4.2.
    - `ver` must match the version regex and be **strictly newer** than the running version (the shared ordering, ported to bash and pinned to the C cases by the tests; review finding 3).
@@ -264,8 +264,11 @@ AppRun sets `ALBW_CAN_SELF_UPDATE=1`, plus a fresh request token and request-fil
 | `windows/HOW_TO_PLAY.txt` (ships in the zip) | `Esc in the game > Help > "Copy log to clipboard"` | `Esc > Support > Copy diagnostic log`, plus the update and privacy paragraph |
 | `windows/README.md`, `README.md` | opt-out "in `Esc > Support`" | `Esc > Support > Auto check for updates`; the Linux AppImage now installs too |
 | `run.sh` banner, `render.c` prewarm log | `Esc > Video` | `Esc > Display > Camera zoom out`, `Esc > Advanced > Prewarm shaders` |
+| `layout.h` (the `layout.cfg` reference) | `Esc > Video` for touch controls, brightness, contrast, VSync, fullscreen, shader loading | `Esc > Screens`, `Esc > Display`, `Esc > Display > Fullscreen`, `Esc > Advanced > Prewarm shaders` |
+| `AppRun`, `make_armhf_bundle.sh`, `windows/loader.c` comments | "the game's Help menu (Esc) copies the log" | `Esc > Support > Copy diagnostic log` |
+| game log on an available update (`menu.c`) | `update: vX is available (Esc > Support)` | unchanged (already right) |
 
-Historical records (STATUS.md entries, BOOT_LOG.md, PLAN.md) describe the menu as it was at the time and stay as they are. Code comments that name old non-update menu paths (`layout.h`, `platform.c`, `pacing.h`) are listed in the PR as a follow-up, to keep this diff about updates.
+Historical records (STATUS.md entries, BOOT_LOG.md, PLAN.md) describe the menu as it was at the time and stay as they are. Code comments that name old non-update menu paths (`Esc > Video` in `platform.c`, `vpad.c`, `view_projection.c`, `neighbour_terrain.c`; `Esc > Debug` in `debugtools.c`, `tools/gen_debug_enemies.py`, `tools/data/enemy_skip.txt`) are listed in the PR as a follow-up, to keep this diff about updates.
 
 ### 5.7 Tests
 
@@ -281,7 +284,7 @@ Historical records (STATUS.md entries, BOOT_LOG.md, PLAN.md) describe the menu a
 
 **Host, bash, `linux_launch` suite** (`tools/tests/appimage_update_test.sh`; sources `albw-update.sh` with `upd_fetch` replaced by a local-file copy):
 
-- **The check:** `upd_due` gives the same answers as the C cases; the back-off; `update.release.json` saved, kept on 304 and dropped on a pre-release (a fake `curl` on `PATH`, local bodies).
+- **The check:** `upd_due` gives the same answers as the C cases; the back-off; `update.release.json` saved, kept on 304 and dropped on a pre-release (the request function `upd_api_get` replaced by a stub that also records the `If-None-Match` it was given).
 - **The request:** a token mismatch is refused; a bad `ver` / `sha256` / `size` is refused; the URL is constructed, never read.
 - **Verify:** a wrong hash, a wrong size, or a missing ELF or AppImage magic is refused and `T` is left untouched.
 - **Review-driven cases:** a planted `T.new` / `T.backup` symlink leaves its target untouched; a second installer under the lock gives up; a request naming an older or equal version is refused; a failed restore is reported as such; `If-None-Match` is not sent without a matching `update.release.json`.

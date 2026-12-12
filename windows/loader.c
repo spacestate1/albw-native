@@ -2401,7 +2401,7 @@ int main(int argc, char **argv) {
         slashes(env);
         _putenv(env);
     }
-    /* ALBW_VERSION from the VERSION file next to ALBW.exe, in console mode too (the game's Help menu and the
+    /* ALBW_VERSION from the VERSION file next to ALBW.exe, in console mode too (Esc > Support and the
        clipboard copy name it) */
     if (vb[0]) {
         static char env_ver[80];
@@ -2439,7 +2439,7 @@ int main(int argc, char **argv) {
         snprintf(g_log_path, sizeof g_log_path, "%s", log);
         static char env_log[MAX_PATH * 2 + 20];
         snprintf(env_log, sizeof env_log, "ALBW_LOG_FILE=%s", log);
-        _putenv(env_log);   /* the game's Help menu (Esc) copies this file to the clipboard */
+        _putenv(env_log);   /* Esc > Support > Copy diagnostic log copies this file */
     }
     setvbuf(stderr, NULL, _IONBF, 0);   /* a game that hangs never flushes: every line must reach the log at once */
     if (vb[0]) fprintf(stderr, "albw: version %s\n", vb);
