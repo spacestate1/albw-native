@@ -289,7 +289,7 @@ upd_fetch() {   # $1 = URL, $2 = output file, $3 = expected size: 0 = downloaded
     upd_fetch_now "$@" &
     p=$!
     # pulsating dialog; Cancel (zenity exits 1) stops the download
-    ( while kill -0 "$p" 2>/dev/null; do echo "# Downloading ${UPD_VER_LABEL:-the update}..."; sleep 1; done; echo 100 ) |
+    ( while kill -0 "$p" 2>/dev/null; do echo "# Downloading ${UPD_VER_LABEL:-the update}..." 2>/dev/null || exit; sleep 1; done; echo 100 ) 2>/dev/null |
         zenity --progress --pulsate --auto-close --title="ALBW update" \
                --text="Downloading ${UPD_VER_LABEL:-the update}..." 2>/dev/null
     zrc=${PIPESTATUS[1]}
