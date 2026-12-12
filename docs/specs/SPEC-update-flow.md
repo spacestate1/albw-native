@@ -149,7 +149,7 @@ The file is written to a temporary file of the process's own (`update.prefs.tmp.
 **The toast:**
 
 - It shows only when the state is SHOW, at the title screen or file select (as today), with the menu closed.
-- It lasts **12 s per launch, per version** (D1). After that it is gone until the next launch, so it never sits there. The 12 s are counted as 720 drawn frames (60 Hz), not wall-clock time, so a slow boot or a loading stall doesn't use them up before the player sees the title; and they don't start while the 8 s startup-status toast (below) is on screen.
+- It lasts **12 s per launch, per version** (D1). After that it is gone until the next launch, so it never sits there. The 12 s are counted as 720 drawn frames (60 Hz), not wall-clock time, and they start only once the top screen shows a picture: the game samples three rows of the top screen through its asynchronous readback ring (no frame stall), only while a toast is due, until it finds one lit. So the black boot (about 550 frames) doesn't use them up, and the toast is on screen over the intro and the title. They also don't start while the 8 s startup-status toast (below) is on screen. Without a stall-free readback (`ALBW_NO_ASYNC_READBACK`, or a GL without fences) the toast doesn't wait for a picture; if no picture is found in 1800 frames it starts anyway.
 - Text: `Update v0.6.0 is out - open the menu (Esc / L3) > Support`, keeping the existing pill style.
 - **Shortcut:** opening the menu while the toast is up lands on **Support**, on its first update row, instead of File. Esc / L3 then Enter is the whole path to the update.
 
@@ -294,7 +294,8 @@ Historical records (STATUS.md entries, BOOT_LOG.md, PLAN.md) describe the menu a
 **Headless (xvfb + llvmpipe, isolated `HOME` / `XDG_*` / `ALBW_*`), no network:**
 
 - Run the game from the build with an `update.cache` written by hand (`latest_ver=v99.0.0`, fresh `last_check_epoch`).
-- Use `ALBW_WIN_SHOT` to check the toast shows in a frame early in the 12 s and is gone after them.
+- Use `ALBW_WIN_SHOT` to check the toast is absent over the black boot, shows over the intro and the title, and is gone after its 720 frames; with `ALBW_NO_ASYNC_READBACK=1` it shows on the boot (it doesn't wait).
+- `ALBW_QOL_SCRIPT` opens the menu while the toast is up (it lands on Support), picks Remind me later then Skip (both stored; the cursor stays on the Skip row), and arms and confirms the install (exit 42, the offline download fails, the old game restarts with the reason, the AppImage file unchanged).
 - With `skip_ver=v99.0.0` in `update.prefs`, no toast. With `v99.0.1` in the cache, the toast is back.
 - Under the release AppImage with `ALBW_NO_UPDATE_CHECK=1` (the smoke tests' setting), no check runs and no notice shows.
 
@@ -336,3 +337,40 @@ Cross-family review: Codex `gpt-6.2-astra`, medium effort, web search on (codex-
 | 6 | Windows can install a newer release than the one confirmed | By design | Documented in section 6: the newest verified release is installed and named in the startup toast |
 | 7 | A lost `update.release.json` stays lost behind 304s | Confirmed | `If-None-Match` only with a matching body (5.4.2); test |
 | 8 | The prewarm boot marker comes before the first game frame | Partly: existing, deliberate Windows behaviour | Made an explicit decision, D10 |
+
+## 9. Implementation notes
+
+Where the code differs from, or adds to, the design above (all reflected in the sections above too):
+
+- **Toast in frames, from the first picture.** The 12 s are 720 drawn frames (`ALBW_UPD_TOAST_FRAMES`), counted from the game's first picture and after the startup-status toast (5.2). Found by the headless runs, in two steps: the wall-clock toast ran out during the boot under llvmpipe and overlapped the status toast; then a frame trace showed that frames counted from the first presented frame still ran out over the black boot (frames 1 to ~550, the intro from ~600, the title after ~700), so the title showed no toast. `update_ui_banner_due()` tells the game a toast is due without using up a frame, and `menu_upd_top_picture()` (a new readback ring, `RB_UPD`) finds the picture. The readback is asynchronous only (code review N2).
+- **The menu after Later / Skip.** The cursor is put back on the Skip row (else the first update row), and clicks wait for the next draw, since the rows moved (code review R7, N5).
+- **The menu shortcut in scripts.** The `ALBW_QOL_SCRIPT` step `menu` opens the menu as Esc does (so it lands on Support while the toast is up), and `row upd_later` / `row upd_skip` select those rows, for the headless tests.
+- **The AppImage's identity** (device and inode for step 0) is taken by `upd_save_env` at the very top of AppRun, before the ROM dialog, from `$APPIMAGE`.
+- **The original environment** is rebuilt as `env -u APPDIR -u APPIMAGE -u ARGV0 -u OWD <every -u> <every NAME=VALUE>`: GNU `env` stops reading options at the first assignment, so the order matters (code review C5).
+- **Signals while installing.** INT / TERM / HUP during the download, the swap or the boot check stop the trial, put the old file back, remove the staging folder and release the lock; a `mkdir` lock (no `flock`) records its owner's pid and is taken over when that process is gone.
+- **Downloads ignore the user's tool config** (`curl -q`; `WGETRC=/dev/null SYSTEM_WGETRC=/dev/null`), so a `.curlrc` with `--insecure` can't weaken the download (code review C1); wget's output is cut one byte past the expected size.
+- **The check's temp files** come from `mktemp` next to the cache; a running version of 64 or more characters is stored as `""`, as in C.
+
+### 9.1 Code review (cross-family)
+
+Codex `gpt-6.2-sol` (high, web search on) reviewed the branch, 12 findings (C1 to C12); two Claude workflows reviewed it independently (4 dimensions, R1 to R12) and traced every Codex finding against the code. A second Codex `gpt-6.2-sol` round reviewed the fixes and the toast gate, 7 findings (N1 to N7). Rulings are in the PR's adjudication comment. Confirmed findings were fixed red-first except where no host test can reach the code (C3 and N4, Windows API: inspection and the cross-build; R7, N2 and N5, the menu and the GL path: inspection and the headless run; R10 to R12, N6, N7: text).
+
+Follow-ups logged, not done here: N1 (the Windows loader's `open(O_EXCL)` maps to the CRT, which follows a dangling symlink; harden `lx_open` for every caller, `layout.c` included) and the comment-only old menu paths (5.6).
+
+### 9.2 Test evidence (`2026-12-12`, WSL `mac-recomp`, `ALBW_LLVM=23`)
+
+- `tools/run_host_tests.sh`: `host tests summary: 21 passed, 0 failed (arches: 32 64)`, including `update_ui_test` 435/0, `update_flow_test` 140/0 (32 and 64 bit), `readback_test` all passed and `appimage_update_test` 143/0 as root (145/0 as an unprivileged user, where the read-only-folder cases also run).
+- `./build.sh`: `never_blocks: 582 entries (539 defined, 43 inlined/platform, 0 dups, 0 collisions)`. `bash windows/build_windows.sh`: `270 imports, all provided`.
+- Headless (xvfb + llvmpipe, the v0.5.0 AppImage's AppDir with this branch's game and launcher, isolated `HOME` / `XDG_*` / `ALBW_*`, fake `curl` / `wget` / `xdg-open`, so offline). Shots of the composed window at the given frames; "toast" = the pill is on screen:
+
+  | Scenario | Result |
+  |---|---|
+  | `toast` (v99.0.0 cached) | frames 30, 400 (the black boot): none; 700 (intro), 1000, 1200 (title): toast; 1400, 1900: gone. Log: `the title toast starts (the game shows a picture)` |
+  | `skipped` (`skip_ver=v99.0.0`) | frames 30 to 1200: none |
+  | `newer` (v99.0.1 cached, v99.0.0 skipped) | 700, 1000: toast |
+  | `later` (reminder running) | frames 30 to 1000: none |
+  | `optout` (`ALBW_NO_UPDATE_CHECK=1`) | none; no check runs |
+  | `syncrb` (`ALBW_NO_ASYNC_READBACK=1`) | toast from frame 30; log: `no stall-free readback: not waiting for a picture` |
+  | `menu` (script: menu at frame 800, Later, Skip) | the menu lands on Support; after Later the cursor is on `Skip v99.0.0`, after Skip on `Skipped v99.0.0 (no notice)`; `update.prefs` holds `later_ver` and `skip_ver` |
+  | `install` (script: Update now, confirm) | `handoff to the launcher for install (exit 42)`, AppRun's offline download fails, the old game restarts with `Update failed: the download of v99.0.0 failed` and offers `Get v99.0.0 from GitHub`; the AppImage file is byte for byte the same (the empty `flock` file `.<name>.update-lock` stays next to it, by design: removing a lock file races a second installer) |
+  | `status` (`ALBW_UPDATE_STATUS=Updated to v0.5.0`) | the green status toast; no update toast |

@@ -278,8 +278,9 @@ on a controller) and you land on `Support`, which has:
 
 To turn the check off: `Esc > Support > Auto check for updates`, or the environment variable
 `ALBW_NO_UPDATE_CHECK=1`. The request goes to `api.github.com` with the user agent
-`albw-native/<version>` and, after the first check, the `ETag` GitHub sent with its last answer (so
-an unchanged answer is not sent again); nothing else from your computer. GitHub sees your IP
+`albw-native/<version>` and, when the launcher can reuse GitHub's last answer (same game version; on
+Linux also its saved release list), that answer's `ETag`, so an unchanged answer is not sent again;
+nothing else from your computer. GitHub sees your IP
 address, as with any download. The answer is kept in `update.cache` in the config folder, and on
 Linux also in `update.release.json` (the release's download list, used to install it).
 
