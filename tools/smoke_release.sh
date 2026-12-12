@@ -122,6 +122,9 @@ scenario() {
     [[ -f $log ]] || why+=("no last-run.log")
     grep -q "ALBW native $VER " "$log" 2>/dev/null || why+=("log does not name ALBW native $VER")
     grep -q "OpenGL renderer ready" "$log" 2>/dev/null || why+=("renderer never ready")
+    # the perf metrics summary (SPEC-perf-metrics D11): its first window always prints, so a release without
+    # one has a broken frame loop. Periodic lines only: this run is killed, so there is no "perf: total"
+    grep -Eq '^perf: t=[0-9]+ n=[0-9]+ fps=[0-9.]+ p50=' "$log" 2>/dev/null || why+=("no perf: summary line")
     local bad
     bad=$(grep -E -m1 "stub .*called|runtime_fatal|Segmentation|SIGSEGV|SIGABRT|Aborted|INTERPOSED" "$log" 2>/dev/null)
     [[ -z $bad ]] || why+=("log: $bad")

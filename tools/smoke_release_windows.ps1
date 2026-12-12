@@ -104,6 +104,8 @@ if ($zv -ne $Version) { $why += "the zip's VERSION is '$zv', not $Version" }
 $text = if (Test-Path $log) { Get-Content $log -Raw } else { '' }
 if (-not $text) { $why += 'no albw.log next to ALBW.exe' }
 if ($text -notmatch 'OpenGL renderer ready') { $why += 'renderer never ready' }
+# the perf metrics summary (SPEC-perf-metrics D11): the first window always prints; periodic lines only (killed run)
+if ($text -notmatch '(?m)^perf: t=[0-9]+ n=[0-9]+ fps=[0-9.]+ p50=') { $why += 'no perf: summary line' }
 $bad = [regex]::Match($text, 'stub .*called|runtime_fatal|Segmentation|SIGSEGV|SIGABRT|Aborted|EXCEPTION_[A-Z_]+')
 if ($bad.Success) { $why += "log: $($bad.Value)" }
 $gl = [regex]::Match($text, 'GL: [^\r\n|]+\|[^\r\n|]+').Value   # 'GL: <vendor> | <renderer>'
