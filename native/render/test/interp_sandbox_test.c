@@ -622,7 +622,11 @@ static void *mk_MapBufferRange(GLenum t, GLintptr o, GLsizeiptr n, GLbitfield a)
 }
 static GLboolean mk_UnmapBuffer(GLenum t) {
     GLuint *pb = buf_binding(t);
-    if (pb && *pb && *pb < MAXN && g_buf[*pb].pmap) { g_buf[*pb].pmap = 0; return 1; }
+    if (pb && *pb && *pb < MAXN && g_buf[*pb].pmap) {
+        g_buf[*pb].pmap = 0;
+        if (g_inject_unmap_false) { g_inject_unmap_false = 0; return 0; }   /* the store was lost while mapped */
+        return 1;
+    }
     if (!g_map.p) { g_gl_error = 0x0502; return 0; }
     MBuf *m = &g_buf[g_map.buf];
     note_write_buf(g_map.buf);
@@ -904,8 +908,10 @@ static uint64_t draw_digest(GLenum mode, GLsizei count, int indexed, GLenum ityp
     }
     return h;
 }
+static uint64_t g_last_dg;   /* the last draw's digest (what it read: state, textures, vertices, indices) */
 static void do_draw(uint64_t dg) {
     GLuint f = G.draw_fbo;
+    g_last_dg = dg;
     /* desktop core: an enabled array's current generic value is undefined after the draw. Modelled for replay draws
        only (what the replay saves must not depend on it); canonical's attribute-value shadow is outside this gate */
     if (in_replay() && !g_gl_es)
@@ -1002,6 +1008,7 @@ static int draw_rejected(void) {   /* g_inject_draw_err = n: the n-th draw from 
 }
 static void mk_glDrawArrays(GLenum m, GLint first, GLsizei c) {
     if (draw_rejected()) return;
+    if (c > (1 << 26)) { g_draws++; return; }   /* an absurd count: issued (counted), not worth digesting */
     ps_note_draw(c, 0, 0, 0, 0, first);
     do_draw(draw_digest(m, c, 0, 0, 0, 0, first));
 }
@@ -3888,6 +3895,8 @@ static void test_perf(void) {
 static char g_cache_paths[2][128];
 static void ps_case(void (*fn)(void), const char *name);
 static void oversized_index_case(void);
+static void midraw_wrap_case(void);
+static void huge_count_case(void);
 static int run_suite(void) {
     /* the program binary cache open (a program built inside a capture saves its binary: the reviewer's shader-cache
        drain), in fresh per-process files */
@@ -3982,6 +3991,8 @@ static int run_suite(void) {
     test_rc2_dump_no_fbo();
     test_perf();
     ps_case(oversized_index_case, "oversized indexed draw");   /* forks */
+    ps_case(midraw_wrap_case, "stream wrap inside a draw");
+    ps_case(huge_count_case, "vertex count that overflows 32-bit sizes");
 
     /* the strict profile held throughout */
     CHECK(g_core_violations == 0);
@@ -4154,25 +4165,35 @@ static void pst_full_ring_index_wrap(void) {
     const uint32_t n = (8u << 20) / 4;   /* render.c: STREAM_BYTES / 4 */
     uint8_t *idx = malloc(n);
     if (!idx) abort();
-    for (uint32_t i = 0; i < n; i++) idx[i] = (uint8_t)(3 - (i & 3));
+    uint8_t *idx2 = malloc(n);   /* other bytes: I3 rewriting I2's range changes what I2 reads */
+    if (!idx2) abort();
+    for (uint32_t i = 0; i < n; i++) { idx[i] = (uint8_t)(3 - (i & 3)); idx2[i] = (uint8_t)((i + 1) & 3); }
     g_ps_lag = 1;
     ps_target();
     unsigned d0 = g_draws;
     render_draw_indexed(RPRIM_TRIANGLES, g_idx, 1, 6);   /* I1: 12 bytes at offset 0 */
     render_draw_indexed(RPRIM_TRIANGLES, idx, 0, n - 1);   /* I2: the whole ring but one byte... */
-    render_draw_indexed(RPRIM_TRIANGLES, idx, 0, n);       /* I3: ... and the whole ring, over I2's indices */
+    render_draw_indexed(RPRIM_TRIANGLES, idx2, 0, n);      /* I3: ... and the whole ring, over I2's indices */
     ps_small_draw();
     CHECK(g_draws == d0 + 4);
     CHECK(g_ps_races == 0);
     CHECK(ps_mapped() == 2);
     CHECK(g_gl_error == 0);
     free(idx);
+    free(idx2);
 }
 
 /* #126 review, finding 3: only a fence that signalled (ALREADY_SIGNALED / CONDITION_SATISFIED) lets the writer
    back into a segment. No sync object, GL_WAIT_FAILED or a fence that never signals within a bounded wait give
    persistent streaming up: both rings are unmapped and replaced by map-per-upload buffers, nothing is written
    into the old segment, and drawing goes on. how: 0 null fence, 1 GL_WAIT_FAILED, 2 a fence that never signals */
+static unsigned ps_dead_arrays(void) {   /* enabled attribute arrays whose buffer is deleted, over every live VAO */
+    unsigned n = 0;
+    for (GLuint v = 1; v < g_next_id && v < MAXN; v++)
+        for (int i = 0; g_vao[v].alive && i < 16; i++)
+            n += g_vao[v].en[i] && g_vao[v].buf[i] && !g_buf[g_vao[v].buf[i]].alive;
+    return n;
+}
 static void ps_sync_failure(int how) {
     g_ps_lag = 1;
     ps_target();
@@ -4182,12 +4203,18 @@ static void ps_sync_failure(int how) {
     if (how == 0) g_inject_fence_err = 1;      /* the fence of a segment D1 reads: no sync object */
     ps_small_draw();                           /* D2 */
     if (how == 1) g_inject_wait_failed = 1;
-    if (how == 2) g_ps_stuck = 1;
+    /* how 2 with a capture window open and the old store lost while it was mapped (glUnmapBuffer GL_FALSE): the
+       draws issued from it may have read anything, so the window must hear of it (Codex 7) */
+    if (how == 2) { g_ps_stuck = 1; g_inject_unmap_false = 1; g_gl_err_window = 1; g_gl_err_seen = 0; }
     ps_big_geometry();
     /* D3 wraps: its first group (1.98 MB) fits segment 0, which D1 still reads, and is written before any other
        segment's fence is waited for */
     render_draw(RPRIM_TRIANGLES, 3, 165000);
     g_ps_stuck = 0;
+    if (how == 2) { CHECK(g_gl_err_seen == 1); g_gl_err_window = 0; g_gl_err_seen = 0; }
+    /* the draw being set up was dropped: the stream VAO, which scan-out draws with next, has no enabled array
+       left on a deleted buffer (Codex 2) */
+    CHECK(ps_dead_arrays() == 0);
     ps_small_draw();
     ps_big_geometry();
     for (int i = 0; i < 4; i++) render_draw(RPRIM_TRIANGLES, 5 + (uint32_t)i, 180000);   /* laps of the new buffer */
@@ -4222,6 +4249,55 @@ static void test_render_env(void) {
     unsetenv("ALBW_SKEL_TRAP");
 }
 
+/* Codex 5: uploads of one draw that fit the ring but would cross its end are not a reason to drop the draw - the
+   writer starts over before the first group instead. Offset 2.0 MB, then 2.16 + 2.88 + 1.44 MB */
+static void pst_fitting_draw_wraps_first(void) {
+    g_ps_lag = 1;
+    ps_target();
+    unsigned d0 = g_draws;
+    ps_big_geometry();
+    render_draw(RPRIM_TRIANGLES, 0, 55555);    /* 2.0 MB */
+    render_draw(RPRIM_TRIANGLES, 2, 180000);
+    CHECK(g_draws == d0 + 2);
+    uint64_t dg = g_last_dg;
+    render_draw(RPRIM_TRIANGLES, 2, 180000);
+    CHECK(g_last_dg == dg);
+    CHECK(g_ps_races == 0);
+    CHECK(g_gl_error == 0);
+}
+
+/* Codex 1 (every profile): the stream buffer wraps between two upload groups of one draw. On the map and
+   glBufferSubData paths a wrap discards the whole store (MAP_INVALIDATE_BUFFER, glBufferData orphan), the draw's
+   first group included, so the wrap has to come before the first group. The same draw issued again reads the
+   same bytes: equal digests */
+static void midraw_wrap_case(void) {
+    ps_target();
+    unsigned d0 = g_draws;
+    ps_big_geometry();
+    render_draw(RPRIM_TRIANGLES, 0, 180000);   /* 6.48 MB of the 8 MiB */
+    render_draw(RPRIM_TRIANGLES, 7, 100000);   /* 1.2 MB fits the tail, the next 1.6 MB does not */
+    uint64_t dg = g_last_dg;
+    render_draw(RPRIM_TRIANGLES, 7, 100000);
+    CHECK(g_draws == d0 + 3);
+    CHECK(g_last_dg == dg);
+    CHECK(g_ps_races == 0);
+    CHECK(g_gl_error == 0);
+}
+
+/* Codex 4 (32-bit builds): a vertex count whose byte spans overflow size_t (2^30 + 1 vertices of 12, 16 and 8
+   bytes: 12, 16 and 8 bytes mod 2^32) passed the size limit, one vertex went up and the draw was issued with the
+   whole count */
+static void huge_count_case(void) {
+    ps_target();
+    ps_small_draw();
+    unsigned d0 = g_draws;
+    render_draw(RPRIM_TRIANGLES, 0, 0x40000001u);
+    CHECK(g_draws == d0);
+    ps_small_draw();
+    CHECK(g_draws == d0 + 1);
+    CHECK(g_gl_error == 0);
+}
+
 static int run_persist_suite(void) {
     setenv("ALBW_STREAM", "persist", 1);
     setenv("ALBW_NO_PROGRAM_CACHE", "1", 1);
@@ -4241,6 +4317,9 @@ static int run_persist_suite(void) {
     ps_case(pst_null_fence, "sync failure: no sync object");
     ps_case(pst_wait_failed, "sync failure: GL_WAIT_FAILED");
     ps_case(pst_stuck_fence, "sync failure: a fence that never signals");
+    ps_case(pst_fitting_draw_wraps_first, "a draw that fits wraps before its first group");
+    ps_case(midraw_wrap_case, "stream wrap inside a draw");
+    ps_case(huge_count_case, "vertex count that overflows 32-bit sizes");
     if (g_failures) {
         fprintf(stderr, "interp_sandbox_test (%zu-bit, GLES 3.2 persistent stream): %d FAILED\n", sizeof(void *) * 8, g_failures);
         return 1;

@@ -4603,7 +4603,9 @@ static void ps_retire_ring(GLenum target, GLuint *buf, size_t cap, PStream *ps, 
     for (int k = 0; k < PS_SEGS; k++)
         if (ps->fence[k]) rgl_delete_sync(ps->fence[k]);
     glBindBuffer(target, *buf);
-    (void)rgl_unmap(target);
+    /* GL_FALSE: the store was lost while it was mapped, so draws already issued from it may have read anything -
+       inside a capture window a failure of the frame, as on the map-per-upload path */
+    if (!rgl_unmap(target)) gl_fault_note();
     glDeleteBuffers(1, buf);
     glGenBuffers(1, buf);
     glBindBuffer(target, *buf);
@@ -4621,6 +4623,12 @@ static void ps_retire(const char *why) {
     ps_retire_ring(GL_ARRAY_BUFFER, &R.vbo, STREAM_BYTES, &g_ps_vbo, &R.vbo_off);
     ps_retire_ring(GL_ELEMENT_ARRAY_BUFFER, &R.ibo, STREAM_BYTES / 4, &g_ps_ibo, &R.ibo_off);
     g_stream_mode = 0;
+    /* deleting the vertex buffer detached it from the stream VAO's enabled arrays, and scan-out draws with that
+       VAO next (gl_VertexID only: an enabled array without a buffer makes that draw undefined): none stays
+       enabled. The next draw_setup enables what it uses */
+    for (int i = 0; i < RENDER_MAX_ATTRIBS; i++) rglDisableVertexAttribArray((GLuint)i);
+    g_gl_rvao_enabled = 0;
+    g_gl_rvao_enabled_valid = true;
     (void)gl_err_drain();   /* the failure's own GL error (no sync object: GL_OUT_OF_MEMORY) is not a later command's */
 }
 
@@ -4795,9 +4803,31 @@ static int vtx_upload_coalesced(uint32_t vmin, uint32_t nv, size_t *off) {
     return 1;
 }
 
+/* The vertex uploads of a draw of nv vertices, checked before anything is uploaded or captured, in 64-bit
+ * arithmetic (the build is 32-bit: nv comes from the command list and (nv - 1) * stride wraps). false: an
+ * attribute is over the size limit or the draw cannot fit one stream buffer. *need: an upper bound of the bytes
+ * its uploads take, alignment and the widening of interleaved groups included. */
+static bool vtx_draw_fits(uint32_t nv, size_t *need) {
+    uint64_t total = 0;
+    for (int i = 0; i < RENDER_MAX_ATTRIBS; i++) {
+        if (!R.attr[i].array) continue;
+        int esz = ATTR_SIZE[R.attr[i].type] * R.attr[i].count;
+        int stride = R.attr[i].stride ? R.attr[i].stride : esz;
+        if (stride < 0) return false;
+        uint64_t n = (uint64_t)(nv - 1) * (uint64_t)stride + (uint64_t)esz;
+        if (n > STREAM_BYTES / 2) return false;
+        total += n + (uint64_t)stride + 16;
+    }
+    if (total > STREAM_BYTES) return false;
+    *need = (size_t)total;
+    return true;
+}
+
 static bool draw_setup(uint32_t vmin, uint32_t vmax) {
     g_render_draws++;
     if (!R.cur_fbo) { WARN_ONCE("draw without a render target (dropped)"); return false; }
+    size_t vtx_need = 0;
+    if (!vtx_draw_fits(vmax - vmin + 1, &vtx_need)) { WARN_ONCE("vertex range too large for the stream buffer (dropped)"); return false; }
     bool cap = interp_capturing();
     if (cap) rcap_pre_draw();   /* first touches (seed snapshots) before this draw's state is applied */
     if (glshadow_disabled()) { gl_shadow_invalidate_all(); g_gl_rvao_enabled_valid = false; }
@@ -4816,6 +4846,9 @@ static bool draw_setup(uint32_t vmin, uint32_t vmax) {
     }
     bind_vao(R.vao);
     ps_draw_begin();
+    /* a wrap discards the buffer (map / glBufferSubData paths) or re-enters segments (persistent ring), so it must
+       not fall between two uploads of one draw: when the draw does not fit before the end, the first upload wraps */
+    if (((R.vbo_off + 15) & ~(size_t)15) + vtx_need > STREAM_BYTES) R.vbo_off = STREAM_BYTES;
     uint32_t nv = vmax - vmin + 1;
     size_t coff[RENDER_MAX_ATTRIBS];
     int co = vtx_opt() ? vtx_upload_coalesced(vmin, nv, coff) : 0;
