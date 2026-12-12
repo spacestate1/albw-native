@@ -853,3 +853,22 @@ Where the code departs from rev 4 as first written (the text above is already up
   --only x11` against a stand-in for AppRun (`build/albw`, stderr appended to `last-run.log`): the old
   script at `--frame 120` reported `no perf: summary line`, the new one found nine; the new one at the
   default frame 900 passed.
+- After the round 5 fixes (and the Codex gpt-6.3-astra xhigh pass on them): host tests 21 passed, 0 failed
+  (`perfstats_test` 182 checks, `perf_wiring_check` 0 failed, 32 and 64 bit); 0 `albw_` / `ALBW_` / `rumble_`
+  stubs; 0 exported `gl*`; the same five `albw_perf_*` exports; `windows/build_windows.sh`: `270 imports, all
+  provided`. Headless (llvmpipe, offscreen): `perf: total` printed, no `top pace`, no `render_other`; the
+  title's first area load read `wait 42.97 (swap 0.00 pace 8.34 core_wait 34.63) | top core_wait 34.63` with
+  `romfs 77 4717KB` in parallel; a run with two real area changes printed exactly two `perf: area` markers.
+- Host GPU (Windows 11, RTX 3090, Ryzen 5800X3D; Sean's layout at render scale 8 in isolated folders, his
+  program cache copied; the display ran at 144 Hz, so `mode=soft`), the round-5 route of 7 scripted
+  transitions, the same session, before (`fcee7305`) and after:
+
+  | | before | after |
+  |---|---|---|
+  | `ALBW_FRAME_MS=20`: `self=` / `selfmax=` | 58.00 µs / 1426 µs (467 lines) | 4.79 µs / 237 µs (430 lines) |
+  | default: `self=` / `selfmax=` | 3.43 µs / 744 µs | 2.97 µs / 259 µs |
+  | `top` over the `frame-ms:` lines | `render_other` 304, `pace` 163 | `scanout` 401, `exec` 14, `wait_sync` 9, `core_wait` 4, `tex_decode` 1, `game` 1 |
+  | transitions found | 2 of 7 (`area A->B` tags) | 7 of 7 (`perf: area` markers) |
+
+  f=2758 (a RomFS burst, 85 reads, 6266 KB) read `other 9.78 | top pace 16.21` before and
+  `core_wait 10.99 | top core_wait 10.99` after.
