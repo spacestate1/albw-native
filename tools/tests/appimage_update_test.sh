@@ -120,6 +120,18 @@ eq "$(key last_check_epoch)" 1000400
 STUB_STATUS=503
 upd_check "$CFG" 0.5.0 $((1000400 + 3600))
 eq "$(key retry_after_epoch)" $((1000400 + 3600 + 600))
+# the rest of update_flow_test.c test_apply_backoff's cases (review R5): 429 an hour, 404 ten minutes,
+# 304 clears a back-off
+STUB_STATUS=429
+upd_check "$CFG" 0.5.0 1004600
+eq "$(key retry_after_epoch)" $((1004600 + 3600))
+STUB_STATUS=404
+upd_check "$CFG" 0.5.0 1008200
+eq "$(key retry_after_epoch)" $((1008200 + 600))
+STUB_STATUS=304 STUB_BODY=""
+upd_check "$CFG" 0.5.0 1008800
+eq "$(key last_check_epoch)" 1008800
+check '! grep -q retry_after_epoch "$CFG/update.cache"'
 # a pre-release: release fields kept, ETag and JSON dropped
 STUB_STATUS=200 STUB_BODY=$(rel_body v0.7.0-rc1 true)
 upd_check "$CFG" 0.5.0 1010000
@@ -132,6 +144,35 @@ before=$(cat "$CFG/update.cache")
 upd_api_get() { echo 000; }
 upd_check "$CFG" 0.5.0 1020000
 eq "$(cat "$CFG/update.cache")" "$before"
+stub_api() {   # the answering stub again
+    echo "${4:-}" > "$T0/inm"
+    printf 'HTTP/2 %s\r\netag: %s\r\n\r\n' "$STUB_STATUS" "$STUB_ETAG" > "$1"
+    printf '%s' "$STUB_BODY" > "$2"
+    echo "$STUB_STATUS"
+}
+upd_api_get() { stub_api "$@"; }
+# the check's temporary files are reserved names: a link planted where one would go is not written
+# through (review C7; the name was "$dir/.upd.tmp.<pid>.$RANDOM")
+CFG2=$T0/cfg2
+mkdir -p "$CFG2"
+printf 'precious' > "$T0/victim2"
+STUB_STATUS=200 STUB_BODY=$(rel_body v0.6.0)
+RANDOM=4242; r=$RANDOM; RANDOM=4242
+ln "$T0/victim2" "$CFG2/.upd.tmp.$$.$r"
+upd_check_with "$CFG2" 0.5.0 2000000 "$T0/h2" "$T0/b2"
+eq "$(cat "$T0/victim2")" precious
+check '[[ -s $CFG2/update.release.json ]] && grep -q "^latest_ver=v0.6.0$" "$CFG2/update.cache"'
+check '[[ -z $(find "$CFG2" -name ".upd.tmp.*" ! -samefile "$T0/victim2") ]]'   # no temporary file left
+# a running version the cache cannot hold (64+ characters) is stored and compared as "", as in C: the
+# back-off then holds (review R6)
+CFG3=$T0/cfg3
+mkdir -p "$CFG3"
+LONGV=0.6.0-$(printf 'a%.0s' {1..60})
+STUB_STATUS=403
+upd_check "$CFG3" "$LONGV" 3000000
+rm -f "$T0/inm"
+upd_check "$CFG3" "$LONGV" 3000100
+check '[[ ! -e $T0/inm ]]'
 
 # ---------------------------------------------------------------- the install request
 SHA=$(printf 'new-appimage' | upd_sha256_stdin)
@@ -172,6 +213,59 @@ printf '\177ELF\002\001\001\000AI\002\000\000\000\000\000' > "$T0/ai"
 check 'upd_magic_ok "$T0/ai"'
 printf '\177ELF\002\001\001\000\000\000\000\000\000\000\000\000' > "$T0/elf"
 check '! upd_magic_ok "$T0/elf"'
+
+# ---------------------------------------------------------------- the download commands (review C1, C10, C11)
+FB=$T0/fakebin   # a PATH with wget but no curl or flock
+mkdir -p "$FB"
+for t in env head cat wc tr cut grep sed tail sleep mktemp rm mkdir rmdir dirname od; do
+    ln -sf "$(command -v "$t")" "$FB/$t"
+done
+cat > "$FB/wget" <<'EOF'
+#!/bin/bash
+{ printf '%s\n' "$@"; echo "WGETRC=${WGETRC-unset} SYSTEM_WGETRC=${SYSTEM_WGETRC-unset}"; } > "$WGET_ARGS"
+out=""
+while [[ $# -gt 0 ]]; do [[ $1 == -O ]] && out=$2; shift; done
+if [[ $out == - ]]; then head -c 1048576 /dev/zero; else head -c 1048576 /dev/zero > "$out"; fi
+EOF
+chmod +x "$FB/wget"
+# no user configuration: ~/.curlrc / ~/.wgetrc could turn certificate checks off (C1)
+( source "$LIB"; curl() { printf '%s\n' "$@" > "$T0/curl.args"; echo 200; }; GAMESCOPE=1
+  upd_fetch https://example.invalid/x "$T0/o" 10; upd_api_get "$T0/h" "$T0/b" 0.5.0 "" > /dev/null
+  cp "$T0/curl.args" "$T0/curl.api.args"; upd_fetch https://example.invalid/x "$T0/o" 10; true ) > /dev/null
+eq "$(head -n 1 "$T0/curl.api.args")" -q "(check request)"
+eq "$(head -n 1 "$T0/curl.args")" -q "(download)"
+( source "$LIB"; PATH=$FB; export WGET_ARGS=$T0/wget.args; GAMESCOPE=1
+  upd_fetch https://example.invalid/x "$T0/big" 1000; true )
+check 'grep -q "^WGETRC=/dev/null SYSTEM_WGETRC=/dev/null$" "$T0/wget.args"'
+# an oversized wget download stops one byte past the size (C10): curl has --max-filesize
+check '(( $(wc -c < "$T0/big") <= 1001 ))'
+( source "$LIB"; PATH=$FB; export WGET_ARGS=$T0/wget2.args; upd_api_get "$T0/h" "$T0/b" 0.5.0 "" > /dev/null; true )
+check 'grep -q "^WGETRC=/dev/null SYSTEM_WGETRC=/dev/null$" "$T0/wget2.args"'
+# the progress dialog has a Cancel button, and Cancel stops the download (C11)
+( source "$LIB"; zenity() { printf '%s\n' "$@" > "$T0/z.args"; read -r _; return 1; }
+  curl() { sleep 5; }; DISPLAY=:0 GAMESCOPE=0; s0=$SECONDS
+  upd_fetch https://example.invalid/x "$T0/o" 10; echo "rc=$? t=$((SECONDS - s0))" > "$T0/z.res" )
+check '[[ -s $T0/z.args ]] && ! grep -q -- --no-cancel "$T0/z.args"'
+check 'grep -Eq "^rc=1 t=[0-3]$" "$T0/z.res"'
+
+# ---------------------------------------------------------------- the environment, the lock, stderr
+# the next AppRun gets the environment this one started with: every -u before the first assignment, or
+# GNU env runs "-u" as the command (review C5 / R1: any update started from Steam failed, rollback too)
+out=$( export LD_LIBRARY_PATH=/steam/rt ALBW_ROM=/r; unset LD_PRELOAD SDL_VIDEO_DRIVER SDL_VIDEODRIVER ALBW_VERSION
+       upd_save_env
+       export LD_LIBRARY_PATH=/steam/rt:/appdir/lib ALBW_VERSION=0.5.0 LD_PRELOAD=x.so
+       upd_env_cmd
+       "${UPD_ENVCMD[@]}" sh -c 'printf "%s|%s|%s|%s" "$LD_LIBRARY_PATH" "${LD_PRELOAD-unset}" "$ALBW_ROM" "${ALBW_VERSION-unset}"' 2>/dev/null )
+eq "$out" '/steam/rt|unset|/r|unset'
+# unlocking leaves stderr alone (review C9: "exec 9>&- 2>/dev/null" silenced the launcher)
+( upd_lock "$T0/lk"; upd_unlock; echo probe >&2 ) 2> "$T0/unlock.err"
+eq "$(cat "$T0/unlock.err")" probe
+# without flock: a mkdir lock whose owner is gone is taken over; a live one is not (review R2)
+mkdir -p "$T0/lk3.d" "$T0/lk4.d"
+echo 99999999 > "$T0/lk3.d/pid"
+echo $$ > "$T0/lk4.d/pid"
+check '( PATH=$FB; upd_lock "$T0/lk3" && [[ $(cat "$T0/lk3.d/pid") == "$BASHPID" ]] )'
+check '! ( PATH=$FB; upd_lock "$T0/lk4" )'
 
 # ---------------------------------------------------------------- swap, boot check, rollback
 # a fake installed AppImage folder; "AppImages" here are scripts, the download is a local copy
@@ -284,6 +378,38 @@ if [[ $EUID != 0 ]]; then
 else
     echo "  (read-only folder case skipped: running as root)"
 fi
+
+# the new version starts with a saved environment that both sets and unsets variables (C5 end to end)
+setup "$GOOD"
+( export LD_LIBRARY_PATH=/steam/rt APPIMAGE=$T; unset LD_PRELOAD; upd_save_env
+  upd_install_file "$T" v0.6.0 "$NSHA" "$NSIZE" 0.5.0; echo "$UPD_OUTCOME $UPD_ERR" > "$T0/outcome" )
+eq "$(cat "$T0/outcome")" "new "
+
+# the file's identity is taken when AppRun starts (upd_save_env), before the ROM dialog can wait (C6)
+setup "$GOOD"
+( APPIMAGE=$T; UPD_START_ID="" UPD_TARGET=""; upd_save_env; echo "$UPD_START_ID|$UPD_TARGET" > "$T0/sid" )
+eq "$(cat "$T0/sid")" "$(upd_file_id "$T")|$T"
+
+# TERM to the launcher during the boot check: the trial is stopped and the old file put back (C8)
+setup 'echo $$ > "$TRIALPID"; exec sleep 30'
+rm -f "$T0/trialpid"
+( export TRIALPID=$T0/trialpid; upd_install_file "$T" v0.6.0 "$NSHA" "$NSIZE" 0.5.0 ) &
+P=$!
+for _ in $(seq 50); do [[ -s $T0/trialpid ]] && break; sleep 0.2; done
+kill -TERM "$P"
+wait "$P"
+eq "$(upd_sha256 "$T")" "$OLD_SHA" "(restored after TERM)"
+check '[[ -s $T0/trialpid ]] && ! kill -0 "$(cat "$T0/trialpid")" 2>/dev/null'
+# ... and during the download: the staging folder goes (R2)
+setup "$GOOD"
+rm -f "$T0/fetching"
+( upd_fetch() { : > "$T0/fetching"; sleep 2; }; upd_install_file "$T" v0.6.0 "$NSHA" "$NSIZE" 0.5.0 ) &
+P=$!
+for _ in $(seq 50); do [[ -e $T0/fetching ]] && break; sleep 0.1; done
+kill -TERM "$P"
+wait "$P"
+eq "$(upd_sha256 "$T")" "$OLD_SHA" "(TERM during the download)"
+check '[[ -z $(find "$D" -name ".albw-update.*") ]]'
 
 # whether the game is offered the install at all (SPEC 5.4.3)
 setup "$GOOD"
