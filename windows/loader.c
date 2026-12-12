@@ -237,6 +237,14 @@ static void launch_reserved(const char *cur_ver) {
     if (leaf2 && (!leaf || leaf2 > leaf)) leaf = leaf2;
     leaf = leaf ? leaf + 1 : exe;
     int can_self_upd = !albw_upd_ends_ci(leaf, ".old");
+    if (can_self_upd) {
+        /* SPEC-update-flow 5.3: a folder the installer could not write (Program Files, read-only media) gets
+           "Get vX from GitHub" in the menu instead of an install that fails after the game has closed */
+        char dir[MAX_PATH];
+        snprintf(dir, sizeof dir, "%.*s", (int)(leaf > exe ? leaf - exe - 1 : 0), exe);
+        for (char *p = dir; *p; p++) if (*p == '\\') *p = '/';
+        if (!dir[0] || albw_win_upd_check_writable(dir) != 0) can_self_upd = 0;
+    }
 
     char req_token[17] = "", req_file[MAX_PATH * 2] = "";
     _putenv("ALBW_LAUNCHED=1");
