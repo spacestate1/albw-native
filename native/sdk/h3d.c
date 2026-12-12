@@ -2165,8 +2165,8 @@ void func_00565204(uint32_t *mat, uint32_t *ctx, uint16_t *state, uint32_t *lut)
     uint16_t flags = state[0];
     if (render_env(RENV_H3D_TRACE)) {
         static unsigned n;
-        static long want = -2;
-        if (want == -2) { const char *e = getenv("ALBW_H3D_MATSEL"); want = e ? strtol(e, NULL, 16) : -1; }
+        const char *sel = render_env(RENV_H3D_MATSEL);   /* debug only: parsed each call, nothing cached here */
+        long want = sel ? strtol(sel, NULL, 16) : -1;
         if (want >= 0 ? (G32(st, 8) == (uint32_t)want && n++ % 30 == 0) : n++ % 600 == 0)
             fprintf(stderr, "h3d: 00565204 #%u st %#x mat %#x flags %#x sel %#x pal %08x %08x %08x %08x %08x %08x\n", n, st, GPTR_OF(mat), flags,
                     G32(st, 8), G32(st, 0x24), G32(st, 0x28), G32(st, 0x2C), G32(st, 0x30), G32(st, 0x34), G32(st, 0x38));

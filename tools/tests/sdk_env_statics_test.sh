@@ -18,7 +18,7 @@ for f in h3d eft; do
     clang "$@" -std=gnu11 -O1 -fno-strict-aliasing -fms-extensions -Wno-unused-parameter -Inative/include \
         -c "native/sdk/$f.c" -o "$TMP/$f.o"
     # function-local statics are local symbols named <function>.<variable>
-    if nm "$TMP/$f.o" | grep -E ' [bBdD] .*\.(env_c_|env_v_|fog_off)(\.[0-9]+)?$'; then
+    if nm "$TMP/$f.o" | grep -E ' [bBdD] .*\.(env_c_|env_v_|fog_off)(\.[0-9]+)?$| [bBdD] func_00565204\.want$'; then
         echo "native/sdk/$f.c: environment switches cached in save-stated statics (above); use render_env()" >&2
         bad=1
     fi
