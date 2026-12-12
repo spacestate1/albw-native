@@ -263,7 +263,11 @@ int fraglight_import(const void *in, size_t n) {
     int v1 = n >= 12 && !memcmp(b, "FLR1", 4);
     if (n < 12 || (!v1 && memcmp(b, "FLR2", 4))) return -1;
     memcpy(&nl, b + 4, 4); memcpy(&nm, b + 8, 4);
-    if (n != 12 + (size_t)nl * sizeof *g_lut + (size_t)nm * sizeof *g_mat) return -1;
+    /* each count bounded by the bytes left before multiplying: a product wrapping size_t (32-bit) must not pass */
+    size_t rest = n - 12;
+    if (nl > rest / sizeof *g_lut) return -1;
+    rest -= (size_t)nl * sizeof *g_lut;
+    if (nm > rest / sizeof *g_mat || rest != (size_t)nm * sizeof *g_mat) return -1;
     pthread_mutex_lock(&g_mx);
     if (nl > g_caplut) { g_caplut = nl; g_lut = xrealloc(g_lut, g_caplut * sizeof *g_lut); }
     if (nm > g_capmat) { g_capmat = nm; g_mat = xrealloc(g_mat, g_capmat * sizeof *g_mat); }
