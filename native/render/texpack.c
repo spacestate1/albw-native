@@ -288,6 +288,12 @@ static pthread_t g_thr;
 
 static int res_full(void) { return g_rn >= RES_CAP || (g_rn > 0 && g_rbytes >= RES_BYTES); }
 
+/* perf metrics (docs/specs/SPEC-perf-metrics.md 4.3): microseconds the worker spent in lookup_hashed, a 32-bit
+ * relaxed atomic counter (wraps; perf.c takes unsigned deltas per present). The synchronous texpack_load,
+ * which also calls lookup_hashed, is timed by render.c's texpack_sync scope instead. */
+static uint32_t g_worker_us;
+uint32_t albw_texpack_worker_us(void) { return __atomic_load_n(&g_worker_us, __ATOMIC_RELAXED); }
+
 static void *tp_worker(void *arg) {
     (void)arg;
     pthread_mutex_lock(&g_qm);
@@ -306,7 +312,10 @@ static void *tp_worker(void *arg) {
         uint64_t hash = city_hash64(j->data, j->n);
         double t1 = g_log ? now_ms() : 0;
         int cw = 0, ch = 0;
+        double tw = now_ms();
         uint8_t *px = lookup_hashed(j->fmt, j->w, j->h, hash, j->n, t0, t1, &cw, &ch);
+        tw = now_ms() - tw;   /* perf: the worker's lookup (parallel work, never a main-thread cause) */
+        __atomic_fetch_add(&g_worker_us, tw > 0 ? (uint32_t)(tw * 1000.0) : 0u, __ATOMIC_RELAXED);
         TpRes *res = NULL;
         if (px) {
             res = (TpRes *)malloc(sizeof *res);
