@@ -1230,8 +1230,8 @@ static __attribute__((noinline)) void plat_qol_slot_preview(const UiWorkspaceLay
 /* ------------------------------------------------------------------ ALBW_QOL_SCRIPT (debug) */
 /* ALBW_QOL_SCRIPT="step;step;..." drives the Esc menu for tests (save-state previews), one step at a
  * time on game frames (plat_qol_frame) and menu frames (after menu_draw):
- *   wait N        N frames          menu          open the Esc menu
- *   row NAME      select slot / save / load / resume (its section, or the search result)
+ *   wait N        N frames          menu          open the Esc menu (as Esc: Support while the update toast is up)
+ *   row NAME      select slot / save / load / resume / upd_later / upd_skip (its section, or the search result)
  *   slot N        save-state slot 1..10            search TEXT   settings search for TEXT
  *   cvd off|protan|deutan|tritan   bright N   contrast N   (picture settings, not saved)
  *   input kb|pad|touch  hint style  activate      Enter on the row   close   close the menu
@@ -1307,12 +1307,14 @@ static __attribute__((noinline)) void plat_qol_script(int in_menu, int fb_w, int
         else if (!strcmp(step, "menu")) {
             if (!g_menu_open) {
                 g_menu_cur = 0; g_menu_sel = 0; g_menu_open = 1; g_menu_note[0] = 0;
+                menu_update_opened();   /* as Esc does: the update toast is up, start at Support */
                 plat_qol_menu_opened();
             }
             return;   /* the menu opens at this frame's end */
         } else if (!strcmp(step, "row")) {
             int mi = !strcmp(arg, "slot") ? MI_SS_SLOT : !strcmp(arg, "save") ? MI_SS_SAVE :
-                     !strcmp(arg, "load") ? MI_SS_LOAD : MI_RESUME;
+                     !strcmp(arg, "load") ? MI_SS_LOAD : !strcmp(arg, "upd_later") ? MI_UPD_LATER :
+                     !strcmp(arg, "upd_skip") ? MI_UPD_SKIP : MI_RESUME;
             if (qol_script_row(mi)) fprintf(stderr, "qol script: row %s not shown\n", arg);
         } else if (!strcmp(step, "slot")) {
             int s = atoi(arg) - 1;

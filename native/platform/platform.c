@@ -549,7 +549,7 @@ typedef struct {
     uint8_t *cpu;                   /* persistent: synchronous target / asynchronous copy-out */
     size_t cpu_cap;
 } Readback;
-enum { RB_TITLE, RB_ITEMS, RB_SKIP, RB_SEL, RB_COUNT };
+enum { RB_TITLE, RB_ITEMS, RB_SKIP, RB_SEL, RB_UPD /* menu.c: the update toast waits for a picture */, RB_COUNT };
 static Readback g_rb[RB_COUNT];
 static unsigned g_target_gen = 1;   /* bumped by target_init */
 static int g_rb_mode;               /* this context: 0 not looked at yet, 1 asynchronous, -1 synchronous */
@@ -1641,6 +1641,7 @@ static long g_title_pending;   /* frame of the press that is waiting for the fil
 static void menu_title_hint(int ww, int wh, float rx, float ry, float rw, float rh);
 static __attribute__((noinline)) void menu_update_banner(GLuint fbo, const Layout *l);
 static __attribute__((noinline)) void ui_osd_toast(const char *label, const char *value, int kind, int duration_ms);
+static void menu_update_opened(void);   /* menu.c */
 static __attribute__((noinline)) void ui_osd_draw(const Layout *l);
 static __attribute__((noinline)) void ui_draw_prewarm_card(SDL_Window *target, int ww, int wh, int done, int total);
 static __attribute__((noinline)) int plat_fullscreen_toggle(int scancode_to_suppress);
@@ -2770,6 +2771,7 @@ int plat_poll(void) {
         } else {
             g_menu_cur = 0;
             g_menu_sel = 0;
+            menu_update_opened();   /* the update toast is up: start at Support (SPEC-update-flow 5.2) */
         }
         g_menu_open = 1;
         g_menu_note[0] = 0;

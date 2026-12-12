@@ -1686,11 +1686,11 @@ static void startup_prewarm(int *bin_hits, int *bin_fails) {
         if (g_prog_cache) prog_cache_free_blobs(g_prog_cache);
         return;
     }
-    /* Esc > Video > Shader loading: While playing (layout.cfg shader_loading play), or ALBW_NO_STARTUP_PREWARM:
+    /* Esc > Advanced > Prewarm shaders: In game (layout.cfg shader_loading play), or ALBW_NO_STARTUP_PREWARM:
      * no build here; spec_prewarm builds the recorded set-ups a few per frame in play, as before v0.2.30 */
     if (getenv("ALBW_NO_STARTUP_PREWARM") || !plat_shader_startup()) {
         if (g_spec_npre == 0 && g_prog_cache) prog_cache_free_blobs(g_prog_cache);
-        rlog("shader prewarm: at start-up off (Esc > Video > Shader loading: While playing); %d set-ups built during play",
+        rlog("shader prewarm: at start-up off (Esc > Advanced > Prewarm shaders: In game); %d set-ups built during play",
              g_spec_npre);
         return;
     }
