@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | DRAFT rev 3 (2026-12-12): rev 2 plus the round 2 cross-family review (Codex gpt-6.2-astra, medium; section 9). Awaiting Sean's decisions (section 8) before implementation |
+| Status | APPROVED rev 4 (2026-12-12): rev 3 plus Sean's decisions D1-D12 (section 8, all taken). Phase 1a in implementation on `feat/perf-metrics`; 1b, 2, 3, 4 not started |
 | Base | `master` @ `948cf0dc` (branch `feat/perf-metrics`) |
 | Related | `ALBW_FRAME_MS` / `ALBW_PACE_TRACE` / Show FPS (`native/platform/platform.c`), `ALBW_FRAME_TRACE` (`native/sdk/gfx.c`), `ALBW_PROFILE` (`native/runtime/prof.c`, `tools/prof_report.py`), `ALBW_RECORD` / `ALBW_REPLAY` (`native/platform/qol_plat.c`), `ALBW_ROUTE` (`platform.c:2466`), [SPEC-frame-interpolation.md](SPEC-frame-interpolation.md), [AGENTS.md](../../AGENTS.md) sections 1, 2, 3, 5, 6, 7, 8 |
 | Decision owner | Sean |
@@ -345,8 +345,8 @@ summary suffix `lat50` / `lat95`.
   which counts from recording start and so shares no origin with the frame log. On Windows
   `CLOCK_MONOTONIC` is QPC (`loader.c:1488-1503`), so `perf_summary.py` maps frame-log `t_ms`
   through the header's `anchor_ticks_ns` / `anchor_mono_ns` pair onto QPC ms and compares the same
-  gameplay interval in both captures. Elevation or
-  Performance Log Users membership (D10). Both ports run the same route segment, display, refresh,
+  gameplay interval in both captures. PresentMon needs Performance Log Users membership, which
+  Sean sets up himself (D10); the scripts never elevate. Both ports run the same route segment, display, refresh,
   window mode, internal resolution and vsync mode, in single-window mode (separate windows present
   twice per frame). Record `PresentMode`: a flip-versus-copy mismatch voids the comparison. Compare
   pacing (`MsBetweenPresents` p50 / p99, both 1% lows, late counts), GPU (`MsGPUBusy` where the
@@ -359,6 +359,24 @@ summary suffix `lat50` / `lat95`.
 - **Latency calibration:** a route with one scripted press that has a visible effect, plus
   `ALBW_SHOT` frame diffs, gives the game's frames-until-visible offset, added to `in2pres` in
   reports.
+- **Demanding-scene fixtures (D8 follow-up, after the default route ships).** The default route
+  (boot to the first Hyrule Field transitions) is light. For a heavier load, fixtures are built from
+  the game's own in-game save files, `SaveCommon.bin` plus one `Save_N.bin`, saved at a demanding
+  late-game spot (dense scene, many actors, effects). Unlike `.state` save states, which encode our
+  build's memory layout and are refused across builds (AGENTS.md section 2), these are in the
+  game's format and stay valid across our builds. The bench scripts copy them into the isolated
+  save folder (`ALBW_SAVE_DIR`), boot, load the file through the normal file-select path, then
+  drive the scene with either `ALBW_ROUTE` closed-loop steering (robust to small divergence) or an
+  `ALBW_REPLAY` recorded from that same load. Must be checked before such a fixture counts:
+  (1) **replay determinism from an in-game save load**: two consecutive runs of the same recording
+  from the same save files reach `replay: done after <N> frames` without `replay: diverged`, on
+  Linux (llvmpipe) and on Windows, and on two builds a release apart; (2) that the load path from
+  boot to gameplay (title, file select, load) is itself scripted inside the recording or route, so
+  no manual step remains; (3) that the save files carry no personal data beyond the in-game player
+  name (set it to `Link`) and are committed as `binary` under `tools/bench/`; (4) that a save made
+  by one build loads in the current build (the game's format, but our save path, `do_save` /
+  `fs.c`, must not have changed what it writes). If determinism fails, fall back to
+  `ALBW_ROUTE` steering only and report its run-to-run spread with the numbers.
 
 ### 4.7 Output formats
 
@@ -559,45 +577,50 @@ different model family, both families recorded in the merge basis.
 
 ## 8. Decisions
 
-- **D1 (proposed, awaiting Sean):** a frame is primary-swap-call to primary-swap-call
+All twelve decisions were taken by Sean on 2026-12-12. D1, D2, D4, D5, D6, D7, D9 and D11 take the
+recommendation as written; D3, D8, D10 and D12 record his choice below.
+
+- **D1 (taken: recommendation):** a frame is primary-swap-call to primary-swap-call
   (`MsBetweenPresents`), not `plat_end_frame` entry as `ALBW_FRAME_MS` measures today; frame work
-  starts after `albw_sched_block_end()`. *Recommended.*
-- **D2 (proposed):** 1% low = "1% low (avg)", `1000 / mean(frame_ms >= p99)`, always beside p99;
-  percentile, integral and 0.1% variants only in benchmark reports. *Recommended.*
-- **D3 (proposed):** the summary is on by default with 10 s windows, but a window prints only when
-  it is the first, follows a pause, has late or >33 ms frames, changes fps by 1 or more, or 60 s
-  have passed (`ALBW_PERF=2` prints all). Trade-off: printing every 10 s (Sean's original ask) keeps
-  only about 65 minutes of log in the 60 KB clipboard copy before the startup lines fall out; this
-  policy keeps hours when play is clean and still shows every bad window. *Recommended.*
-  Alternatives: plain 10 s (simplest, shortest history), plain 30 s, or a small `loader.c` change
-  that copies the first 8 KB plus the last 52 KB of `albw.log`, which protects the startup lines
-  under any cadence.
-- **D4 (proposed):** the summary names the worst frame's top cause (`max=41.20(texpack_sync)`), so
-  default logs carry attribution without `ALBW_FRAME_MS`. *Recommended.*
-- **D5 (proposed):** change `ALBW_FRAME_MS` in place (same name, new format and frame definition),
-  no compatibility mode; nothing parses the old line. *Recommended.*
-- **D6 (proposed):** input-latency tracking rides on `ALBW_PERF` (about one stamp per press) and
-  shows in the summary only with at least 5 samples per window. *Recommended.*
-- **D7 (proposed):** GPU timing is opt-in only (`ALBW_GPU_TIMING`), `GL_TIMESTAMP` pairs, none
-  inside the interpolation capture window; GLES uses `EXT_disjoint_timer_query` or leaves the
-  columns empty. *Recommended.*
-- **D8 (proposed):** the benchmark route is a committed `ALBW_RECORD` file (input only, no game
-  data): boot, new file, Link's house, the first two Hyrule Field area transitions, about 120 s.
-  *Sean to pick or record the route.*
-- **D9 (proposed):** add `ALBW_REPLAY_QUIT=1` (`qol_plat.c`) instead of killing the process on a
-  log marker. *Recommended:* clean exit code, and the CSV is drained in `plat_shutdown`. Exit 0 alone
+  starts after `albw_sched_block_end()`.
+- **D2 (taken: recommendation):** 1% low = "1% low (avg)", `1000 / mean(frame_ms >= p99)`, always
+  beside p99; percentile, integral and 0.1% variants only in benchmark reports.
+- **D3 (taken: print on change plus once a minute):** the summary is on by default with 10 s
+  windows, but a window prints only when it is the first, follows a pause, has late or >33 ms
+  frames, changes fps by 1 or more, or 60 s have passed since the last printed line. `ALBW_PERF=2`
+  prints every window. (Rejected alternatives: plain 10 s, plain 30 s, the `loader.c` head-plus-tail
+  copy.)
+- **D4 (taken: recommendation):** the summary names the worst frame's top cause
+  (`max=41.20(texpack_sync)`), so default logs carry attribution without `ALBW_FRAME_MS`.
+- **D5 (taken: recommendation):** change `ALBW_FRAME_MS` in place (same name, new format and frame
+  definition), no compatibility mode; nothing parses the old line.
+- **D6 (taken: recommendation):** input-latency tracking rides on `ALBW_PERF` (about one stamp per
+  press) and shows in the summary only with at least 5 samples per window.
+- **D7 (taken: recommendation):** GPU timing is opt-in only (`ALBW_GPU_TIMING`), `GL_TIMESTAMP`
+  pairs, none inside the interpolation capture window; GLES uses `EXT_disjoint_timer_query` or
+  leaves the columns empty.
+- **D8 (taken: proposed route as the default for now, plus a follow-up):** the default benchmark
+  route is a committed `ALBW_RECORD` file (input only, no game data): boot, new file, Link's house,
+  the first two Hyrule Field area transitions, about 120 s. Sean also wants a more demanding game
+  state, and `.state` save states break across releases (AGENTS.md section 2), so they cannot be
+  benchmark fixtures. **Follow-up (after Phase 4's default route):** benchmark fixtures built from
+  the game's own in-game save files (`SaveCommon.bin` plus `Save_N.bin`, in the game's format, which
+  is stable across our builds, unlike `.state` files), saved at a demanding late-game spot and
+  loaded through the normal file-select path, then driven by `ALBW_ROUTE` closed-loop steering or by
+  an `ALBW_REPLAY` recorded from that load (4.6).
+- **D9 (taken: recommendation):** add `ALBW_REPLAY_QUIT=1` (`qol_plat.c`) instead of killing the
+  process on a log marker: clean exit code, and the CSV is drained in `plat_shutdown`. Exit 0 alone
   does not mean the route finished (divergence exits 0 too); the benchmark also requires the
   `replay: done after <N> frames` line (4.6).
-- **D10 (proposed):** the PresentMon harness never self-elevates; Sean runs it elevated or joins
-  Performance Log Users once (a system change, his call). The version is pinned in
-  `docs/perf-benchmark.md`.
-- **D11 (proposed):** add the `perf:` periodic-line grep to `tools/smoke_release.sh` and
-  `tools/smoke_release_windows.ps1`: a log check on existing switches, not a game hook (AGENTS.md
-  section 8); no `perf: total` check there (the smoke kills the process). *Recommended:* a release
-  without summary lines has a broken frame loop.
-- **D12 (proposed):** split Phase 1 into 1a (summary, slow-frame breakdown, attribution) and 1b
-  (CSV); the 4-present row delay moves to Phase 3. *Recommended:* smaller reviewable PRs, and 1a
-  alone answers most bug reports.
+- **D10 (taken: Sean joins Performance Log Users himself):** the PresentMon harness never
+  self-elevates and never changes group membership; Sean adds himself to Performance Log Users once.
+  The version is pinned in `docs/perf-benchmark.md`.
+- **D11 (taken: recommendation):** add the `perf:` periodic-line grep to `tools/smoke_release.sh`
+  and `tools/smoke_release_windows.ps1`: a log check on existing switches, not a game hook (AGENTS.md
+  section 8); no `perf: total` check there (the smoke kills the process). A release without summary
+  lines has a broken frame loop.
+- **D12 (taken: split):** Phase 1 is split into **1a** (summary line and slow-frame breakdown, with
+  attribution) and **1b** (CSV); the 4-present row delay moves to Phase 3.
 
 ## 9. Review log
 
