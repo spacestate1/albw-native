@@ -33,9 +33,11 @@ source, not something a source says.
      the low motor to 22.6% / 23.9% / 26.7% of full scale for 1/4, 1/2 and 1 heart. By the middle of the
      cue (75 ms) it is at 19.1% / 19.5% / 20.2%, all on the 18% stall floor
      ([`rumble.c:55`](../../native/platform/rumble.c#L55)).
-   - The high-motor peaks are 40.9% / 49.4% / 67.0% of the command range: steps of 1.6 dB and 2.6 dB,
-     roughly one amplitude JND (Weber 20% ≈ 1.6 dB) under side-by-side lab conditions [23] **[H]**. These
-     are command values, not measured motor output. Comparing separate bursts is harder than detecting an
+   - The high-motor peaks are 40.9% / 49.4% / 67.0% of the command range: steps of 1.6 dB and 2.6 dB
+     of *command*. These are unboosted command ratios, not measured motor output or perceptual units: an
+     ERM changes amplitude and frequency together as the command changes, so they cannot be counted in
+     JNDs. For scale only, the lab amplitude JND is a Weber fraction of about 20% (≈ 1.6 dB) at 230 Hz on
+     the arm [23] **[H]**. Comparing separate bursts is harder than detecting an
      increment on an ongoing vibration [26] **[H]**, and absolute identification is coarser still [27]
      **[H]**.
 2. **A latent bug may erase the tiers entirely (code-confirmed logic; real-game frame order not yet
@@ -68,8 +70,9 @@ source, not something a source says.
      motors);
    - pulse count (1 heart = a double knock);
    - length (2+ hearts = a long full drive).
-5. **Nintendo's own Zelda damage rumble never goes under about 1/3 s.** In OoT and MM a hit holds for
-   20 frames, and tiers differ in duty cycle (texture) and tail shape [39][40] **[H]**. albw's damage cues
+5. **Nintendo's ordinary Zelda damage rumble holds about 1/3 s.** In OoT and MM a grounded hit holds
+   for 20 frames (the freeze reaction is a shorter exception: 255 held 10 frames, decay 40, under
+   0.3 s [40a]), and tiers differ in duty cycle (texture) and tail shape [39][40] **[H]**. albw's damage cues
    run 150 ms (light) and most of that time is spent on the floor. Every damage tier should give the big
    motor at least about 80-120 ms of real drive per pulse.
 6. **Shape per device class.** ERM pads (Xbox family, GameSir, DS4, most 8BitDo) need a stall floor and
@@ -164,9 +167,10 @@ Source: SDL `release-3.4.20` (commit `f00dc919`), the version the Windows build 
 - The JND shrinks as intensity rises: 3.5 → 1.2 dB from 20 to 46 dB above threshold (60 Hz, chest),
   approaching 0.4 dB above 35-40 dB SL in another study; Tan sums the range as 0.4-3.5 dB, roughly
   independent of frequency [24] **[H]**.
-- Near the absolute threshold the JND balloons: 18-41 dB at the fingertip [25] **[L]**. This is the key
-  mechanism. Cues that spend most of their life just above the 18% stall floor sit in the zone where
-  people barely discriminate at all.
+- Near the absolute threshold the JND balloons: 18-41 dB at the fingertip [25] **[L]**. The 18% stall floor
+  is an electrical threshold of the motor, not a measured human detection threshold, so whether albw's
+  floor-hugging cues sit in this near-threshold zone is a hypothesis until motor output is measured
+  (6.6-2) **(derived)**.
 - Two separate bursts are harder to compare than an increment on an ongoing vibration (thresholds
   "consistently lower" for the continuous pedestal; bursts 100 ms apart in that test) [26] **[H]**.
   Damage hits are isolated bursts seconds apart, which is harder still **(derived)**.
@@ -233,7 +237,14 @@ Source: SDL `release-3.4.20` (commit `f00dc919`), the version the Windows build 
   ([`rumble_hooks.c:624-632`](../../native/platform/rumble_hooks.c#L624-L632)) are fine.
 - Backward masking (a stimulus right after the target) is stronger than forward masking [27] **[H]**.
   Keep the 100-200 ms after a damage cue free of other cues. Ducking at
-  [`rumble.c:455-460`](../../native/platform/rumble.c#L455-L460) already does this for the lower buses.
+  [`rumble.c:455-460`](../../native/platform/rumble.c#L455-L460) only partly does this: it lowers the
+  sustain and ambient buses to 0.3 × Sustain while a Normal+ transient plays, then releases over 120 ms
+  ([`rumble_test.c:229-238`](../../native/platform/test/rumble_test.c#L229-L238)), and other transients
+  still mix at full level by per-motor max
+  ([`rumble.c:448-467`](../../native/platform/rumble.c#L448-L467)). A held quake can still start a
+  tremor while its impulse is suppressed
+  ([`rumble_hooks.c:527-538`](../../native/platform/rumble_hooks.c#L527-L538)). A truly quiet window
+  needs explicit mixer priority (6.2).
 
 ### 3.5 Why 1/4, 1/2 and 1 heart blur today (derived from the code)
 
@@ -260,7 +271,8 @@ What the table shows:
 - **The low motor carries almost no tier information.** Its tier difference only exists after the kick,
   where it is 1.4 dB (22.6 → 26.7%). By the middle of the cue it is 0.5 dB (19.1 → 20.2%), on the floor.
 - **The high motor carries what tier information there is,** at 1.6 dB (1/4 → 1/2) and 2.6 dB
-  (1/2 → 1) of command. That is about one lab JND per step, far from reliable absolute identification.
+  (1/2 → 1) of command. How many JNDs that is cannot be said from command values alone (frequency moves
+  with amplitude on an ERM), but steps this small are a weak basis for absolute identification [27].
 - **Some tiers are inverted.** The 1-heart high motor loses its kick (0.665 ≥ 0.60). A 2-heart or
   `DMG_MIDDLE` hit gets no low kick, so its first 30-50 ms of big-motor drive (76%, or 65% for
   `DMG_MIDDLE`) is weaker than a 1/4-heart chip's (100%).
@@ -281,7 +293,7 @@ What the table shows:
 
 | Project / platform | How rumble strength is expressed | Tiering technique | Worth borrowing? |
 |---|---|---|---|
-| OoT / MM rumble manager (decomp, in SoH and 2S2H) [39][40] **[H]** | On/off motor; a u8 accumulator overflows at the request's intensity, giving duty ≈ I/256 at a 60 Hz tick. The strongest request wins | Damage < 5: (120, hold 20 frames, decay 10), about 47% duty with a ~530 ms soft tail. Otherwise (180, 20, 100), about 70% duty, ~360 ms with a hard stop. Knockback (255, 20, 150) is solid | **Yes**: a minimum damage hold of about 1/3 s, and tiers built from texture (duty) plus tail shape, not amplitude alone |
+| OoT / MM rumble manager (decomp, in SoH and 2S2H) [39][40] **[H]** | On/off motor; a u8 accumulator overflows at the request's intensity, giving duty ≈ I/256 at a 60 Hz tick. The strongest request wins | Damage < 5: (120, hold 20 frames, decay 10), about 47% duty with a ~530 ms soft tail. Otherwise (180, 20, 100), about 70% duty, ~360 ms with a hard stop. Knockback (255, 20, 150) is solid | **Yes**: an ordinary-hit hold of about 1/3 s (freeze is shorter, 10 frames [40a]), and tiers built from texture (duty) plus tail shape, not amplitude alone |
 | libultraship / Ship of Harkinian [41] **[H]** | Every tick sends `SDL_RumbleGamepad(low%, high%, 0)` on or off; defaults 50% / 50%; separate low and high sliders | Keeps the N64 on/off bitstream; motor inertia smooths it | **Partly**: proof that 60 Hz on/off through SDL3 works on real pads; per-motor balance sliders |
 | Zelda64Recomp [42] **[H]**, analysis **[M]** | First-order ramp (+0.17 on, ×0.92−0.01 off), then smoothstep, high motor only, default 25% | My equilibrium arithmetic: saturates at duty ≥ ~33%, so OoT's 47% light and 70% medium hits would both pin at 1.0 | **No, it is a warning**: smoothing plus an early-saturating curve merges tiers |
 | yuzu-derived (Eden) [43] **[H]** | `(a + a^0.35)/2` on non-HD pads; frequency-dependent attenuation (`sdl_driver.cpp:201-218`); per-player strength; 15 ms rate limit; at strength ≤ 0.7 a flatter `(a + a^0.5)/2` curve (labelled "Linear") | none | **Partly**: a concave lift squeezes tiers (0.25 → 0.43, 0.5 → 0.64), which albw's floor + x^1.15 also does. Borrow "curve depends on user strength" |
@@ -313,8 +325,10 @@ No public guideline gives millisecond numbers for damage tiers. The concrete rul
   different from a subtle cue, and haptic intensity and sharpness should match the accompanying animation
   [54] **[H]**. "Bigger hits differ in texture as well as strength" is our reading of that, not a quote.
 - **Work in perceptual units.** Android's envelope API treats intensity as dB above threshold and keeps
-  effects ≥10 dB above detection [49] **[H]**. For albw: space tier targets evenly in dB above the stall
-  floor, not linearly in command.
+  effects ≥10 dB above detection [49] **[H]**. Android's reference is the human detection
+  threshold at the same frequency, which albw has not measured. For albw: spacing tiers in dB rather than
+  linearly in command is a reasonable starting rule, but the stall floor is only a stand-in for that
+  threshold until the accelerometer and quiz data (6.6) exist **(derived)**.
 - **One effect at a time, with priorities**; drop low-priority effects under high-priority ones [52]
   **[H]**. albw: transient bus max plus ducking at
   [`rumble.c:448-467`](../../native/platform/rumble.c#L448-L467).
@@ -342,8 +356,14 @@ No public guideline gives millisecond numbers for damage tiers. The concrete rul
      ([`rumble_hooks.c:379-385`](../../native/platform/rumble_hooks.c#L379-L385)).
    - If the action edge does lead the HP drop: play the action-only provisional hit as the **chip**
      pattern, which is the smallest tier.
-   - When the HP drop arrives inside `RMH_MERGE_MS`, *retarget*: stop the provisional voice and start the
-     HP-derived tier preset at its own gain. Do not take `max()`.
+   - When the HP drop arrives inside `RMH_MERGE_MS`, *retarget* the provisional voice in place, by
+     handle, to the HP-derived tier preset at its own gain. Do not take `max()`. If HP confirms the chip,
+     keep the provisional voice as is. Do **not** implement this as `rumble_stop()` then `rumble_play()`:
+     the stop clears the voice ([`rumble.c:408-411`](../../native/platform/rumble.c#L408-L411)), and a
+     replay inside the category cooldown with no active voice to merge into is swallowed
+     ([`rumble.c:359-369`](../../native/platform/rumble.c#L359-L369); the existing test asserts exactly
+     this at [`rumble_test.c:273-275`](../../native/platform/test/rumble_test.c#L273-L275)). The retarget
+     path must run before the normal cooldown merge.
    - This adds no latency. The chip's onset is the start of every larger tier anyway.
    - Red test in `native/platform/test/rumble_test.c`: action at frame N, HP drop 1/2/4 qh at N+1 must
      yield three distinct presets or gains.
@@ -358,7 +378,11 @@ No public guideline gives millisecond numbers for damage tiers. The concrete rul
    the action as the fallback.
 4. **Change when the kick fires.** Replace `target < RMB_KICK_MAX_TARGET (0.60)`
    ([`rumble.c:19`](../../native/platform/rumble.c#L19), [`:400-401`](../../native/platform/rumble.c#L400-L401))
-   with "the motor is at rest or near the floor and the target is above the floor". Immersion's scheme
+   with "the motor is at rest or near the floor and the target is above the floor". Today the kick
+   overwrites the motor with 1.0 *after* master gain
+   ([`rumble.c:468-480`](../../native/platform/rumble.c#L468-L480)), so a kick at any target would send
+   a Low-setting heavy hit at 100% for 80 ms. Scale the kick amplitude by the master gain (or cap it at
+   a profile-specific value times master) so the Intensity setting still bounds the peak. Immersion's scheme
    overdrives regardless of target [22]; that strong cues on a heavy motor gain most from it is
    **(derived)**. Make the kick length a per-profile parameter (6.4) and lengthen the low kick toward the
    measured rise time; 50-80 ms is a starting guess to confirm with 6.6-2 (Immersion overdrives for 30
@@ -385,7 +409,7 @@ Amplitudes below are mixer inputs. The report after the ERM curve is in brackets
 |---|---|---|---|---|---|---|---|---|---|---|
 | **Chip** 1/4 (1) | crisp single tap, small-motor led | 1 | 0.30 [38.5%] | 0.80 [80.1%] | 90 ms | 110 ms | none | hold 70%, then 30 ms release | 50 ms / 20 ms | ~150 ms |
 | **Light** 1/2 (2-3) | one full knock, both motors | 1 | 0.60 [63.6%] | 1.00 [100%] | 180 ms | 160 ms | none | hold 60%, then exp release | 60 / 20 | ~250 ms |
-| **Medium** 1 (4-7) | double knock | 2 | 0.85 [86.0%] | 1.00 [100%] | 2 × 110 ms | 2 × 110 ms | 120 ms placeholder (≥140-200 ms after measuring coast) | square pulses, short release on the second | 60 + re-kick 30 / 20 each | ~400-480 ms |
+| **Medium** 1 (4-7) | double knock | 2 | 0.85 [86.0%] | 1.00 [100%] | 2 × 140 ms | 2 × 110 ms | 120 ms placeholder (≥140-200 ms after measuring coast) | square pulses, short release on the second | 60 + re-kick 30 / 20 each | ~460-540 ms |
 | **Heavy** 2+ (8+) | long full slam | 1 long (optional third knock at ≥16 qh) | 1.00 [100%] | 1.00 [100%] | 400 ms | 120 ms | (150 ms before the optional knock) | hold 150 ms, then exp decay | 80 / 0 | ~450-700 ms |
 
 Why these numbers:
@@ -420,7 +444,9 @@ on-time rule.
 ### 6.3 Minimum big-motor times (ERM)
 
 - Any cue that uses the low motor and is meant to be felt as "weight": ≥80 ms commanded drive after the
-  kick ends, ≥120 ms preferred.
+  kick ends, ≥120 ms preferred. Medium's knocks are 140 ms so each leaves 80 ms after its 60 ms kick.
+  The Chip is an explicit exception: it is small-motor led and its 90 ms low pulse (40 ms after the kick)
+  is background, not weight; if the quiz shows it too thin, lengthen it rather than raise the high motor.
 - Short cues under ~60 ms (CLANK 45 ms low, SHOT_KICK 35 ms low, HIT_CONFIRM 55 ms low:
   [`rumble.c:116-123`](../../native/platform/rumble.c#L116-L123), [`:140-143`](../../native/platform/rumble.c#L140-L143))
   should drop the low motor or lean on the high motor. Below spin-up, a low motor adds only a mushy
@@ -437,7 +463,8 @@ Add a profile table chosen in [`rumble_set_gamepad()`](../../native/platform/rum
 | Profile | Match | floor_lo / floor_hi | gamma | kick low / high | min segment | Notes |
 |---|---|---|---|---|---|---|
 | `erm` (default) | XBOX360, XBOXONE, PS3, PS4, STANDARD, unknown | 0.18 / 0.12 (re-measure) | 1.15 | 60 / 20 ms (re-measure) | 16 ms USB, 30 ms BT, 50 ms if HIDAPI Xbox BT | Current behaviour, longer kick |
-| `lra_switch` | NINTENDO_SWITCH_PRO, JOYCON_* | 0 / 0 | ~1.0 | off | 30 ms | Low and high share one carrier, so motor balance gives no texture: compensate by amplitude sum. Tier spread e.g. 0.30 / 0.55 / 0.80 / 1.0 |
+| `lra_switch` | NINTENDO_SWITCH_PRO | 0 / 0 | ~1.0 | off | 30 ms | Low and high share one carrier, so motor balance gives no texture: compensate by amplitude sum (hypothesis, Pro only). Tier spread e.g. 0.30 / 0.55 / 0.80 / 1.0 |
+| `lra_joycon_pair` | JOYCON_PAIR (combined device) | 0 / 0 | ~1.0 | off | 30 ms | Keep the two channels distinct: SDL sends low only to the left Joy-Con and high only to the right ([SDL 3.4.20 `SDL_hidapi_switch.c:1783-1790`](https://github.com/libsdl-org/SDL/blob/release-3.4.20/src/joystick/hidapi/SDL_hidapi_switch.c#L1783-L1790), forwarded per child by [`SDL_hidapi_combined.c:109-119`](https://github.com/libsdl-org/SDL/blob/release-3.4.20/src/joystick/hidapi/SDL_hidapi_combined.c#L109-L119)), so folding them into a sum would move the cue between hands. Single Joy-Cons get only one channel |
 | `vc_dualsense` | PS5 | 0 / 0 | ~1.0 | off | 16 ms | ×2 on legacy firmware if detectable (unverified) |
 | `deck` | VID:PID 28DE:1205 | 0 / 0 | 1.0 | off | 16 ms | User haptic setting applies on top; duration carries tiers |
 
@@ -456,7 +483,10 @@ Profiles also need a `layout.cfg` override for users whose pad is misclassified.
     structural design); or
   - follow Eden [43] and use a gentler curve at low user strength.
 
-  Do not let a tier buff bypass the master gain [47].
+  These figures are the post-kick drive only. With today's kick code
+  ([`rumble.c:468-480`](../../native/platform/rumble.c#L468-L480)) every kicking motor reads 100% for the
+  kick window regardless of the setting, so the kick must be scaled by master (6.1-4) before these
+  numbers describe what Low feels like. Do not let a tier buff or a kick bypass the master gain [47].
 - **Off is real.** Level 0 zeroes the reports ([`rumble.c:433-437`](../../native/platform/rumble.c#L433-L437)).
   Meets XAG 110 [47].
 - **Sustain slider.** Scales only the SUSTAIN / AMBIENT buses
@@ -476,7 +506,12 @@ The tool already drives the real mixer and hooks ([README](../../tools/rumble_ca
 2. **Spin-up and coast with an accelerometer.** Tape a phone running an accelerometer logger to the grip.
    Use raw steps 0 → 100%, 0 → 60% and 0 → 30%, holding each for 500 ms, then 0. Read t50 / t90 and the
    coast-to-10% time. Set kick low ≈ t50 at 100%. Set the knock gap to coast-to-10% + ~100 ms (replacing the 120 ms placeholder). Read the dominant
-   vibration frequency of each motor from the same log (it settles the section 3.3 hypothesis). This also
+   vibration frequency of each motor from the same log (it settles the section 3.3 hypothesis), but only
+   if the logger's verified sample rate is above twice the highest frequency of interest. Android caps
+   ordinary apps at 200 Hz without `HIGH_SAMPLING_RATE_SENSORS`
+   ([Android sensor rate limiting](https://developer.android.com/develop/sensors-and-location/sensors/sensors_overview#sensors-rate-limiting)),
+   so a 150 Hz component would alias to about 50 Hz. Check the app's reported rate and use a higher-rate
+   sensor if it falls short. Timing (t50, t90, coast) from the envelope is fine at 200 Hz. This also
    fills the "no published gamepad ERM data" gap.
 3. **Audition the tier table.** Enter the 6.2 presets in the preset matrix (Edited vs Stock A/B). Fire
    them through the damage card with "Through observer" at HP lag 0, 16, 33 and 100 ms, to confirm the
@@ -566,6 +601,7 @@ to `release-3.4.20` (`f00dc919ca35b9756316e86c4777392de442f9b2`) unless stated.
 38. Stevens's power law (exponent table). https://en.wikipedia.org/wiki/Stevens%27s_power_law (secondary; primary not opened)
 39. 2 Ship 2 Harkinian `mm/src/code/sys_rumble.c` L68-109. https://github.com/HarbourMasters/2ship2harkinian/blob/99a989d7a697ee551b2ba8bcc12f6624ad2eabf0/mm/src/code/sys_rumble.c#L68-L109 (source code)
 40. Shipwright `z_player.c` L4638-4642 (damage rumble tiers). https://github.com/HarbourMasters/Shipwright/blob/df7c32a8bac3f2435283f8e40e8c90281404969e/soh/src/overlays/actors/ovl_player_actor/z_player.c#L4638-L4642 (source code)
+40a. Shipwright `z_player.c` L4552-4559 (freeze reaction: `Player_RequestRumble(this, 255, 10, 40, 0)`). https://github.com/HarbourMasters/Shipwright/blob/df7c32a8bac3f2435283f8e40e8c90281404969e/soh/src/overlays/actors/ovl_player_actor/z_player.c#L4552-L4559 (source code; added after the Codex review)
 41. libultraship `SDLRumbleMapping.cpp` L20-42. https://github.com/Kenix3/libultraship/blob/759b13401cd6903daa67a00a753066f791622e78/src/ship/controller/controldevice/controller/mapping/sdl/SDLRumbleMapping.cpp#L20-L42 (source code)
 42. Zelda64Recomp `src/game/input.cpp` L537-563. https://github.com/Zelda64Recomp/Zelda64Recomp/blob/b65c482ed672258eb684ab94a4e8c8aa662615ee/src/game/input.cpp#L537-L563 (source code)
 43. Eden (yuzu-derived) `sdl_driver.cpp` L1001-1033 (+ `emulated_controller.cpp:1256-1285`). https://github.com/eden-emulator/mirror/blob/e6bedeeef9934bb639294124d77bb8c50a64b37e/src/input_common/drivers/sdl_driver.cpp#L1001-L1033 (source code)
@@ -636,3 +672,25 @@ claims), [31]'s underlying primary, [38] Stevens exponents, [59], the Precision 
 datasheet numbers in 2.3, XAG 103/123 and the "3 quick pulses" example, [51], DS4Windows PR #2572, and
 the Linux xpad top-22% saturation (inferred from `/512` vs GIP's 0-100 range, not measured). Whether the
 game's action edge really leads the HP byte, and every hardware timing, remain open (section 7).
+
+## Cross-family review (Codex gpt-6.2-sol, medium)
+
+Codex reviewed this report at medium effort. All eight findings were checked against the code and the
+sources and confirmed; the fixes are in place above.
+
+1. Retargeting by `rumble_stop()` + `rumble_play()` would be swallowed by the category cooldown
+   (`rumble.c:359-369,408-411`, `rumble_test.c:273-275`). 6.1-1 now says to retarget in place by handle.
+2. Ducking only lowers the sustain and ambient buses to 0.3 × Sustain, and other transients mix at full
+   level, so the gap in the double knock is not guaranteed quiet. 3.4 is corrected, and a quiet window
+   now needs explicit mixer priority.
+3. The kick writes 1.0 after master gain (`rumble.c:468-480`), so "kick at any target" would override
+   Low. 6.1-4 and 6.5 now scale the kick by master.
+4. Command dB were being read as JNDs and the stall floor as a perceptual threshold. Both are now labelled
+   command ratios or hypotheses ([23] is 230 Hz on the arm).
+5. A phone logger capped at 200 Hz aliases a 150 Hz motor. 6.6-2 now requires a verified sample rate.
+6. Paired Joy-Cons split low to the left and high to the right (SDL 3.4.20 `SDL_hidapi_switch.c:1783-1790`).
+   There is now a separate `lra_joycon_pair` profile, and the amplitude-sum idea is scoped to the Pro.
+7. The Chip and the first Medium knock broke the ≥80 ms post-kick rule. Medium knocks are now 140 ms
+   (total ~460-540 ms), and the Chip is a stated exception.
+8. The OoT/MM freeze reaction holds only 10 frames [40a]. The "never under 1/3 s" claim is now about
+   ordinary hits.
