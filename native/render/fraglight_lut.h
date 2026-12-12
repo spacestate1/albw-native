@@ -16,6 +16,8 @@
 #include <stdint.h>
 
 static inline void fraglight_lut_word(uint32_t w, float e[2]) {
+    uint32_t d = (w >> 12) & 0xFFF;
+    float mag = (float)(d & 0x7FF) / 2047.0f;
     e[0] = (float)(w & 0xFFF) / 4095.0f;
-    e[1] = (float)((int32_t)(w << 8) >> 20) / 2047.0f;   /* RED: the pre-fix two's-complement read */
+    e[1] = (d & 0x800) ? -mag : mag;
 }
