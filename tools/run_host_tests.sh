@@ -526,7 +526,7 @@ suite_platform_standalone() {
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -DRUMBLE_TEST_NO_GAME "${SDL_CFLAGS[@]}" \
             native/platform/test/rumble_test.c -lm -o "$TMP/rumble_test_nogame$m" || return 1
         "$TMP/rumble_test_nogame$m" || return 1
-        if [[ "${SDL_CFLAGS[0]}" != -I"$TMP/sdl_stub" ]]; then
+        if [[ "${SDL_CFLAGS[0]:-}" != -I"$TMP/sdl_stub" ]]; then
             clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -Wno-unused-parameter -Inative/include -Inative/platform "${SDL_CFLAGS[@]}" \
                 native/platform/qol.c native/platform/test/input_test.c -lm -lpthread -o "$TMP/input_test$m" || return 1
             "$TMP/input_test$m" || return 1
@@ -681,7 +681,7 @@ EOF
     clang -std=gnu11 -O2 -Wall -Wextra -Werror -Inative/platform "${SDL_CFLAGS[@]}" \
         "$TMP/rumble_weak_link.c" -o "$TMP/rumble_weak_link" || return 1
     "$TMP/rumble_weak_link" || return 1
-    if [[ "${SDL_CFLAGS[0]}" != -I"$TMP/sdl_stub" ]]; then
+    if [[ "${SDL_CFLAGS[0]:-}" != -I"$TMP/sdl_stub" ]]; then
         clang -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Inative/include -Inative/platform "${SDL_CFLAGS[@]}" \
             -c native/platform/input.c -o "$TMP/input_no_rumble.o" || return 1
         if nm -u "$TMP/input_no_rumble.o" | grep -E '^[[:space:]]*U[[:space:]]+rumble_' >/dev/null; then
