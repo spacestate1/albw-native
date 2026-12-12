@@ -12,10 +12,13 @@
 #ifndef ALBW_UPDATE_UI_C
 #define ALBW_UPDATE_UI_C
 #include "update_ui.h"
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 #ifndef UPDATE_UI_NO_SDL
 #include <SDL3/SDL.h>
 #endif
@@ -104,8 +107,20 @@ static int update_ui_save_prefs(void) {
     int len = albw_upd_prefs_format(&g_upd.prefs, text, sizeof text);
     if (len < 0) return -1;
     snprintf(path, sizeof path, "%s/update.prefs", g_upd.cfg_dir);
-    snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    FILE *f = fopen(tmp, "wb");
+    /* a temp name of this process's own, created with O_EXCL: a file or link already at the name is never
+       opened (the layout.c pattern; review C4) */
+    static unsigned seq;
+    FILE *f = NULL;
+    for (int tries = 0; tries < 64 && !f; tries++) {
+        if (snprintf(tmp, sizeof tmp, "%s.tmp.%u.%u", path, (unsigned)getpid(), ++seq) >= (int)sizeof tmp) return -1;
+        int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0666);
+        if (fd < 0) {
+            if (errno != EEXIST) return -1;
+            continue;
+        }
+        f = fdopen(fd, "wb");
+        if (!f) { close(fd); remove(tmp); return -1; }
+    }
     if (!f) return -1;
     int ok = fwrite(text, 1, (size_t)len, f) == (size_t)len;
     if (fclose(f) != 0) ok = 0;
