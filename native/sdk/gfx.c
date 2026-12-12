@@ -89,6 +89,7 @@
 
 #include "../platform/platform.h"
 #include "../platform/pacing.h"   /* the 60 Hz master clock (vcount / wait_vblank_paced) */
+#include "../platform/perf.h"     /* perf metrics scopes (render.c has the weak defaults; main thread only) */
 #include "../render/render.h"
 #include "../render/interp.h"   /* frame interpolation producer (albw_gfx_interp_begin / _end) */
 #include "../runtime/runtime.h"
@@ -369,6 +370,7 @@ static void present_now(float shown[2][4], const void *const shown_mem[2]) {
     /* frame interpolation debug probes (render/interp.h): a sealed producer frame waits for this present. 0 unless
        ALBW_INTERP_VERIFY / _PERF / _HASH; then the screen targets are read back as the scan-out left them */
     int probe = interp_producer_probe_due();
+    albw_perf_scope_begin(PS_SCANOUT);
     for (int s = 0; s < 2; s++) {
         plat_begin_screen(s);
         if (!render_scanout(s, shown_mem[s])) { /* render_scanout: the GL image of the display buffer */
@@ -379,9 +381,12 @@ static void present_now(float shown[2][4], const void *const shown_mem[2]) {
         }
         if (probe) interp_producer_screen(s, shown_mem[s]);
     }
+    albw_perf_scope_end(PS_SCANOUT);
     if (probe) interp_producer_present();
     plat_end_frame();
+    albw_perf_scope_begin(PS_FRAME_END);   /* runs after the swap and pacing: part of the next frame */
     render_frame_end();
+    albw_perf_scope_end(PS_FRAME_END);
     G.presents++;
     { /* debug: ALBW_FRAME_TRACE=1: per present, the work since the last one and the shown buffers */
         static int ft = -1;
@@ -592,7 +597,15 @@ static void texture_copy(uintptr_t src, uintptr_t dst, uint32_t size, uint32_t s
     }
 }
 
+static void exec_request_body(CmdList *l, const Request *r);
+/* perf metrics: one render exec scope per request that renders (DMA and L2B are not timed) */
 static void exec_request(CmdList *l, const Request *r) {
+    if (r->type == RQ_DMA || r->type == RQ_L2B) { exec_request_body(l, r); return; }
+    albw_perf_scope_begin(PS_EXEC);
+    exec_request_body(l, r);
+    albw_perf_scope_end(PS_EXEC);
+}
+static void exec_request_body(CmdList *l, const Request *r) {
     switch (r->type) {
     case RQ_DMA:
         if (r->u.dma.src && r->u.dma.dst && r->u.dma.size) {
@@ -837,6 +850,18 @@ void func_003E356C(void *start0, void *end0, uint32_t value0, uint16_t ctl0, voi
         fill_record((uintptr_t)start1, (uint32_t)((uintptr_t)end1 - (uintptr_t)start1), value1, ctl_bits(ctl1));
         render_fill(start1, (uint32_t)((uintptr_t)end1 - (uintptr_t)start1), value1, ctl_bits(ctl1));
     }
+    unlock();
+}
+
+/* Port: the game cleared render-target memory with the CPU (render-texture clear 002FF4C0 for a
+ * buffer outside VRAM, which MemoryFill cannot reach; native/game/func_002FF4C0.c). The caller has
+ * written the memory; render targets live in GL, so the GL surface there is filled the same way as
+ * for a MemoryFill (value / bits as there: all-ones 32-bit = every byte 0xFF, 0 = every byte 0). */
+void gfx_cpu_fill(uint32_t start, uint32_t size, uint32_t value, int bits) {
+    if (!start || !size) return;
+    lock();
+    fill_record((uintptr_t)start, size, value, (uint8_t)bits);
+    render_fill((const void *)(uintptr_t)start, size, value, bits);
     unlock();
 }
 
@@ -1678,11 +1703,13 @@ static __attribute__((used, noinline)) void wait_vblank(void) {
     uint64_t t = now_ns() - g_t0;
     uint64_t next = (t / VBLANK_NS + 1) * VBLANK_NS;
     for (;;) {
-        pump(false);
+        pump(false);   /* outside gfx_wait: an os.c wait it reaches (an ALBW_ROUTE step) is counted once */
         t = now_ns() - g_t0;
-        if (t >= next) return;
+        if (t >= next) break;
         uint64_t left = next - t;
+        albw_perf_scope_begin(PS_GFX_WAIT);   /* perf: blocked (the main thread's only; others are ignored) */
         sleep_ns(left < PUMP_NS ? left : PUMP_NS);
+        albw_perf_scope_end(PS_GFX_WAIT);
     }
 }
 
@@ -1708,10 +1735,12 @@ static __attribute__((noinline)) void wait_vblank_paced(void) {
     if (on_gl_thread() && present_maybe_ret()) return;
     uint64_t n = vbl_count();
     for (;;) {
-        pump(false);
+        pump(false);   /* outside gfx_wait: an os.c wait it reaches (an ALBW_ROUTE step) is counted once */
         uint64_t left = vbl_until(n);
-        if (!left) return;
+        if (!left) break;
+        albw_perf_scope_begin(PS_GFX_WAIT);   /* perf: blocked (the main thread's only; others are ignored) */
         sleep_ns(left < PUMP_NS ? left : PUMP_NS);
+        albw_perf_scope_end(PS_GFX_WAIT);
     }
 }
 
