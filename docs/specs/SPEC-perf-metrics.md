@@ -93,7 +93,11 @@ Non-goals:
    `CLOCK_MONOTONIC`) anchor pair for alignment with PresentMon's QPC time.
 7. **Logging:** Windows stderr is unbuffered (`loader.c:2436`) and bug reports carry its last 60 KB
    (`loader.c:59-78`) or 900 bytes (crash dialog, `loader.c:80-97`), so nothing per frame goes to
-   stderr and the default-on line count is bounded (D3). The CSV is its own fully buffered `FILE`
+   stderr and the default-on line count is bounded (D3). With stderr redirected to `albw.log` (not
+   a console) msvcrt gives an unbuffered `fprintf` no temporary buffer, so it writes the line a byte
+   at a time: measured 0.70 ms for a 279-byte `frame-ms:` line and 0.38 ms for a summary line, against
+   6 µs for one `fwrite` (review round 5). Every `perf.c` line is therefore formatted into a buffer
+   and written by `perf_emit` in one `fwrite`. The CSV is its own fully buffered `FILE`
    (`lx_fopen` adds `b`: LF rows).
 8. **Privacy:** the clipboard copy is not redacted (`loader.c:59-78`), so default-on lines carry no
    path, file, save, player name or window title. The CSV path is printed once, only when
@@ -513,7 +517,7 @@ new names do not collide with existing ones (`ALBW_GPU`, `platform.c:952`, is a 
 |---|---|---|
 | Default on, per frame (main thread) | at most 20 µs mean: about 2 × (requests + 8) `plat_ticks_ns` reads, one ring store, about 12 counter loads | `self=` in the total line; throughput A/B (below) |
 | Main-thread `os.c` waits | two `clock_gettime` per wait, main thread only | A/B |
-| Window close | at most 300 µs: copy, then `qsort` of at most 4096 floats, then at most one `fprintf`; runs after the primary swap (`perf_present_end`), so it never delays a present | `self=` max |
+| Window close | at most 300 µs: copy, then `qsort` of at most 4096 floats, then at most one `fwrite` (`perf_emit`; an `fprintf` alone costs about 0.4 ms on Windows, section 3 item 7); runs after the primary swap (`perf_present_end`), so it never delays a present | `self=` max |
 | `ALBW_FRAME_LOG` | at most 15 µs per frame plus buffered I/O; never an unbuffered write per frame | throughput A/B with the log on |
 | `ALBW_GPU_TIMING` | at most 0.2 ms CPU per frame; never `glFinish`, and never reading a query that is not yet available | `gl_err` drain clean; A/B |
 | Off-thread atomics | one relaxed `fetch_add` per RomFS read or texpack job | none (negligible) |

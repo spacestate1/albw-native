@@ -125,6 +125,17 @@ static void perf_counters(PsCounters *c) {
     c->tex = render_stats().tex_uploads;
 }
 
+/* one output line, newline added, in a single fwrite: on Windows stderr is unbuffered (loader.c) and redirected to
+ * albw.log, and msvcrt's fprintf then writes a byte at a time (about 0.7 ms for a frame-ms line on the main
+ * thread, against 6 us for one fwrite: review round 5). b holds the formatted line, cap its size */
+static void perf_emit(char *b, size_t cap) {
+    if (!cap) return;
+    size_t n = strnlen(b, cap - 1);
+    if (n + 1 >= cap) n = cap - 2;   /* a line cut at the buffer's end: its last byte gives way to the newline */
+    b[n] = '\n';
+    fwrite(b, 1, n + 1, stderr);
+}
+
 static void perf_env_notice(const char *name, const char *v, const char *want) {
     fprintf(stderr, "platform: perf: ignoring %s=%.16s (%s)\n", name, v, want);
 }
@@ -202,13 +213,16 @@ static void perf_present_end(uint64_t t) {
     char line[512];
     if (fr.flags & PF_A) {   /* every area change, whatever the frame time: a suite windows the frames after it */
         ps_format_area_marker(line, sizeof line, &fr);
-        fprintf(stderr, "%s\n", line);
+        perf_emit(line, sizeof line);
     }
     if (g_perf.frame_ms_lim >= 0 && !(fr.flags & PF_X) && fr.frame_ms > (double)g_perf.frame_ms_lim) {
         if (g_perf.fm_lines < PERF_FRAME_MS_LINES) {
             ps_format_frame_ms(line, sizeof line, &fr);
-            fprintf(stderr, "%s\n", line);
-        } else if (g_perf.fm_lines == PERF_FRAME_MS_LINES) fprintf(stderr, "frame-ms: further lines suppressed\n");
+            perf_emit(line, sizeof line);
+        } else if (g_perf.fm_lines == PERF_FRAME_MS_LINES) {
+            snprintf(line, sizeof line, "frame-ms: further lines suppressed");
+            perf_emit(line, sizeof line);
+        }
         g_perf.fm_lines++;
     }
     if (g_perf.summary) {
@@ -218,7 +232,7 @@ static void perf_present_end(uint64_t t) {
             ps_policy_print(&g_ppol, &st, g_perf.t_pres, g_perf.every)) {
             ps_format_summary(line, sizeof line, (long)((g_perf.t_pres - g_perf.t_init) / 1000000000ull), &st, perf_mode(),
                               g_dbg_speed, g_perf.gpu_sw);
-            fprintf(stderr, "%s\n", line);
+            perf_emit(line, sizeof line);
         }
     }
     /* perf.c's own cost this frame: this hook and the frame-start hook measured, every other hook call priced */
@@ -268,4 +282,5 @@ static void perf_shutdown(void) {
     char line[512];
     ps_format_total(line, sizeof line, (long)((plat_ticks_ns() - g_perf.t_init) / 1000000000ull), &st, perf_mode(),
                     ps_self_mean_us(&g_pself), ps_self_max_us(&g_pself));
-    fprintf(stderr, "%s\n", line);}
+    perf_emit(line, sizeof line);
+}

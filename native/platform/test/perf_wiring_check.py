@@ -77,6 +77,15 @@ elif (fm and "ps_format_area_marker(" in fm) or (sm and "ps_format_area_marker("
 elif not re.search(r"if \(fr\.flags & PF_A\)", pend):
     fails.append("R5-3: the area-change marker must print on the frame's A flag")
 
+# R5-4 (Fable 5.2): each output line is one fwrite. On Windows stderr is unbuffered (_IONBF, loader.c) and
+# redirected to albw.log, so msvcrt's fprintf writes it a byte at a time: about 0.7 ms per frame-ms line on
+# the main thread, against fwrite's 6 us (measured, review round 5)
+for m in re.finditer(r"fprintf\(stderr,\s*\"%s\\n\"", perf):
+    fails.append("R5-4: perf.c:%d prints a formatted line with fprintf (one write per byte on Windows); use perf_emit"
+                 % (perf.count("\n", 0, m.start()) + 1))
+for m in re.finditer(r"fprintf\(stderr,\s*\"frame-ms: further", perf):
+    fails.append("R5-4: perf.c:%d: the suppression notice is an fprintf; use perf_emit" % (perf.count("\n", 0, m.start()) + 1))
+
 # R4-3: no event pump inside an open gfx_wait scope (an os.c wait reached from the pump would be counted twice)
 n = 0
 for r in re.finditer(r"albw_perf_scope_begin\(PS_GFX_WAIT\);(.*?)albw_perf_scope_end\(PS_GFX_WAIT\);", gfx, re.S):
