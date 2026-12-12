@@ -813,8 +813,8 @@ link at a destination name can't be followed.
 
 ### 6.4 Links, junctions and the player's folders
 
-- The manager never writes through, renames or deletes anything under a hand pack path. Sean's own
-  set-ups use junctions for `texture-pack` (X:\Emulation\Native Ports\*): they are read only.
+- The manager never writes through, renames or deletes anything under a hand pack path. Players who
+  link `texture-pack` to a pack elsewhere (a junction or symlink) get it treated as read only.
 - **Deletion is anchored to open handles** (`tpk_fs_rm_tree`), not to paths checked and then
   reused. Then a folder replaced by a link between the check and the descent can't redirect it.
   - **POSIX:**
