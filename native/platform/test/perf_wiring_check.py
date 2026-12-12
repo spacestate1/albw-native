@@ -80,11 +80,10 @@ elif not re.search(r"if \(fr\.flags & PF_A\)", pend):
 # R5-4 (Fable 5.2): each output line is one fwrite. On Windows stderr is unbuffered (_IONBF, loader.c) and
 # redirected to albw.log, so msvcrt's fprintf writes it a byte at a time: about 0.7 ms per frame-ms line on
 # the main thread, against fwrite's 6 us (measured, review round 5)
-for m in re.finditer(r"fprintf\(stderr,\s*\"%s\\n\"", perf):
-    fails.append("R5-4: perf.c:%d prints a formatted line with fprintf (one write per byte on Windows); use perf_emit"
+# (Codex round 5: every stderr write in perf.c, the start-up notices included)
+for m in re.finditer(r"\bf?printf\s*\(\s*stderr|\bfputs\s*\(|\bputs\s*\(", perf):
+    fails.append("R5-4: perf.c:%d writes to stderr directly (one write per byte on Windows); use perf_emit"
                  % (perf.count("\n", 0, m.start()) + 1))
-for m in re.finditer(r"fprintf\(stderr,\s*\"frame-ms: further", perf):
-    fails.append("R5-4: perf.c:%d: the suppression notice is an fprintf; use perf_emit" % (perf.count("\n", 0, m.start()) + 1))
 
 # R4-3: no event pump inside an open gfx_wait scope (an os.c wait reached from the pump would be counted twice)
 n = 0

@@ -137,8 +137,18 @@ static void perf_emit(char *b, size_t cap) {
     fwrite(b, 1, n + 1, stderr);
 }
 
+/* a start-up notice, through perf_emit like every other perf.c line */
+static void perf_note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void perf_note(const char *fmt, ...) {
+    char b[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(PERF_FMT(b), fmt, ap);
+    va_end(ap);
+    perf_emit(b, sizeof b);
+}
 static void perf_env_notice(const char *name, const char *v, const char *want) {
-    fprintf(stderr, "platform: perf: ignoring %s=%.16s (%s)\n", name, v, want);
+    perf_note("platform: perf: ignoring %s=%.16s (%s)", name, v, want);
 }
 
 /* plat_init, the GL context current: settings (read once), the main thread, the clock origin */
@@ -170,10 +180,10 @@ static void perf_init(void) {
     memset(&g_ppol, 0, sizeof g_ppol);
     memset(&g_psess, 0, sizeof g_psess);
     ps_self_init(&g_pself, g_perf.on ? perf_hook_ns() : 0.0);
-    if (!g_perf.summary) fprintf(stderr, "platform: perf: summary off (ALBW_PERF=0)\n");
-    else if (g_perf.every) fprintf(stderr, "platform: perf: every summary window printed (ALBW_PERF=2)\n");
-    if (g_perf.summary && iv != 10) fprintf(stderr, "platform: perf: summary window %ld s (ALBW_PERF_INTERVAL)\n", iv);
-    if (fm >= 0) fprintf(stderr, "platform: perf: slow-frame breakdown over %ld ms (ALBW_FRAME_MS)\n", fm);
+    if (!g_perf.summary) perf_note("platform: perf: summary off (ALBW_PERF=0)");
+    else if (g_perf.every) perf_note("platform: perf: every summary window printed (ALBW_PERF=2)");
+    if (g_perf.summary && iv != 10) perf_note("platform: perf: summary window %ld s (ALBW_PERF_INTERVAL)", iv);
+    if (fm >= 0) perf_note("platform: perf: slow-frame breakdown over %ld ms (ALBW_FRAME_MS)", fm);
 }
 
 /* plat_end_frame, before albw_sched_block_begin: the main thread still holds the app core, so no other game
