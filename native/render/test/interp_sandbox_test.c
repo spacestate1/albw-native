@@ -1,6 +1,8 @@
 /* Headless sandbox-leak gate for the frame-interpolation replay (render/interp.c, render.c render_replay_*):
  * frame A is captured, B replays it (identity, alpha 1), C is the next canonical frame. The whole suite runs
- * twice (fork): against a strict desktop GL 3.3 core mock and against a GLES 3.2 mock (g_gl_es = 1).
+ * three times (fork): against a strict desktop GL 3.3 core mock, against a GLES 3.2 mock (g_gl_es = 1: the vertex
+ * / index streams mapped per upload) and against that GLES mock with GL_EXT_buffer_storage (g_mock_persist: the
+ * streams mapped once, persistently - render.c ALBW_STREAM=persist, the default on Android).
  *
  * The mock GL is a small symbolic rasteriser: every texture / renderbuffer-like attachment has a content value
  * (real bytes for uploads, a hash of what was written for render targets), every draw has a digest of what it
@@ -57,7 +59,8 @@
  *  23. reviewer probes, each as a differential run (fork) where canonical output matters - draw trace, display /
  *      surface content, every texture entry's content + raw parameters and the name-normalised GL context state
  *      must be identical with and without the capture / replay: a program-binary save draining a rejected draw's
- *      error; glUnmapBuffer GL_FALSE (GLES: re-specified, capture failed); a rejected tp_drain bind after the seal;
+ *      error; glUnmapBuffer GL_FALSE (GLES: re-specified, capture failed); an index upload larger than the
+ *      persistent stream ring (dropped without a GL error: capture failed); a rejected tp_drain bind after the seal;
  *      one texture on two units with different mip / filter requests; replay sampler state vs a canonical cube draw;
  *      no framebuffer name for the seeds (default framebuffer never touched); an inherited binding whose texture
  *      is re-uploaded (nothing bound is deleted); the cube-pair query's active-unit restore; a rejected block copy.
@@ -141,7 +144,7 @@ typedef struct {
     int bound_once;          /* bound at least once (a fresh name's first bind is the rejectable one) */
 } MTex;
 typedef struct { int alive, replay; GLuint color, depth; int draw_none, read_none; int bound_once; } MFbo;
-typedef struct { int alive, replay; uint8_t *b; size_t n; int bound_once; } MBuf;
+typedef struct { int alive, replay; uint8_t *b; size_t n; int bound_once, immutable; } MBuf;
 typedef struct {
     int en[16]; GLuint buf[16]; size_t off[16]; GLsizei stride[16]; GLint cnt[16]; GLenum type[16];
     GLuint ebo;
@@ -347,9 +350,13 @@ static void mk_glDepthMask(GLboolean m) { G.depth_mask = m; }
 static const GLubyte *mk_glGetString(GLenum n) { U(n); return (const GLubyte *)"3.3.0 Mock"; }
 static GLenum mk_glGetError(void) { GLenum e = g_gl_error; g_gl_error = 0; return e; }
 static int g_force_tex2d_query_zero;   /* revert probe: GL_TEXTURE_BINDING_2D always answers 0 */
+/* the third profile: GLES 3.2 with GL_EXT_buffer_storage - render.c's persistent-mapped vertex / index streams
+   (ALBW_STREAM=persist, Android's default) */
+static int g_mock_persist;
 static void mk_glGetIntegerv(GLenum p, GLint *v) {
     if (!v) return;
     switch (p) {
+    case 0x821D: *v = g_mock_persist ? 1 : 0; break;   /* GL_NUM_EXTENSIONS */
     case 0x0D33: *v = g_max_tex; break;
     case 0x84E0: *v = (GLint)(0x84C0 + G.unit); break;
     case 0x8069: *v = g_force_tex2d_query_zero ? 0 : (GLint)G.t2d[G.unit & 7]; break;
@@ -573,6 +580,7 @@ static void mk_glBufferData(GLenum t, GLsizeiptr s, const void *d, GLenum u) {
     if (t == 0x8F37 && g_inject_upload_oom) { g_inject_upload_oom = 0; g_gl_error = 0x0505; return; }
     if (t == 0x8F37) g_copy_write_specs++;
     MBuf *m = &g_buf[*p];
+    if (m->immutable) { g_gl_error = 0x0502; return; }   /* GL_INVALID_OPERATION: an immutable store is never re-specified */
     note_write_buf(*p);
     free(m->b);
     m->n = (size_t)s;
@@ -593,8 +601,24 @@ static void mk_glBufferSubData(GLenum t, GLintptr o, GLsizeiptr s, const void *d
 static int g_inject_unmap_false;
 static struct { GLenum target; GLuint buf; size_t off, n; uint8_t *p; } g_map;
 static unsigned g_unmaps;
+static const GLubyte *mk_GetStringi(GLenum name, GLuint i) {
+    return name == 0x1F03 && i == 0 && g_mock_persist ? (const GLubyte *)"GL_EXT_buffer_storage" : NULL;
+}
+static void mk_BufferStorageEXT(GLenum t, GLsizeiptr s, const void *d, GLbitfield fl) {
+    U(fl);
+    GLuint *p = buf_binding(t);
+    if (!p || !*p || *p >= MAXN || g_buf[*p].immutable) { g_gl_error = 0x0502; return; }
+    MBuf *m = &g_buf[*p];
+    free(m->b);
+    m->n = (size_t)s;
+    m->b = calloc(1, m->n ? m->n : 1);
+    if (d) memcpy(m->b, d, m->n);
+    m->immutable = 1;
+}
 static void *mk_MapBufferRange(GLenum t, GLintptr o, GLsizeiptr n, GLbitfield a) {
     GLuint *b = buf_binding(t);
+    if ((a & 0x0040) && b && *b && *b < MAXN && g_buf[*b].immutable && (size_t)o + (size_t)n <= g_buf[*b].n)
+        return g_buf[*b].b + o;   /* MAP_PERSISTENT: the store itself, mapped for good (never unmapped) */
     if (!b || !*b || *b >= MAXN || g_map.p || (size_t)o + (size_t)n > g_buf[*b].n) { g_gl_error = 0x0502; return NULL; }
     if (a & 0x0008) memset(g_buf[*b].b, 0xCD, g_buf[*b].n);   /* INVALIDATE_BUFFER: undefined */
     g_map.target = t; g_map.buf = *b; g_map.off = (size_t)o; g_map.n = (size_t)n;
@@ -1017,7 +1041,7 @@ VoidFn SDL_GL_GetProcAddress(const char *name) {
     PROC(BeginQuery) PROC(EndQuery) PROC(GetQueryiv) PROC(GetQueryObjectuiv) PROC(GetQueryObjectui64v) PROC(ReadBuffer)
     PROC(DepthRangef) PROC(GenSamplers) PROC(BindSampler) PROC(SamplerParameteri) PROC(SamplerParameterf)
     PROC(SamplerParameterfv) PROC(GetTexParameteriv) PROC(MapBufferRange) PROC(UnmapBuffer)
-    PROC(GetVertexAttribfv)
+    PROC(GetVertexAttribfv) PROC(GetStringi) PROC(BufferStorageEXT)
 #undef PROC
 #define PROC2(n) if (!strcmp(name, #n)) return (VoidFn)mk_##n;
     PROC2(glUniform1iv) PROC2(glUniform4iv) PROC2(glUniform2i) PROC2(glUniform3f) PROC2(glUniform4f)
@@ -2884,8 +2908,31 @@ static void scen_unmap(int inject) {
     game_frame(0);   /* the next frame streams normally */
     render_frame_end();
 }
+/* probe 2b (GLES, persistent streams): an indexed draw whose indices are larger than the whole index ring. The
+   persistent path drops that upload (it would run past the mapping) without any GL command, so no GL error says so,
+   and the canonical draw fetches other bytes than the capture staged: the capture fails, like the map path's
+   rejected upload does through its GL error */
+static void test_probe_persist_oversize(void) {
+    if (!g_mock_persist) return;
+    InterpFrameInfo fi;
+    size_t n = (2u << 20) / 2 + 8;   /* u16 indices: 16 bytes more than render.c's index stream (STREAM_BYTES / 4) */
+    uint16_t *big = calloc(n, sizeof *big);
+    if (!big) { CHECK(0); return; }
+    interp_submission_begin(215);
+    render_fill(g_aux, sizeof g_aux, 0x000000FFu, 32);
+    draw_quad((uintptr_t)g_aux, 0, 0, 0);
+    render_draw_indexed(RPRIM_TRIANGLES, big, 1, (uint32_t)n);   /* its index upload is dropped */
+    draw_quad((uintptr_t)g_aux, 0, 0, 0);
+    top_transfer_of(g_aux);
+    CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 0);
+    CHECK(interp_debug_frame_info(0, &fi) && !fi.eligible && fi.why == INTERP_FB_GL_ERROR);
+    render_frame_end();
+    CHECK(captured_frame(216, 0) == 1);   /* the next frame streams and captures normally */
+    render_frame_end();
+    free(big);
+}
 static void test_probe_unmap_false(void) {
-    if (!g_gl_es) return;   /* the mapped stream path is the GLES one */
+    if (!g_gl_es || g_mock_persist) return;   /* the map-per-upload stream path: GLES without persistent mapping */
     DResult r[2];
     diff_run(scen_unmap, 2, r);
     diff_same(r, 2, "scen_unmap");
@@ -4394,6 +4441,7 @@ static int run_suite(void) {
     test_display_register_order();
     test_probe_shader_cache_drain();
     test_probe_unmap_false();
+    test_probe_persist_oversize();
     test_probe_two_unit_alias();
     test_probe_cube_sampler_leak();
     test_probe_zero_fbo();
@@ -4436,7 +4484,7 @@ static int run_suite(void) {
 
     remove(g_cache_paths[0]);
     remove(g_cache_paths[1]);
-    const char *prof = g_gl_es ? "GLES 3.2" : "GL 3.3 core";
+    const char *prof = g_mock_persist ? "GLES 3.2, persistent streams" : g_gl_es ? "GLES 3.2" : "GL 3.3 core";
     if (g_failures) {
         fprintf(stderr, "interp_sandbox_test (%zu-bit, %s): %d FAILED\n", sizeof(void *) * 8, prof, g_failures);
         return 1;
@@ -4458,7 +4506,23 @@ int main(void) {
     int st = 0;
     waitpid(pid, &st, 0);
     int es_ok = pid > 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0;
+    /* GLES again with GL_EXT_buffer_storage: the vertex / index streams persistently mapped (render.c
+       ALBW_STREAM=persist, the default on Android) */
+    pid = fork();
+    if (pid == 0) {
+        g_gl_es = 1;
+        g_mock_persist = 1;
+        setenv("ALBW_STREAM", "persist", 1);
+        int r = run_suite();
+        fflush(stdout); fflush(stderr);
+        _exit(r);
+    }
+    st = 0;
+    waitpid(pid, &st, 0);
+    int ps_ok = pid > 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0;
+    unsetenv("ALBW_STREAM");
     int r = run_suite();
     if (!es_ok) fprintf(stderr, "interp_sandbox_test: GLES profile FAILED\n");
-    return r || !es_ok;
+    if (!ps_ok) fprintf(stderr, "interp_sandbox_test: GLES persistent-stream profile FAILED\n");
+    return r || !es_ok || !ps_ok;
 }
