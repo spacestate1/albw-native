@@ -104,6 +104,18 @@ suite_scripts_and_metadata() {
     for sh in tools/link.sh tools/run_host_tests.sh packaging/android/build_apk.sh packaging/appimage/AppRun; do
         bash -n "$sh" || return 1
     done
+    # Executable bit: tools/release.sh runs some scripts directly (not through bash), so they must stay
+    # mode 100755 in git; an edit made from Windows can silently drop the bit. Reads the git index;
+    # skipped when there is none (an unpacked tarball).
+    if [ -n "$(git ls-files tools/release.sh 2>/dev/null)" ]; then
+        local x mode n=0
+        for x in tools/release.sh $(sed -nE 's#^[[:space:]]*(tools/[A-Za-z0-9_]+\.sh).*#\1#p' tools/release.sh | sort -u); do
+            mode=$(git ls-files -s -- "$x" | cut -d' ' -f1)
+            [ "$mode" = 100755 ] || { echo "exec bit: $x is mode ${mode:-untracked} in git but tools/release.sh runs it directly (git update-index --chmod=+x $x)" >&2; return 1; }
+            n=$((n + 1))
+        done
+        [ "$n" -ge 3 ] || { echo "exec bit: found only $n direct exec(s) in tools/release.sh (parse broke?)" >&2; return 1; }
+    fi
     # LF tripwire (F11): no tracked text file may contain a CR byte (.gitattributes: eol=lf). Reads the
     # git index; a tree git cannot read or lists nothing for (an unpacked tarball, a Windows-made
     # worktree opened from WSL) falls back to walking the tree on disk (root build/ gen/ screenshots/,
