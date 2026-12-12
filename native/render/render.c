@@ -4553,7 +4553,8 @@ static int stream_mode_init(void) {
         if (!rgl_buffer_storage || !rgl_fence_sync || !rgl_client_wait_sync || !rgl_delete_sync || !rgl_map_range) want = 0;
     }
     g_stream_mode = want;
-    rlog("GL: vertex streaming: %s", want == 2 ? "persistent mapping" : want == 1 ? "glBufferSubData" : "map per upload");
+    /* desktop GL always streams through glBufferSubData (the map path is ES only) */
+    rlog("GL: vertex streaming: %s", want == 2 ? "persistent mapping" : want == 1 || !g_gl_es ? "glBufferSubData" : "map per upload");
     return want;
 }
 
