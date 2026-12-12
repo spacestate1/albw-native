@@ -10,6 +10,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "../fraglight_lut.h"
 
@@ -123,7 +124,7 @@ static void test_repair_v1_exhaustive(void) {
         decode_v1(w, o);
         fraglight_lut_repair_v1(o);
         fraglight_lut_word(w, n);
-        if (o[0] != n[0] || o[1] != n[1]) {
+        if (memcmp(o, n, sizeof o)) {   /* bytes: the sign of a zero delta counts too */
             if (!bad++) fprintf(stderr, "  repair %06x: %g %g, want %g %g\n", (unsigned)w, o[0], o[1], n[0], n[1]);
         }
     }

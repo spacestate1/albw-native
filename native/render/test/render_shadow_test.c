@@ -1664,11 +1664,17 @@ static void test_fog_partial_and_ss_reset(void) {
 /* save states: the LUT registry section. A state written before the sign-magnitude LUT delta fix
  * (tag FLR1, two's-complement deltas) loads with its entries repaired; the current tag is FLR2 and
  * round-trips unchanged; an unknown tag is refused. */
+/* the delta field of entry i: -0 (0x800), the largest fall / rise, else a spread of both signs */
+static uint32_t lut_fixture_delta(int i) {
+    static const uint32_t edge[4] = {0x000, 0x800, 0xFFF, 0x7FF};
+    return i < 4 ? edge[i] : (uint32_t)(i * 37) & 0xFFF;
+}
+
 static void test_fraglight_ss_lut_repair(void) {
     const uintptr_t key = 0x5A5A1234u;
     float good[256][2];
     for (int i = 0; i < 256; i++) {   /* falling and rising steps, including -0 and the extremes */
-        uint32_t d = (uint32_t)(i * 37) & 0xFFF;
+        uint32_t d = lut_fixture_delta(i);
         fraglight_lut_word((uint32_t)(4095 - i * 16) | d << 12, good[i]);
     }
     fraglight_lut_set(key, (const float(*)[2])good);
@@ -1697,7 +1703,7 @@ static void test_fraglight_ss_lut_repair(void) {
     /* the same section as an older build wrote it: tag FLR1, deltas read as two's complement */
     memcpy(b, "FLR1", 4);
     for (int i = 0; i < 256; i++) {
-        uint32_t v = (uint32_t)(4095 - i * 16), d = (uint32_t)(i * 37) & 0xFFF;
+        uint32_t v = (uint32_t)(4095 - i * 16), d = lut_fixture_delta(i);
         float old[2] = {(float)v / 4095.0f, (float)((int32_t)(d << 20) >> 20) / 2047.0f};
         memcpy(ent + (size_t)i * sizeof old, old, sizeof old);
     }
@@ -1710,6 +1716,21 @@ static void test_fraglight_ss_lut_repair(void) {
     CHECK(fraglight_import(cur, n) == 0);   /* leave the registry as it was */
     free(cur);
     free(blob);
+}
+
+/* save states: LUT / material counts whose size product wraps size_t (32-bit) are refused before anything
+ * is allocated or written (Codex review of PR #112, F1) */
+static void test_fraglight_ss_count_overflow(void) {
+    static const uint32_t counts[][2] = {{0x40000000u, 0}, {0, 0x40000000u}, {0xFFFFFFFFu, 0}, {1, 0xFFFFFFFFu}};
+    for (size_t k = 0; k < sizeof counts / sizeof counts[0]; k++) {
+        uint8_t b[12];
+        memcpy(b, "FLR2", 4);
+        memcpy(b + 4, &counts[k][0], 4);
+        memcpy(b + 8, &counts[k][1], 4);
+        CHECK(fraglight_import(b, sizeof b) == -1);
+        memcpy(b, "FLR1", 4);
+        CHECK(fraglight_import(b, sizeof b) == -1);
+    }
 }
 
 int main(void) {
@@ -1740,6 +1761,7 @@ int main(void) {
     test_texpack_async_renderer();
     test_fog_partial_and_ss_reset();
     test_fraglight_ss_lut_repair();
+    test_fraglight_ss_count_overflow();
 
     if (g_failures) {
         fprintf(stderr, "render_shadow_test (%zu-bit): %d FAILED\n", sizeof(void *) * 8, g_failures);
