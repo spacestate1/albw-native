@@ -41,10 +41,12 @@ undefined4 func_002FF4C0(uint rt, int cpu) {
         if (!depth_vram) {   /* depth: 0xFF bytes (EU 2FF4E8 / 2FF50C: memset(+0x60, w * h * 2, 0xFF)) */
             uint depth = F(0x60, uint), bytes = F(0x68, uint) * F(0x6c, uint) * 2;
             func_001164C4((void *)(uintptr_t)depth, bytes, 0xff);
+            gfx_cpu_fill(depth, bytes, 0xFFFFFFFFu, 32);
         }
         if (!color_vram) {   /* colour: zero (EU 2FF524: memclr(+0x3C, +0x84)) */
             uint color = F(0x3c, uint), bytes = F(0x84, uint);
             func_001164F4((void *)(uintptr_t)color, bytes);
+            gfx_cpu_fill(color, bytes, 0, 32);
         }
         return 0;
     }

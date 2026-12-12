@@ -832,6 +832,18 @@ void func_003E356C(void *start0, void *end0, uint32_t value0, uint16_t ctl0, voi
     unlock();
 }
 
+/* Port: the game cleared render-target memory with the CPU (render-texture clear 002FF4C0 for a
+ * buffer outside VRAM, which MemoryFill cannot reach; native/game/func_002FF4C0.c). The caller has
+ * written the memory; render targets live in GL, so the GL surface there is filled the same way as
+ * for a MemoryFill (value / bits as there: all-ones 32-bit = every byte 0xFF, 0 = every byte 0). */
+void gfx_cpu_fill(uint32_t start, uint32_t size, uint32_t value, int bits) {
+    if (!start || !size) return;
+    lock();
+    fill_record((uintptr_t)start, size, value, (uint8_t)bits);
+    render_fill((const void *)(uintptr_t)start, size, value, bits);
+    unlock();
+}
+
 /* USA 003E35DC (+4 alias 003E35E0)  FlushDataCache(addr, size) wrapper (gsp IPC 0x00080082);
  * ~16 game callers before texture/vertex uploads. Native: one coherent address space, nothing to
  * flush (see flush_announce: an experiment to invalidate textures here, off by default).
