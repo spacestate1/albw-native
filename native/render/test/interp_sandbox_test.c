@@ -310,8 +310,10 @@ static void mk_glClear(GLbitfield m) { U(m); }
 static void mk_glFlush(void) {}
 static uint64_t tex_content(GLuint t);
 static int g_inject_read_err;   /* the next glReadPixels is rejected (GL_INVALID_OPERATION) */
+static unsigned g_read_pixels;  /* glReadPixels calls (a synchronous readback: the producer probes' only ones) */
 static void mk_glReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum t, void *p) {
     U(x); U(y);
+    g_read_pixels++;
     if (g_inject_read_err) { g_inject_read_err = 0; g_gl_error = 0x0502; return; }
     if (!G.read_fbo) g_default_fb_touch++;   /* the window's framebuffer read */
     /* RGBA8 reads of an FBO: every pixel carries the colour attachment's content digest (the producer's verify
@@ -4013,9 +4015,12 @@ static void producer_wiring_child(void) {
     interp_producer_stats(&s0);
     CHECK(s0.mismatched == s1.mismatched + 1 && s0.identical == s1.identical);
     CHECK(!strcmp(interp_producer_verify_status(&s0), "FAIL") && report_has("status=FAIL"));
-    /* ALBW_INTERP_PERF alone: the probe replay, no readback */
+    /* ALBW_INTERP_PERF alone: the probe replay, no readback (nothing compares or hashes the pixels, and a
+       synchronous glReadPixels of both screens per present would stall the loop the probe is timing) */
     interp_debug_set_producer_modes(0, 1, "");
+    unsigned rp0 = g_read_pixels;
     prod_frame(0, 1);
+    CHECK(g_read_pixels == rp0);
     interp_producer_stats(&s1);
     CHECK(s1.probes == s0.probes + 1 && s1.probe_replayed == s0.probe_replayed + 1);
     CHECK(s1.identical == s0.identical && s1.mismatched == s0.mismatched && s1.hashed == s0.hashed);
@@ -4025,8 +4030,10 @@ static void producer_wiring_child(void) {
     interp_set_enabled(0);
     interp_debug_set_producer_modes(0, 0, hp[0]);
     CHECK(interp_producer_wanted());
+    rp0 = g_read_pixels;
     uint32_t h1 = prod_frame(0, 1);
     CHECK(h1 != 0 && !interp_capturing());
+    CHECK(g_read_pixels == rp0 + 2);   /* the hash reads both screen targets, once each */
     prod_frame(1, 1);
     prod_frame(0, 0);   /* a utility kick: no line */
     prod_kind(0, PK_ZERO_B2L);   /* review fix 1: no line either (the previous image is still in the slot) */
@@ -4089,7 +4096,9 @@ static void producer_wiring_child(void) {
     /* the verify side: a failed readback of either image is a read error, never a verified frame */
     interp_set_enabled(1);
     interp_debug_set_producer_modes(1, -1, "");
+    rp0 = g_read_pixels;
     prod_frame(0, 1);   /* a clean frame first: what follows must still make the summary INCOMPLETE */
+    CHECK(g_read_pixels == rp0 + 2);   /* VERIFY without HASH: the canonical top screen and the replay's, not the bottom */
     interp_producer_stats(&s0);
     CHECK(!strcmp(interp_producer_verify_status(&s0), "FAIL"));   /* the corrupted-B frame above is still counted */
     g_inject_read_err = 1;

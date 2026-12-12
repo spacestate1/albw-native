@@ -1423,7 +1423,10 @@ void interp_producer_screen(int screen, const void *shown_mem) {
     free(g_pend.px[screen]);
     g_pend.px[screen] = NULL;
     g_pend.shown[screen] = (uintptr_t)shown_mem;
-    g_pend.rd[screen] = render_debug_read_screen(0, screen, &g_pend.px[screen], &g_pend.w[screen], &g_pend.h[screen]);
+    /* only the pixels a probe uses: both screens for the hash line, the top screen for VERIFY's compare. A PERF-only
+       probe reads nothing back (two synchronous glReadPixels per present would stall the loop it is timing) */
+    int need = g_pend.hash || (screen == 0 && g_pend.probe && ip_verify());
+    g_pend.rd[screen] = need && render_debug_read_screen(0, screen, &g_pend.px[screen], &g_pend.w[screen], &g_pend.h[screen]);
 }
 
 __attribute__((noinline)) void interp_producer_present(void) {

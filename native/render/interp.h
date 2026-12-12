@@ -214,8 +214,8 @@ void interp_perf_note_present(uint64_t present_delta_ns, uint32_t queue_depth, u
  * succeeded); anything else (a utility kick, a zero-size transfer, a skipped copy) is aborted.
  *
  * The debug probes do not run in the bracket: a sealed submission waits for its present. present_now (gfx.c, GL
- * thread, after the game released its display critical section) scans the screens out as always, reads each screen
- * target back (interp_producer_screen) and then calls interp_producer_present(), which runs them:
+ * thread, after the game released its display critical section) scans the screens out as always, reads back the
+ * screen targets VERIFY / HASH need (interp_producer_screen) and then calls interp_producer_present(), which runs them:
  *   ALBW_INTERP_PERF=1    after each eligible seal, one forced alpha = 1.0 replay (with the scan-out into
  *                         replay_screen[0] at the top screen's size): real-game capture / seal / replay CPU time
  *                         and fallback counts, reported every 600 host frames on stderr ("interp-perf:" and
@@ -255,7 +255,8 @@ typedef struct {
 void interp_producer_end(uint32_t id, const InterpProducerKick *k);
 /* present_now: 1 while a sealed frame waits for its probes (no environment read, no GL) */
 int interp_producer_probe_due(void);
-/* present_now, right after screen `screen`'s scan-out (or clear) with its target still bound: read it back */
+/* present_now, right after screen `screen`'s scan-out (or clear) with its target still bound: read it back when a
+   probe of the waiting frame uses its pixels (HASH: both screens; VERIFY: the top screen; PERF alone: neither) */
 void interp_producer_screen(int screen, const void *shown_mem);
 /* present_now, after both screens: the probes of the waiting frame (VERIFY / PERF replay, HASH line) */
 void interp_producer_present(void);
