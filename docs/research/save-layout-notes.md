@@ -12,7 +12,7 @@ Revised the same day after a cross-family review (Gemini 4 Neon). Section 7 list
 - *(inferred)*: a conclusion that wasn't checked directly.
 - *(external, unchecked)*: taken from an outside tool and not confirmed here.
 
-Outside tools (section 6) were used only as an oracle to cross-check: every offset below has a decomp source.
+Outside tools (section 6) were used only as an oracle to cross-check. Every `Save_N.bin` offset in sections 1 to 4 has a decomp source; the two that don't are tagged *(external, unchecked)*: `SaveCommon.bin` `0x08`, and `0x4E0` in section 6.
 
 ## 1. Files
 
@@ -46,10 +46,10 @@ Block contents:
 | `0x191` | **Maiamai on hand**, not yet given to Mother Maiamai (u8) | `func_00556A9C` returns live `+0x509` *(decomp)*. Sean's save: 0. Nothing stores the handed-in count: the game works it out as found − on hand, clamped to 0..100 (`func_0054B9D8`) |
 | `0x260..0x55F` | other block-1 data (a slot id at `0x260`, a 0x200-byte area at `0x360`) | `func_00584740`, `func_0058E26C` *(decomp)*; not decoded |
 | `0x560 + c*0x40` | **course flags**, one 64-byte entry per course `c` (32 entries, `0x560..0xD5F`). Bytes `0x00..0x1F`: local flags 0..255. Bytes `0x20..0x2F`: shared flags 0x100..0x17F. Bytes `0x30..0x3F`: not touched by the flag copiers | `func_004C3BB8` copies the 0x800-byte table; `func_001BC07C` / `func_001BBF3C` copy the flags *(decomp)*; matches the live block in the slot 6 state byte for byte *(save)* |
-| `0xD60..0xD75` | player name, UTF-16LE, at most 10 characters plus NUL | `func_00320DB0` *(decomp)*; it fills an empty name from the system profile name *(inferred)* |
+| `0xD60..0xD75` | player name, UTF-16LE, at most 10 characters plus NUL | `func_00320DB0` *(decomp)*: an empty name is filled at save time with a default text from the message data (`func_005278B4` → `func_005826A4`, MessageMgr::getText; the label is not resolved) |
 | `0xD76` | a u8 flag the game reads in several places: `func_0025E01C` picks start scene 0x2B instead of 0x28 when it is set, and `func_0045D9A8` checks it across all three slots | *(decomp)*; "hero mode" per the vitalya inspector *(external, unchecked)* |
 | `0xD80..0xDDF` | other data | `func_0010E3B0` *(decomp)*; not decoded |
-| `0x1600` | **never-started flag** (u8): 1 on a slot that was created or erased (`func_0029386C`, `func_00293AE4`), 0 once a game is started on it (`func_0029CC88`). While it is 1, the commit path (`func_004C3E44`, `func_004C397C`) and the course-flag copiers skip the slot. No CRC covers it. A tracker treats such a slot as empty | *(decomp)*. `0x1601..0x1603`: unknown |
+| `0x1600` | **never-started flag** (u8): 1 on a slot that was created or erased (`func_0029386C`, `func_00293AE4`), 0 once a game is started on it (`func_0029CC88`). While it is 1, the commit path (`func_004C3E44`, `func_004C397C`) and the course-flag copiers skip the slot. No CRC covers it. A tracker treats such a slot as empty | *(decomp)*. On disk *(inferred)*: the in-memory stride 0x1604 matches the file size, but the full-file write length (`DAT_0025c950` in `func_0025C5FC`) is unresolved; confirm on a never-started slot's file. `0x1601..0x1603`: unknown |
 
 `SaveCommon.bin` `0x08`: a bitmask of file slots that have beaten the game *(external, unchecked)*.
 
@@ -147,7 +147,7 @@ Function names use the decomp's USA numbering. Every entry here was read in the 
   - Most flags in these notes are 741 or higher (866, 950, the weather vanes 920..944, the heart pieces 968..995, the fissures 801..857), so they read raw. **One is not:** the fissure at FieldLight1 UNQ 34 uses event flag 390 (section 4a). Any tool must map every event flag through the table, never assume it is raw.
 - **Course flags.** Section 2 gives the layout and the shared-flag redirect. `func_001BC07C` copies the live course object's local bytes (`+0x11C`, 0x20 bytes) and shared bytes (`+0x15C`, 0x10 bytes) into the table, and `func_001BBF3C` copies them back. Both skip a slot whose `0x1600` byte is set.
 - **Catching a Maiamai** runs two separate code paths:
-  - `func_005136F4` (an ObjKinSta state) calls `func_001BACF8`, which sets flag `0x100 + i` and decrements `i`'s counter group.
+  - `func_005136F4` (an ObjKinSta state) calls `func_001BACF8` only on the overworld courses (0..5, 0x16..0x1A) and for `i` ≥ 1. That sets flag `0x100 + i` (so it lands in the shared entries 0 and 1) and decrements `i`'s counter group.
   - Get-item `0x32` → `func_00344834` → `func_00255A4C` adds 1 to both found and on hand, with no upper bound (only the load clamp resets a value over 100).
 
   The per-group remaining counts are rebuilt from the flags on every course setup (`func_001BAD4C` → `func_001BBF3C`, then `func_001BB788`). An editor must keep the flags and the counters in step.
@@ -155,7 +155,7 @@ Function names use the decomp's USA numbering. Every entry here was read in the 
 ### Other functions
 
 - **`func_00556A2C` / `func_00556A9C`:** Maiamai found / on hand.
-- **`func_00426EFC`:** picks the `cl_instruction_*` label from the `Collect` message file that is shown after a pickup. Its switch index is its own list (0 sword, 1 heart piece, 0x19 rupee, 0x1A Maiamai, …), not a get-item id. Case 0x1A: if an event flag is not set, `cl_instruction_kinsta`; else, if found is 100 and none are on hand, `cl_instruction_kinstacomplete`; else, if none are on hand, `cl_instruction_kinstaFlagOn_00`; otherwise `cl_instruction_kinstaFlagOn_01`.
+- **`func_00426EFC`:** picks the `cl_instruction_*` description label (message file `Collect`) for an entry of the Collection screen (its caller `func_00438078` looks it up for a cursor index; the screen's identity is *(inferred)*). Its switch index is its own list (0 sword, 1..3 Master Sword Lv1..3, 0x15..0x18 heart piece, 0x19 rupee, 0x1A Maiamai, …), not a get-item id. Case 0x1A: if event flag `DAT_0042740c` (id unresolved) is not set, `cl_instruction_kinsta`; else, if found is 100 and none are on hand, `cl_instruction_kinstacomplete`; else, if none are on hand, `cl_instruction_kinstaFlagOn_00`; otherwise `cl_instruction_kinstaFlagOn_01`.
 - **`func_0055696C(PD, i)`:** returns the item level in slot `i` (file `0xC8 + i`), not a flag bit. Slot 0x1A picks charm or courage.
 
 ## 4a. Other collectibles in the ROM
@@ -211,3 +211,9 @@ Cross-family review by Google Gemini 4 Neon (thought level high), 2026-12-12, ad
 | N7 | Document the commit chain | Confirmed | Section 4 commit and load chains |
 | — | Not raised by the review, found while checking: one fissure uses event flag 390 | — | Section 4 and 4a: event flags always go through `ro_0069BC52` |
 | T7 (tracker) | The notes cite vitalya for offsets and the randomizer for names, against the SPEC's licensing section | Partial | Every offset now has a decomp source; hiding-place descriptions marked as ours; the two Maiamai renamed by place; section 6 says oracle only |
+
+**Consistency pass** (a Claude Opus 5.5 critic, same family as the author, read-only). Applied:
+the player-name default comes from the message data, not a profile name (N6f); `func_00426EFC`
+is the Collection screen's description label, with its real case list (N6c); `0x1600` on disk is
+marked inferred (N4); `func_005136F4`'s course and `i ≥ 1` condition (X4); the decomp-source
+claim now names its two external exceptions.

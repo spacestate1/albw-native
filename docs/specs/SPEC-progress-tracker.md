@@ -39,13 +39,13 @@ Save **editing** (fixing a file, setting up test saves) is a natural follow-on. 
   - **Writing** live game memory from the menu is not safe. Two existing patterns queue the work instead: the request queue and `dbg_tick()` (`debugtools.c:85-123`, called from `platform.c:2854`), and the save-state request at the top of `plat_end_frame`.
 - **Guest pointer checks:** `dbg_guest_ptr()` (`native/runtime/debug_spawn.c:28-43`) is `static`. `native/platform/perf.c:84-100` already had to copy it. `albw_debug_player_pos()` (`debug_spawn.c:45-52`) reads the player-data root `data_0070FB60`, the same root as the save object `PD->m10`.
 - **Save files** are `<ALBW_SAVE_DIR>/savedata/Save_{0,1,2}.bin` and `SaveCommon.bin` (`native/sdk/fs.c`). The game writes them in place.
-  - Save sets (`menu.c:339-449`) are the only port code that edits these files. When the chosen set differs from the current files, they back up to `save-backup/<time>/` (`menu.c:420-424`), copy files with plain `copy_file` (no fsync, no rename), then call `plat_restart()`.
+  - Save sets (`menu.c:339-449`) are the only port code that edits these files. When the chosen set differs from the current files, they back up to `save-backup/<time>/` (`menu.c:424-430`), copy files with plain `copy_file` (no fsync, no rename), then call `plat_restart()`.
   - Durable temp + fsync + rename writes exist for configs and save states (`qol_fsync_file`, `qol.h:165`).
   - A zlib CRC-32 exists as `static qol_crc32` (`qol.c:756`).
 - **RomFS, SARC and Yaz0 readers exist at runtime** (`native/assets/romfs.h`, `sarc.h`, `yaz0.h`). Every caller opens the ROM first with `romfs_open(albw_rom_path())` (`native/runtime/savestate.c:592-593`, `neighbour_terrain.c:171`).
   - There is **no BYAML reader** and **no MSBT (message) reader**. The game's own LibMessageStudio exists only as game code (`native/refs/lms.md`).
   - The stage BYAMLs (`World/Byaml/*_stage.byaml`) are loose, uncompressed, little-endian BYAML v1: 330 files, 5.8 MB.
-  - New `native/assets/*.c` files are not picked up automatically: they are listed in `tools/link.sh`, `tools/link64.sh` and `tools/matched_abi.py`. `native/platform` builds only `platform.c` and the `.c` files it `#include`s (`tools/link.sh`).
+  - New `native/assets/*.c` files are not picked up automatically: they are listed in `tools/link.sh`, `tools/link64.sh` and `tools/matched_abi.py`. `native/platform` builds `platform.c`, the `.c` files it `#include`s, and a few files named in `PLATFORM_SRC` (`tools/link.sh`), so a new file must be `#include`d or listed there.
 - **Language:** the game's language comes from `cfg_language()` in `native/sdk/services.c`, which is `static`.
 - **Tools:** `tools/item_save.py` writes test saves and fixes the block-1 CRC, which is all its edits need (notes, section 1). `tools/extract_code.py` extracts the game's `code.bin` from a decrypted ROM, and `tools/event_catalog.py` reads its RomFS.
 - **Outside the repo** (section 8 covers what may be reused):
@@ -161,7 +161,7 @@ All are in [save-layout-notes.md](../research/save-layout-notes.md) with their d
 save_inspect.py SAVE_DIR [--slot N] [--rom ROM.3ds] [--json] [--missing]
 ```
 
-- Checks all three CRCs and byte `0x1600`. Prints the summary (hearts, rupees, Maiamai found / on hand, cleared flag).
+- Checks all three CRCs and byte `0x1600`. Prints the summary (hearts, rupees, Maiamai found / on hand, cleared flag from `SaveCommon.bin` `0x08`, external, unchecked).
 - With `--rom` (a decrypted European ROM, as `tools/extract_code.py` takes), it reads the RomFS (as `tools/event_catalog.py` does) and the `code.bin` (as `extract_code.py` does). It builds the same catalogue with a Python BYAML reader, maps every event flag through `ro_0069BC52` from that `code.bin`, and lists missing checks.
 - **No partial answers:** without `--rom`, it prints only the save summary and says that check lists need the ROM. An extracted RomFS alone is not enough, because the remap table lives in `code.bin` (ExeFS).
 - Never writes.
@@ -187,7 +187,7 @@ save_inspect.py SAVE_DIR [--slot N] [--rom ROM.3ds] [--json] [--missing]
   - Layout: the panel rectangle is non-empty in COMPACT and in a 600 dp HANDHELD layout.
   - **No ROM data and no player saves are committed.**
 - **ROM-backed check** (local, not CI). On the EU ROM the catalogue must give:
-  - 100 Maiamai, 22 weather vanes, 55 fissures (54 + 1 story fissure, flag 390 → bit 353), 10 heart containers, 21 placed heart-piece objects with 20 distinct flags;
+  - 100 Maiamai, 22 weather vanes, 55 fissures (the oracle lists 54; the 55th, FieldLight1 UNQ 34 with flag 390 → bit 353, is probably a story fissure), 10 heart containers, 21 placed heart-piece objects with 20 distinct flags;
   - chest totals logged.
 
   The C catalogue and the Python tool must agree exactly.
@@ -240,6 +240,7 @@ This repository is MIT (`LICENSE`).
 5. **Second fissure flag `ARG[7]`, heart piece flag 990 placed twice, and which map region each `KST` group is.** None of these block v1.
 6. **The course and scene → `loc_name_*` mapping**, for Q8.
 7. **The pending-scene field** of the scene manager, for the `Loading…` state in 5.2.
+8. **Byte `0x1600` on disk.** Confirm it with a real never-started slot's file before 5.2 relies on it (the notes mark it inferred on disk).
 
 ## 11. Plan
 
@@ -267,3 +268,8 @@ Cross-family review by Google Gemini 4 Neon (thought level high), 2026-12-12, on
 | T6 | Live roots are derivable; `dbg_guest_ptr` is static; slot choice and `0x1600` missing; cache invalidation on save-state load | Roots, `static`: Confirmed. Slot choice: Partial (the title has no chosen slot yet). Cache invalidation: Refuted: the catalogue depends only on the ROM, and loading a state closes the menu | Section 3 roots; 10.2 narrowed; `albw_guest_ptr`; 5.2 slot picker with the `0x1600` rule; toast statics reset on a load |
 | T7 | Licensing provenance contradicts section 8; add a clean-room rule and the missing decisions | Partial: the docs disagreed with each other (the notes cited vitalya for offsets and used randomizer names), but every offset is confirmable in the decomp, and the descriptions were ours. The repository is MIT | Section 8 rewritten; clean-room rule; Q7–Q10; the notes now cite the decomp |
 | — | Line citations | Confirmed: `platform.c:3438/3456`, `ui_layout.c:419-444`, `debugtools.c:85-123`, `menu.c:1362-1363` | Fixed |
+
+**Consistency pass on rev 2** (a Claude Opus 5.5 critic, same family as the author, read-only).
+Applied: the backup citation is `menu.c:424-430`; the `native/platform` build includes
+`PLATFORM_SRC` files; the 55th fissure is *probably* a story fissure; the `SaveCommon.bin`
+cleared flag is marked external; section 10 item 8 (confirm byte `0x1600` on disk).

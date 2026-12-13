@@ -327,10 +327,10 @@ Non-goals:
   arises.
 
   `texpack.c` opens each PNG by path the first time the game uploads that texture. So a running
-  game keeps needing the generation it resolved at start, until it exits. **No generation is
-  moved or deleted while any game is running** (the session lock, 5.5.4). Update, switch and
-  remove only change `active`; the start-up sweep retires the rest when no other copy of the game
-  runs.
+  game keeps needing the generation it resolved at start, until it exits. **No generation a
+  game could have resolved is moved or deleted while any game is running** (the session lock,
+  5.5.4). Update, switch and remove only change `active`; the start-up sweep unmarks the rest
+  when no other copy of the game runs, and a background worker deletes the unmarked trees.
 
   **The two roots must not overlap.** Before any write or sweep, the manager resolves the managed
   root and every hand path (`ALBW_TEXTURE_PACK`, `texture-pack`) to their final paths:
@@ -515,7 +515,7 @@ Who runs it:
 | Download (Phase 2) | outer `ALBW.exe`, worker thread, WinHTTP | AppRun background job, `curl` | `run.sh` background job (same script) | Phase 3 |
 | Verify + install | outer `ALBW.exe` worker (has zlib) | game worker thread (`-lz`) | game worker thread | game worker thread |
 | Import (Phase 1) | outer `ALBW.exe` worker, file picker included | game worker thread | game worker thread | game worker thread (`incoming/`) |
-| Start-up sweep | outer `ALBW.exe`, before it starts the game | the game, before `texpack.c` resolves | the game | the game |
+| Start-up sweep | outer `ALBW.exe` before it starts the game, or the loader's `main` when no launcher runs | the game, before `texpack.c` resolves | the game | the game |
 
 The Windows game ELF can't stream raw deflate: the loader gives it only `compress2` /
 `uncompress`, and `uncompress` needs a zlib-wrapped stream and the whole entry in memory (gap 3).
@@ -543,8 +543,8 @@ The #115 pattern, extended:
   - `op=scan` asks for the import candidates (5.5.2). It is Windows only: the Downloads known
     folder (`SHGetKnownFolderPath`) is not among the game ELF's imports, so `ALBW.exe` scans. On
     Linux and Android the game scans itself.
-  - `op=pick` (Windows only) asks `ALBW.exe` to show a native file picker (`GetOpenFileNameW`,
-    as the loader's `pick_rom` already does). It checks the chosen file like a scan candidate
+  - `op=pick` (Windows only) asks `ALBW.exe` to show a native file picker (`GetOpenFileNameW`;
+    the loader's `pick_rom` already shows a `GetOpenFileNameA` picker for the ROM). It checks the chosen file like a scan candidate
     (absolute, a regular file and not a link, `.zip`, its central directory, 6.3), adds it to
     its candidate list and answers `state=scanned` with that one candidate. The game then sends
     `op=import` as usual, so the candidate-list rule below holds for picked files too. The picker
@@ -649,7 +649,9 @@ Candidates come from the managed `incoming/` folder, the user's Downloads folder
      It writes to the handle opened in step 3.
    - **Linux:** `curl` only, **no automatic redirects.**
      - `curl -q --proto =https --max-redirs 0 --connect-timeout 10 --speed-limit 1 --speed-time 30
-       -A 'albw-native/<ver>' -D <headers> --max-filesize <bytes expected>`, with `-H 'Range: …'
+       --max-time 3600 -A 'albw-native/<ver>' -D <headers> --max-filesize <bytes expected>`
+       (`--max-time`: the same 60 min overall cap as Windows, so a trickling transfer can't hold
+       the root lock forever), with `-H 'Range: …'
        -H 'If-Range: …'` when resuming. Not `-L`, and not curl's `-C`. `<bytes expected>` is the
        remaining length on a resume, so a `200` carrying the whole file is refused from its
        `Content-Length` before its body is written.
@@ -727,7 +729,12 @@ Candidates come from the managed `incoming/` folder, the user's Downloads folder
    folder (POSIX).
 7. Rename staging → `albw4k-2.0b-1080p-<n>/`. `n` is a counter that avoids any existing name; the
    rename is on the same filesystem. Then fsync the managed root, so the new generation's
-   directory entry is durable.
+   directory entry is durable. On Windows every handle inside staging is closed first, the held
+   staging-folder handle included, because NTFS refuses to rename a folder with an open handle
+   inside it. Scanners such as Defender briefly open new files, so the rename is retried on
+   `ERROR_ACCESS_DENIED` / `ERROR_SHARING_VIOLATION` in 50 ms steps for up to 5 s, as
+   `albw_upd_fs_rename` does (with fewer tries). If it still fails, the install fails and staging
+   is left for the sweep.
 8. Commit `active`. It goes in this order, so a power loss leaves either the old or the new
    pointer, never neither:
    - Write `active.tmp.<pid>` (`O_CREAT|O_EXCL`) and fsync it.
@@ -745,18 +752,34 @@ Candidates come from the managed `incoming/` folder, the user's Downloads folder
      `texpack.c` resolves. On Windows the loader's native code takes `LockFileEx` (shared) in the
      process that runs the ELF, before the ELF starts. `.session` is opened with
      `FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE` and lives at the root, never inside a
-     generation.
+     generation. The game's request **waits** (`LOCK_SH` without `LOCK_NB`; `LockFileEx` without
+     `LOCKFILE_FAIL_IMMEDIATELY`), so a running sweep's short locked part finishes first. If
+     `.session` can't be opened or locked (an open error, `ENOLCK` on some FUSE or network
+     mounts), the game resolves no managed pack this run, logs it, and goes on to the next
+     source (section 4); it never reads `active` unlocked.
    - **The sweep** runs at start, before that process takes its own shared lock: in the game on
      Linux and Android; on Windows in the outer `ALBW.exe` before it starts the game, or in the
      loader's `main` when no launcher runs. It takes the root lock and `.session` **exclusive,
      both without waiting** (`LOCK_EX|LOCK_NB`;
-     `LockFileEx` with `LOCKFILE_FAIL_IMMEDIATELY`). If either is held, another copy of the game
-     or a job is running, and the sweep is skipped for this start. Otherwise no game can hold a
-     generation, so it deletes every generation that `active` doesn't name, plus `.staging-*`,
-     stale `active.tmp.*` and `downloads/*.range`. Then it drops both locks and the process
-     takes `.session` shared as above.
+     `LockFileEx` with `LOCKFILE_FAIL_IMMEDIATELY`). It goes on only when both requests
+     succeed. Any other result (held: another copy of the game or a job is running; or any
+     error) skips the sweep for this start. It also skips when `active` exists but can't be
+     read; junk in `active` counts as no pack. Otherwise no game can hold a generation, so it
+     **unmarks** every generation that `active` doesn't name (deletes its `albw-pack.ini`), and
+     deletes stale `active.tmp.*` and `downloads/*.range`. That is one small file per
+     generation, so the start doesn't wait for a tree delete. Then it drops both
+     locks; the process that runs the game (the same process on Linux and Android and without a
+     launcher, the child on Windows) takes `.session` shared.
+   - **The trees are deleted afterwards, in the background:** a low-priority worker (the game's
+     install worker; on Windows the `ALBW.exe` worker, or a loader thread when no launcher runs)
+     takes the root lock without waiting and deletes the unmarked folders and any `.staging-*`
+     (6.4). This is safe
+     while games run: an unmarked folder is never resolved (section 4), `active` never names
+     it, and step 7 never reuses an existing name. If the root lock is held, the worker
+     retries at a later start.
    - **Delete in place, marker first.** The sweep deletes a generation's `albw-pack.ini` first,
-     so a half-deleted folder is never a valid pack, then the rest of the tree (6.4). There is
+     so a half-deleted folder is never a valid pack, then the worker deletes the rest of the
+     tree (6.4). There is
      no rename to a `.trash-*` folder: NTFS refuses to rename a folder while any handle inside it
      is open (checked on Windows 11 NTFS during the review), which made rev 2's Windows sweep
      unable to retire anything.
@@ -765,14 +788,14 @@ Candidates come from the managed `incoming/` folder, the user's Downloads folder
      and its first PNG. The cost: while two copies of the game run, old generations wait for a
      later start. That is rare, and only disk space is lost meanwhile.
    - A Reset game on Linux is `execv` in the same process: the `O_CLOEXEC` lock is dropped and
-     taken again, so the restarted game may sweep. On Windows the restarted process starts before
-     the old one exits, so that start skips the sweep and a later one does it.
+     taken again, so the restarted game may sweep. On Windows the restarted process may start
+     before the old one has exited; then its sweep is skipped and a later start does it.
 10. Delete `<id>.zip` (download) per D10. Status `installed`.
 
 **Crash and power-loss safety:**
 
-- Before step 8, `active` still names the old pack (or nothing). The next sweep deletes the
-  `.staging-*`, or the finished-but-unpointed generation from step 7 (not `active`).
+- Before step 8, `active` still names the old pack (or nothing). The next sweep and its worker
+  delete the `.staging-*`, or the finished-but-unpointed generation from step 7 (not `active`).
 - After step 8, the new pack is complete, because its marker was synced before the rename. The
   old one is still on disk.
 - At start, the game ignores an `active` whose folder lacks a valid marker, and logs it.
@@ -818,6 +841,9 @@ Candidates come from the managed `incoming/` folder, the user's Downloads folder
   only pacing. Before Phase 1 ships, an install of the 1080p pack is run on a Steam Deck microSD
   while playing, with `ALBW_PERF` on. A throttle (a constant MB/s cap on the writes) is added
   only if that run shows frame-time spikes the idle run doesn't.
+- **The start-up sweep** only unmarks old generations under its locks; their trees are deleted
+  later by the low-priority worker (5.5.4 step 9), so a start after an update or a removal
+  doesn't wait for a 500 MB delete on a microSD card.
 - **The game's side** reads the status file at most once a second and only touches small files.
   No pack file is opened by the manager while `texpack.c` could be reading the active pack: a new
   pack goes into a new folder.
@@ -841,8 +867,8 @@ Candidates come from the managed `incoming/` folder, the user's Downloads folder
   Every generation is then unpointed, and a later start's sweep deletes them, so the running game
   keeps its textures until it quits. `incoming/` is the player's, so it is left. A hand pack is
   never touched. The "Restart" row is offered. The menu says `Removed - the files are deleted at
-  a later start` (not necessarily the next one: on Windows a Reset game skips the sweep, 5.5.4
-  step 9).
+  a later start` (not necessarily the next one: on Windows a Reset game may skip the sweep,
+  5.5.4 step 9).
 - **Off:**
   - `texture_pack off` in `layout.cfg` (menu row). Only `texpack.c init()` reads it: with it off,
     `ALBW_TEXPACK_HAND` and `active` are ignored. The Windows loader does not read it (rev 2 had
@@ -944,7 +970,8 @@ link at a destination name can't be followed.
     - Look at each child with `fstatat(…, AT_SYMLINK_NOFOLLOW)` and remove it with
       `unlinkat(parent_fd, …)`. A link is unlinked itself.
   - **Windows** (rev 3, review M4):
-    - Open each folder with `FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT` and
+    - Open each folder with `DELETE | FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES |
+      SYNCHRONIZE`, `FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT` and
       **without `FILE_SHARE_DELETE`**, check its attributes on the handle
       (`GetFileInformationByHandleEx`, `FileAttributeTagInfo`), and **keep that handle open**
       while its children are processed. Windows refuses to rename a folder while such a handle
@@ -959,6 +986,8 @@ link at a destination name can't be followed.
       needs Windows 10 1709 or later, and this port supports all of Windows 10. A read-only file
       first has `FILE_ATTRIBUTE_READONLY` cleared on its handle (`FileBasicInfo`), as the updater
       already does. Each child handle is closed before its parent folder is deleted. A folder
+      is enumerated and finally deleted through its own held handle, because a second open
+      asking for `DELETE` would fail with a sharing violation against it. A folder
       that is still not empty (`ERROR_DIR_NOT_EMPTY`) is left for a later sweep.
     - **What this does not cover:** Win32 has no parent-relative open (`CreateFileW` takes a
       path; only the native `NtCreateFile` takes a root handle). The held handles stop renames,
@@ -1073,7 +1102,7 @@ binaries are needed.
 - **Install atomicity:** fault injection after each of steps 4 to 9 (a hook that fails the Nth
   `tpk_fs_*` call), then a "restart" (the sweep and resolution):
   - `active` names either the old complete pack or the new complete pack, never a partial one;
-  - no `.staging-*` survives the sweep, and a generation whose deletion was cut short has no
+  - no `.staging-*` survives the sweep's worker, and a generation whose deletion was cut short has no
     marker, so it is never resolved;
   - the old pack's bytes are unchanged until `active` switches.
   - The fs layer records the order of its sync and rename calls. The test asserts step 8's order:
@@ -1083,12 +1112,18 @@ binaries are needed.
   - A "game" holding `.session` shared while B is installed and `active` → generation A's
     files all stay readable at their old paths, and a second start's sweep is skipped.
   - Remove while a game holds `.session` → A stays until no game holds it.
-  - With no game running, the sweep deletes every generation `active` doesn't name, including
+  - With no game running, the sweep unmarks, and its worker deletes, every generation `active`
+    doesn't name, including
     one finished but never pointed at (a crash between steps 7 and 8).
   - Race: a sweep attempted between a game's lock and its read of `active` is skipped, so the
     game always resolves a complete generation or none.
   - The lock descriptors are `O_CLOEXEC`: after an `execv` in a test child, a sweep in the new
     image gets the lock (M2).
+  - Lock errors (injected in the fs layer): an error on the game's shared request → no managed
+    pack, `active` not read; an error on either of the sweep's requests, or an unreadable
+    `active` → nothing deleted.
+  - An unmarked generation whose tree deletion is pending (root lock held) is never resolved,
+    and the next worker run deletes it.
 - **Locking (F6, M7):** two "launchers" on one root:
   - the second download is refused while the first holds the lock;
   - Remove and the sweep refuse at once during a download (never wait), and the `.part` is
@@ -1129,6 +1164,8 @@ local-file server stub:
   `Content-Range` is checked; progress counts `.range`;
 - a `200` answering a ranged request is refused by `--max-filesize` before its body is written;
 - `op=cancel` stops the background `curl` group, keeps the `.part` and writes `canceled`;
+- `--max-time 3600` is passed; a stub that stalls past the cap makes the watcher fail, keep the
+  `.part` and release the root lock;
 - without `flock(1)` on `PATH`, the watcher refuses to download;
 - **redirects (F7):** a 3xx to an allow-listed host is followed (at most 3); a 3xx to any other host
   fails, and the stub records **zero requests** to it; `-L` is never passed;
@@ -1150,7 +1187,8 @@ local-file server stub:
 - Manual, on Windows 11 NTFS and on an exFAT USB drive as the managed root (M4): the sweep
   retires an old generation; a read-only file inside one is deleted; the `op=pick` picker comes
   to the front over a fullscreen game; a Reset game during an idle session starts a fresh
-  launcher with a working channel.
+  launcher with a working channel; with Defender real-time protection on, ten installs in a
+  row each rename staging to a generation without failing.
 
 ### 8.4 Headless (xvfb + llvmpipe, isolated `HOME` / `XDG_*` / `ALBW_*`, offline)
 
@@ -1293,3 +1331,13 @@ Windows 11 NTFS (folder renames with open handles). Rev 3 applies them.
 | M10 | Over-engineered for a low-end port; trim Phase 1 | Partial. Cut: the text catalog parser, URLs in Phase 1, the GPU-memory and Deck probe, the I/O throttle, per-generation leases and `.trash-*`, `FileDispositionInfoEx`. Kept, each with a reason in 5.1: generations plus `active`, the session lock, handle-anchored deletion, the zip checks | 5.1 trim note; 5.3, 5.4, 5.6, D3 |
 | M11 | Nits: albs licence; Ko-fi and Discord links; the loader's redundant `texture_pack off` read; the extractor's `fopen` and hard-coded cap | Licence: confirmed (`native/` GPL-3.0-or-later, `src/` and `tools/` GPL-2.0-or-later, per its README). Links: partial: Ko-fi is only on the portal, but the ALBW 4K page does link a Discord (another invite). Loader read: confirmed. Extractor: confirmed, and its cap also clamps the uncompressed budget | 2.2, 2.3, 7, D1, D13; 5.7 Off; gap 1, gap 2 and the extractor's new output mode (5.5) |
 | — | Citations in 2.4 (`count_tex_files`, the probe list, the temp-file write, the launcher's presence) | Confirmed nits | 2.4 and section 4 reworded |
+
+**Consistency pass on rev 3** (same family as the author, so not a review of record: a Claude
+Opus 5.5 critic, read-only, checked rev 3 against the code and the rulings above). Applied: curl
+`--max-time 3600` (M7's missing overall cap); the Windows folder handle's access rights, with
+enumeration and delete through the held handle (M4); step 7's Windows rename closes every handle
+inside staging and retries for scanners; the session lock's error rules (the game's shared
+request waits, any lock error means no managed pack or no sweep, an unreadable `active` means
+no sweep); the sweep only unmarks under its locks and a low-priority worker deletes the trees, so
+a start doesn't wait for a tree delete; the Windows sweep wording (a Reset game *may* skip it,
+who sweeps without a launcher); tests for each.
