@@ -231,6 +231,8 @@ static uint64_t g_draw_trace;    /* sequence hash of every draw (digest + destin
 static uint64_t g_canon_trace;   /* the same, canonical draws only (not render_replaying) */
 static unsigned g_canon_draws;
 static unsigned g_canon_zs_draws, g_replay_zs_draws;   /* draws into a framebuffer with a depth / stencil attachment */
+static GLuint g_replay_zs_tex;       /* the depth / stencil attachment of the last replay draw that had one (0 none) */
+static unsigned g_replay_live_atts;  /* replay draws into a framebuffer with a canonical (not replay-made) attachment */
 
 static int in_replay(void) { return render_replaying(); }
 
@@ -974,6 +976,13 @@ static void do_draw(uint64_t dg) {
     g_draws++;
     if (in_replay()) g_b_draws++;
     if (f && f < MAXN && g_fbo[f].depth) { if (in_replay()) g_replay_zs_draws++; else g_canon_zs_draws++; }
+    /* the replay never binds a canonical colour or depth / stencil attachment (SPEC 5.2: every attachment a twin),
+       written or not */
+    if (f && f < MAXN && in_replay()) {
+        GLuint c = g_fbo[f].color, z = g_fbo[f].depth;
+        if ((c && (c >= MAXN || !g_tex[c].replay)) || (z && (z >= MAXN || !g_tex[z].replay))) g_replay_live_atts++;
+        if (z) g_replay_zs_tex = z;   /* not the scan-out's (colour-only) draw after it */
+    }
     g_last_eff0 = tex_eff_params(G.t2d[0], 0);
     if (!f || f >= MAXN) return;
     if (g_fbo[f].color && G.cmask) tex_set_sym(g_fbo[f].color, h_mix(tex_content(g_fbo[f].color), dg));
@@ -1580,6 +1589,8 @@ static InterpStatus run_b(InterpFallback *why) {
     g_live_writes = g_replay_writes = g_b_draws = 0;
     g_hook_calls = 0;
     g_live_param_writes = 0;
+    g_replay_live_atts = 0;
+    g_replay_zs_tex = 0;
     GLuint samp0[8];
     memcpy(samp0, G.samp, sizeof samp0);
     float ga0[16][4];
@@ -1590,6 +1601,7 @@ static InterpStatus run_b(InterpFallback *why) {
     CHECK(!memcmp(ga0, G.ga, sizeof ga0));
     CHECK(vao_hash() == vao0);
     CHECK(g_live_param_writes == 0);   /* the replay never writes a parameter of an object canonical uses */
+    CHECK(g_replay_live_atts == 0);    /* nor draws into a framebuffer with a canonical attachment */
     /* nor changes a unit's sampler binding: each is put back exactly (canonical binds none; a foreign one stays) */
     for (int u = 0; u < 8; u++) CHECK(G.samp[u] == samp0[u]);
     return s;
@@ -2282,7 +2294,12 @@ static void test_depth_untested(void) {
     CHECK(g_live_writes == 0);
     CHECK(tex_content(render_replay_disp_tex(0)) == top);
     CHECK(g_replay_zs_draws == 1);   /* the same framebuffer configuration as the canonical draw's */
-    CHECK(render_debug_twin_tex((uintptr_t)g_depth, 1) != 0);   /* a replay-owned twin, never the canonical depth */
+    /* and that attachment is g_depth's replay-owned twin, never the canonical depth texture (a twin of it may already
+       exist from an earlier test: the draw's own attachment is compared) */
+    unsigned zc = 0;
+    render_debug_surface_fbo((uintptr_t)g_depth, 1, &zc);
+    CHECK(g_replay_zs_tex != 0 && g_replay_zs_tex < MAXN && g_tex[g_replay_zs_tex].replay);
+    CHECK(g_replay_zs_tex == render_debug_twin_tex((uintptr_t)g_depth, 1) && g_replay_zs_tex != zc);
     render_frame_end();
 }
 
