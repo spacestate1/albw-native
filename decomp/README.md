@@ -70,6 +70,44 @@ swapped). These gates are compile-, link- and calling-convention checks:
 they do not prove a match behaves like the game, and no snapshot function was run against the
 original.
 
+The 55 `c84a86aa` (2026-12-13) matches replace the Ghidra versions of functions that had no matched
+source here. Upstream has 204 new single-file `honest` sources for such functions, and they were
+sorted as follows:
+- `0012C790` is not taken, because four Ghidra rows list it.
+- 129 fail the gates above:
+  - 26 do not compile;
+  - 58 call names that nothing defines;
+  - 15 use C++ vtables or typeinfo that the game data does not define, which would link as
+    zero-filled tripwire data;
+  - 11 bind no `func_<ADDR>`;
+  - 18 fail `tools/matched_abi.py`;
+  - one returns a float from a TU-local function that the link's x87 repair cannot reach.
+- 12 more were left out after two independent reviews against the EU ARM:
+  - five make private copies of the game's `SafeString` vtable or `sead` RTTI statics;
+  - one carries TU-local copies of six other game functions;
+  - one divides where the ARM multiplies by the reciprocal (1 ulp off);
+  - two call a float-returning function declared `void`, which only the link's x87 repair fixes;
+  - one converts a float to `u32` without the ARM's saturation;
+  - two are overridden in `native/` anyway.
+- 7 more passed both reviews but keep their Ghidra versions: `0012E878`, `002BFF00`, `002C0174`,
+  `002C020C`, `0045FFD4`, `00405810` and `0041E2D8`. The controller-menu, item-strip and Arabic
+  code (#133) tests, wraps or calls them as their Ghidra versions. One of them, `00405810`, has a
+  Ghidra version that drops the two float arguments (s0 / s1) of a virtual call, which the matched
+  source passes; that fix waits until the import can be checked against the #133 wrapper.
+
+Both reviewers judged each of the 55 to behave like the ARM on i386, except that `0044B264`'s
+float-to-int conversion differs for NaN or out-of-range (|x| >= 2^31) positions. A cross-family
+review found two more edge cases:
+- `0040C73C` tests its `bool` enable byte (+0x5E) for 1, where the ARM tests for nonzero; the game
+  only stores 0 or 1 there (`0040C694`, `0040CA14`).
+- `0022E3B4` reads its callee `0058A8F0` as a word, and so did the Ghidra version it replaces; the
+  `0058A8F0` adapter (below) covers both.
+
+27 of the 55 are layout-critical on x86-64, and their retired Ghidra texts are bundled in
+`ghidra_alt/`. `boolret.txt` gains an adapter for `0052E2B8`, which the link does not detect:
+`setne %al; orb 0x3(%esp), %al` leaves the upper bits of `%eax` from a call result, whereas the ARM
+returns 0 or 1.
+
 Also from `10a229df`:
 
 - the 15 switch-case fragments upstream removed from its function table (`shared/not_starts.txt`)
@@ -108,47 +146,9 @@ spelling, `00261694` moves the game's guard and buffer into a function-local sta
 by itself: `0058A8F0` and its twin `0052F7F4` (the same code, reading `+0x48C` instead of `+0x410`).
 On their `m10 < 0` path they return `setae %al` with a game pointer in the upper bits of `%eax`, and
 their last path ends `andl $0x1, %eax`, which the machine-code check does not accept. The ARM
-returns 0 or 1. 165 Ghidra texts, 16 `native/compilefix` rewrites and the imported `0022E3B4` (below)
-declare `0058A8F0` as a word, and `0052F7F4`'s result is tested as a whole register by two Ghidra
-texts (`00302CC0`, `003320F4`) and four matched sources (`00137394`, `003043B4`, `003323DC`,
-`0030585C`).
-
-The 55 `c84a86aa` matches replace the Ghidra versions of functions that had no matched source here.
-Upstream has 204 new single-file `honest` sources for such functions, and they were sorted as follows:
-- `0012C790` is not taken, because four Ghidra rows list it.
-- 129 fail the gates above:
-  - 26 do not compile;
-  - 58 call names that nothing defines;
-  - 15 use C++ vtables or typeinfo that the game data does not define, which would link as
-    zero-filled tripwire data;
-  - 11 bind no `func_<ADDR>`;
-  - 18 fail `tools/matched_abi.py`;
-  - one returns a float from a TU-local function that the link's x87 repair cannot reach.
-- 12 more were left out after two independent reviews against the EU ARM:
-  - five make private copies of the game's `SafeString` vtable or `sead` RTTI statics;
-  - one carries TU-local copies of six other game functions;
-  - one divides where the ARM multiplies by the reciprocal (1 ulp off);
-  - two call a float-returning function declared `void`, which only the link's x87 repair fixes;
-  - one converts a float to `u32` without the ARM's saturation;
-  - two are overridden in `native/` anyway.
-- 7 more passed both reviews but keep their Ghidra versions: `0012E878`, `002BFF00`, `002C0174`,
-  `002C020C`, `0045FFD4`, `00405810` and `0041E2D8`. The controller-menu, item-strip and Arabic
-  code (#133) tests, wraps or calls them as their Ghidra versions. One of them, `00405810`, has a
-  Ghidra version that drops the two float arguments (s0 / s1) of a virtual call, which the matched
-  source passes; that fix waits until the import can be checked against the #133 wrapper.
-
-Both reviewers judged each of the 55 to behave like the ARM on i386, except that `0044B264`'s
-float-to-int conversion differs for NaN or out-of-range (|x| >= 2^31) positions. A cross-family
-review found two more edge cases:
-- `0040C73C` tests its `bool` enable byte (+0x5E) for 1, where the ARM tests for nonzero; the game
-  only stores 0 or 1 there (`0040C694`, `0040CA14`).
-- `0022E3B4` reads its callee `0058A8F0` as a word, and so did the Ghidra version it replaces; the
-  `0058A8F0` adapter above covers both.
-
-27 of the 55 are layout-critical on x86-64, and their retired Ghidra texts are bundled in
-`ghidra_alt/`. `boolret.txt` gains an adapter for `0052E2B8`, which the link does not detect:
-`setne %al; orb 0x3(%esp), %al` leaves the upper bits of `%eax` from a call result, whereas the ARM
-returns 0 or 1.
+returns 0 or 1. The Ghidra texts and `native/compilefix` rewrites that call `0058A8F0` declare it
+`int`, and `0052F7F4`'s result is tested as a whole register by two Ghidra texts (`00302CC0`,
+`003320F4`) and four matched sources (`00137394`, `003043B4`, `003323DC`, `0030585C`).
 
 ## 64-bit layout (`ghidra_alt/`, GitHub #64)
 
