@@ -2182,20 +2182,41 @@ static void plat_layout_cursor(int which) {
 /* ALBW_MKDIRS_BLOCK_BEGIN: plat_mkdirs up to ALBW_MKDIRS_BLOCK_END builds on its own (mkdirs_test.c) */
 /* mkdir -p without a shell: every level of dir, then a check that it is a folder. Each mkdir's error is
  * ignored ("exists" reads differently through the Windows loader); stat decides. Not system("mkdir -p"):
- * a quote in the path broke it, and the Windows loader had to parse that exact command. 0 = ok. */
+ * a quote in the path broke it, and the Windows loader had to parse that exact command. 0 = ok.
+ * '\\' separates and a bare drive ("C:") is skipped only in the Windows build: on POSIX both ':' and '\\'
+ * are ordinary name bytes. Mode 0777: the umask decides, as it did for mkdir -p. */
+#ifdef ALBW_WINDOWS
+#define PLAT_DIRSEP(c) ((c) == '/' || (c) == '\\')
+#else
+#define PLAT_DIRSEP(c) ((c) == '/')
+#endif
 static int plat_mkdirs(const char *dir) {
     char d[600];
     if (snprintf(d, sizeof d, "%s", dir) >= (int)sizeof d || !d[0]) return -1;
     for (char *p = d + 1; *p; p++)
-        if (*p == '/' || *p == '\\') {
+        if (PLAT_DIRSEP(*p)) {
             char c = *p;
             *p = 0;
-            if (p[-1] != ':') (void)mkdir(d, 0755);   /* not a bare drive ("C:") */
+#ifdef ALBW_WINDOWS
+            if (!(p == d + 2 && d[1] == ':'))   /* not a bare drive ("C:") */
+#endif
+                (void)mkdir(d, 0777);
             *p = c;
         }
-    (void)mkdir(d, 0755);
+    (void)mkdir(d, 0777);
     struct stat st;
-    return stat(d, &st) == 0 && S_ISDIR(st.st_mode) ? 0 : -1;
+    /* EOVERFLOW: it is there, but the 32-bit build's stat cannot report a 64-bit inode number (XFS inode64);
+       opening the screenshot file decides */
+    if (stat(d, &st) != 0) return errno == EOVERFLOW ? 0 : -1;
+    return S_ISDIR(st.st_mode) ? 0 : -1;
+}
+
+/* the screenshot folder: $XDG_DATA_HOME/albw-port/screenshots, else ~/.local/share/albw-port/screenshots.
+   0 = ok, -1 = it does not fit in n (an error, not a cut-off folder) */
+static int plat_shot_dir(char *dir, size_t n, const char *xdg, const char *home) {
+    int len = xdg && *xdg ? snprintf(dir, n, "%s/albw-port/screenshots", xdg)
+                          : snprintf(dir, n, "%s/.local/share/albw-port/screenshots", home ? home : ".");
+    return len < 0 || (size_t)len >= n ? -1 : 0;
 }
 /* ALBW_MKDIRS_BLOCK_END */
 
@@ -2205,9 +2226,7 @@ static int plat_mkdirs(const char *dir) {
 static int __attribute__((noinline)) plat_screenshot_now(void) {
     const char *home = getenv("HOME"), *xdg = getenv("XDG_DATA_HOME");
     char dir[600];
-    if (xdg && *xdg) snprintf(dir, sizeof dir, "%s/albw-port/screenshots", xdg);
-    else snprintf(dir, sizeof dir, "%s/.local/share/albw-port/screenshots", home ? home : ".");
-    if (plat_mkdirs(dir)) return 0;
+    if (plat_shot_dir(dir, sizeof dir, xdg, home) || plat_mkdirs(dir)) return 0;
     time_t now = time(NULL);
     struct tm tmv;
     localtime_r(&now, &tmv);
