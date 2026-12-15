@@ -1,24 +1,29 @@
 /* UI reachability baseline for the Android on-screen controls (docs/testing/UI-BASELINE.md, section 2; AGENTS.md section 9).
  *
  * Runs the real vpad.c (layout, hit test, Back key) and layout.c over phones, tablets and foldables, in both
- * orientations, in every screen mode a player can pick: each layout preset (with swap), widescreen,
- * single-screen with either screen up, the R3 bottom menu open, a second display, and controls hidden.
+ * orientations, in every screen mode a player can pick: each layout preset (with swap; Custom with its starting
+ * rectangles), widescreen, single-screen with either screen up, the R3 bottom menu open, a second display, and
+ * controls hidden.
  *
  * For every case, each key control must be reachable by touch:
  *   R1  every control is there: L R A B X Y SELECT START MENU and the circle pad; SCREEN in single-screen
  *       landscape without a second display (else the bottom screen is out of reach without a controller)
  *   R2  a finger on a control's centre gets that control: not another control, and not the stylus (vp_hit
- *       tries the bottom screen first, so a control drawn over the bottom screen cannot be pressed)
+ *       tries the bottom screen first, so a control drawn over the bottom screen cannot be pressed); and the tap,
+ *       sent through vpad_event, gives the input its label promises (expect[]) and nothing else
  *   R3  the circle pad's centre gets the pad
  *   R4  every control lies inside the window
- *   R5  every control is big enough for a thumb: its touch area (with vp_hit's forgiving edge) at least
- *       4.5% of the window's short side each way
+ *   R5  every control is big enough for a thumb: its touch area, measured through vp_hit across its centre
+ *       (the forgiving edge, the circle pad and nearer buttons included) and inside the window, at least 4.5% of
+ *       the window's short side each way
  *   R6  the bottom screen, when shown, still takes a finger as the stylus at its centre
- *   R7  portrait (both screens above the controls): no control over either screen
+ *   R7  portrait (both screens above the controls): no button over either screen (the circle pad: R2 / R3)
  *   R8  controls hidden (Off, Auto with a controller, ALBW_VPAD=0): no controls, and Back still opens the menu
  *
  * Known gaps (known[] below; docs/testing/UI-BASELINE.md section 2.3) are reported but do not fail the test, so
- * any new break does. A known gap that no longer occurs fails it too: take it off the list when it is fixed.
+ * any new break does. A gap covers only the findings that name one of its listed controls (or what took the
+ * finger). A known gap, or one of its listed rules, modes or controls, that no longer occurs fails the test too:
+ * take it off the list when it is fixed.
  *
  * UI_REACH_VERBOSE=1 prints every case. Built like vpad_test.c (run_host_tests.sh). */
 #include "vpad_shim.inc"
@@ -30,15 +35,19 @@ static const char *t_size, *t_mode;   /* the case: size name; preset key, "singl
 static int t_land;
 
 /* known gaps: rule, orientation (1 landscape, 0 portrait), modes (space-separated, NULL = any), size (NULL =
- * any), why. Keep in step with UI-BASELINE.md 2.3. */
-static const struct { const char *rules; int land; const char *modes, *size, *why; } known[] = {
-    {"R2 R3", 1, "side_by_side large_top pip bottom_only", NULL,
+ * any), what (space-separated words, one of which the finding names: the controls or what took the finger;
+ * NULL = any), why. Keep in step with UI-BASELINE.md 2.3. */
+static const struct { const char *rules; int land; const char *modes, *size, *what, *why; } known[] = {
+    {"R2 R3", 1, "side_by_side large_top pip bottom_only", NULL, "(stylus)",
      "K1: landscape presets that fill the width put controls over the bottom screen, where a finger is the "
      "stylus (Back still opens the menu)"},
-    {"R5", 0, NULL, "fold inner",
+    {"R5", 0, NULL, "fold inner", "SELECT START",
      "K2: foldable inner screen, portrait: SELECT / START a little short"},
 };
 static int known_hits[sizeof known / sizeof known[0]];
+/* each word of a gap's rules, modes and what must recur on its own, so a partly fixed gap shows: bit i of
+ * known_seen[k][0..2] = word i of rules / modes / what matched a finding */
+static unsigned known_seen[sizeof known / sizeof known[0]][3];
 
 static int word_in(const char *list, const char *w) {
     size_t n = strlen(w);
@@ -46,16 +55,42 @@ static int word_in(const char *list, const char *w) {
         if ((p == list || p[-1] == ' ') && (p[n] == ' ' || p[n] == 0)) return 1;
     return 0;
 }
-static int known_gap(const char *rule) {
-    for (size_t k = 0; k < sizeof known / sizeof known[0]; k++)
-        if (word_in(known[k].rules, rule) && known[k].land == t_land &&
-            (!known[k].modes || word_in(known[k].modes, t_mode)) && (!known[k].size || !strcmp(known[k].size, t_size)))
+/* the bits of list's words (space-separated) that are words of text; list NULL: bit 0 */
+static unsigned words_in(const char *text, const char *list) {
+    if (!list) return 1;
+    unsigned bits = 0;
+    char w[32];
+    int i = 0;
+    for (const char *p = list + strspn(list, " "); *p; p += strspn(p, " "), i++) {
+        size_t n = strcspn(p, " ");
+        if (n < sizeof w) {
+            memcpy(w, p, n), w[n] = 0;
+            if (word_in(text, w)) bits |= 1u << i;
+        }
+        p += n;
+    }
+    return bits;
+}
+static int nwords(const char *list) {
+    int n = 0;
+    for (const char *p = list ? list + strspn(list, " ") : ""; *p; p += strspn(p, " "), n++) p += strcspn(p, " ");
+    return list ? n : 1;
+}
+/* msg: the finding, rule first */
+static int known_gap(const char *rule, const char *msg) {
+    for (size_t k = 0; k < sizeof known / sizeof known[0]; k++) {
+        unsigned r = words_in(rule, known[k].rules), m = words_in(t_mode, known[k].modes),
+                 w = words_in(msg, known[k].what);
+        if (r && known[k].land == t_land && m && (!known[k].size || !strcmp(known[k].size, t_size)) && w) {
+            known_seen[k][0] |= r, known_seen[k][1] |= m, known_seen[k][2] |= w;
             return (int)k;
+        }
+    }
     return -1;
 }
 /* FAIL("Rn ...", ...): the rule is the message's first word */
 #define FAIL(...) do { char m_[256]; snprintf(m_, sizeof m_, __VA_ARGS__); char r_[4] = {m_[0], m_[1], 0}; \
-        int k_ = known_gap(r_); \
+        int k_ = known_gap(r_, m_); \
         if (k_ >= 0) { known_hits[k_]++; if (getenv("UI_REACH_VERBOSE")) printf("known K%d [%s] %s\n", k_ + 1, t_case, m_); } \
         else { fprintf(stderr, "ui_reach_test: [%s] %s\n", t_case, m_); failures++; } } while (0)
 
@@ -70,6 +105,46 @@ static const char *hit_name(int h) {
     if (h == VP_STYLUS) return "the bottom screen (stylus)";
     if (h >= 0 && h < vp_nbtn) return vp_btn[h].label;
     return "nothing";
+}
+
+/* what each control must send: a game key, or the MENU / SCREEN action */
+static const struct { const char *label; uint32_t key; int act; } expect[] = {
+    {"L", KEY_L, VP_GAME},         {"R", KEY_R, VP_GAME},           {"A", KEY_A, VP_GAME},
+    {"B", KEY_B, VP_GAME},         {"X", KEY_X, VP_GAME},           {"Y", KEY_Y, VP_GAME},
+    {"SELECT", KEY_SELECT, VP_GAME}, {"START", KEY_START, VP_GAME}, {"MENU", 0, VP_MENU},
+    {"SCREEN", 0, VP_SCREEN},
+};
+
+/* a finger down and up on (x, y) through vpad_event, as SDL sends it: what the game and the platform got */
+static void tap(float x, float y, uint32_t *keys, int *menu, int *screen) {
+    SDL_Event e;
+    memset(&e, 0, sizeof e);
+    e.tfinger.type = SDL_EVENT_FINGER_DOWN;
+    e.tfinger.fingerID = 77;
+    e.tfinger.x = x / (float)vp_ww, e.tfinger.y = y / (float)vp_wh;
+    vpad_menu_tap(), vpad_screen_tap();
+    vpad_event(&e);
+    *keys = vpad_keys(), *menu = vpad_menu_tap(), *screen = vpad_screen_tap();
+    e.tfinger.type = SDL_EVENT_FINGER_UP;
+    vpad_event(&e);
+}
+
+/* a finger at (x, y) d pixels along (dx, dy) is inside the window and gets control i */
+static int gets(int i, float x, float y, float dx, float dy, float d) {
+    x += d * dx, y += d * dy;
+    return x >= 0 && x < t_ww && y >= 0 && y < t_wh && vp_hit(x, y, 0) == i;
+}
+/* how far from (x, y) a finger still gets control i, going (dx, dy): half-pixel steps, then the edge to 0.01 px */
+static float reach(int i, float x, float y, float dx, float dy) {
+    float d = 0;
+    while (d < 4096 && gets(i, x, y, dx, dy, d + 0.5f)) d += 0.5f;
+    float lo = d, hi = d + 0.5f;
+    while (hi - lo > 0.01f) {
+        float mid = (lo + hi) / 2;
+        if (gets(i, x, y, dx, dy, mid)) lo = mid;
+        else hi = mid;
+    }
+    return lo;
 }
 
 static int overlaps(float x, float y, float w, float h, const LayoutRect *r) {
@@ -91,13 +166,26 @@ static void check_reach(int want_screen) {
         const VBtn *b = &vp_btn[i];
         int h = vp_hit(b->x, b->y, 1);
         if (h != i) FAIL("R2 a finger on %s gets %s", b->label, hit_name(h));
+        else {   /* the tap itself, through vpad_event: the input the label promises, and only that */
+            size_t e = 0;
+            while (e < sizeof expect / sizeof expect[0] && strcmp(expect[e].label, b->label)) e++;
+            uint32_t keys;
+            int menu, screen;
+            tap(b->x, b->y, &keys, &menu, &screen);
+            if (e == sizeof expect / sizeof expect[0])
+                FAIL("R2 %s is a control the test does not know: add it to expect[]", b->label);
+            else if (keys != expect[e].key || menu != (expect[e].act == VP_MENU) || screen != (expect[e].act == VP_SCREEN))
+                FAIL("R2 a tap on %s sends keys %#x%s%s", b->label, keys, menu ? " + MENU" : "", screen ? " + SCREEN" : "");
+        }
         float x0 = b->x - b->w / 2, y0 = b->y - b->h / 2;
         if (x0 < -0.5f || y0 < -0.5f || x0 + b->w > t_ww + 0.5f || y0 + b->h > t_wh + 0.5f)
             FAIL("R4 %s is partly outside the window (%.0f,%.0f %.0fx%.0f)", b->label, x0, y0, b->w, b->h);
-        float slack = (b->round ? b->w : fminf(b->w, b->h)) * 0.35f;   /* as vp_hit */
-        if (b->w + 2 * slack < minpx || b->h + 2 * slack < minpx)
-            FAIL("R5 %s is too small: touch area %.0fx%.0f px (at least %.0f)", b->label, b->w + 2 * slack,
-                 b->h + 2 * slack, minpx);
+        /* the touch area through vp_hit itself (its forgiving edge, the circle pad and nearer buttons), across
+         * the centre each way, inside the window */
+        float tw = reach(i, b->x, b->y, -1, 0) + reach(i, b->x, b->y, 1, 0),
+              th = reach(i, b->x, b->y, 0, -1) + reach(i, b->x, b->y, 0, 1);
+        if (tw < minpx || th < minpx)
+            FAIL("R5 %s is too small: touch area %.1fx%.1f px (at least %.1f)", b->label, tw, th, minpx);
         if (vp_portrait && !t_s2)
             for (int s = 0; s < 2; s++)
                 if (g_layout.visible[s] && overlaps(x0, y0, b->w, b->h, &g_layout.r[s]))
@@ -144,8 +232,9 @@ int main(void) {
         {1024, 768, "4:3 small"},       {2048, 1536, "4:3 tablet"},   {1280, 800, "16:10"},
         {2560, 1600, "16:10 tablet"},   {1920, 1200, "16:10 1200p"},  {1080, 1080, "square"},
     };
+    /* Custom with the rectangles it starts with (layout_defaults); a player's own rectangles are not covered */
     static const int presets[] = {LAYOUT_DEFAULT, LAYOUT_SIDE_BY_SIDE, LAYOUT_LARGE_TOP, LAYOUT_PIP,
-                                  LAYOUT_TOP_ONLY, LAYOUT_BOTTOM_ONLY};
+                                  LAYOUT_TOP_ONLY, LAYOUT_BOTTOM_ONLY, LAYOUT_CUSTOM};
     unsetenv("ALBW_VPAD");
     for (size_t n = 0; n < sizeof sizes / sizeof sizes[0]; n++) {
         for (int turn = 0; turn < 2; turn++) {
@@ -208,6 +297,16 @@ int main(void) {
         }
     }
     for (size_t k = 0; k < sizeof known / sizeof known[0]; k++) {
+        static const char *const part[3] = {"rule", "mode", "control"};
+        for (int j = 0; j < 3 && known_hits[k]; j++) {
+            const char *list = j == 0 ? known[k].rules : j == 1 ? known[k].modes : known[k].what;
+            int n = nwords(list);
+            if (known_seen[k][j] != (n >= 32 ? ~0u : (1u << n) - 1)) {
+                fprintf(stderr, "ui_reach_test: known gap K%zu: a listed %s (%s) no longer occurs: take it off known[] "
+                                "and UI-BASELINE.md 2.3\n", k + 1, part[j], list);
+                failures++;
+            }
+        }
         if (!known_hits[k]) {
             fprintf(stderr, "ui_reach_test: known gap K%zu no longer occurs: take it off known[] and UI-BASELINE.md "
                             "2.3 (%s)\n", k + 1, known[k].why);
