@@ -40,35 +40,147 @@ def sections(src, android):
     m = re.search(r"int menu_collect_section\([^)]*\) \{.*?\n\}\n", src, re.S)
     if not m:
         sys.exit("ui_menu_check: menu_collect_section not found in menu.c")
-    out, sec, stack, depth = {}, None, [], 0
-    for line in m.group(0).splitlines():
+    # comments out first (a block comment keeps its line breaks), so a commented-out ADD is not an item
+    text = re.sub(r"/\*.*?\*/", lambda c: "\n" * c.group(0).count("\n"), m.group(0), flags=re.S)
+    text = re.sub(r"//[^\n]*", "", text)
+    # stack: one entry per open #if: plat (the ALBW_ANDROID test, or None for any other condition), active (this
+    # build compiles the branch), taken (an earlier branch was active), cond (the branch depends on more than the
+    # platform: its items count as conditional)
+    out, sec, stack, depth, pending = {}, None, [], 0, False
+    for line in text.splitlines():
         s = line.strip()
-        if s.startswith("#ifdef ALBW_ANDROID"):
-            stack.append(android); continue
-        if s.startswith("#ifndef ALBW_ANDROID"):
-            stack.append(not android); continue
-        if s.startswith("#else") and stack:
-            stack[-1] = not stack[-1]; continue
-        if s.startswith("#endif") and stack:
-            stack.pop(); continue
-        if not all(stack):
+        p = re.match(r"#\s*(ifdef|ifndef|if|elif|else|endif)\b\s*(.*)", s)
+        if p:
+            kw, arg = p.group(1), p.group(2).strip()
+            if kw in ("ifdef", "ifndef", "if"):
+                want = {("ifdef", "ALBW_ANDROID"): True, ("ifndef", "ALBW_ANDROID"): False,
+                        ("if", "defined(ALBW_ANDROID)"): True, ("if", "!defined(ALBW_ANDROID)"): False}.get((kw, arg))
+                if want is None:
+                    stack.append({"plat": None, "active": True, "taken": True, "cond": True})
+                else:
+                    act = android == want
+                    stack.append({"plat": want, "active": act, "taken": act, "cond": False})
+            elif kw == "elif" and stack:
+                e = stack[-1]
+                e["cond"] = True
+                if e["plat"] is not None:
+                    e["active"] = not e["taken"]
+                    e["taken"] = e["taken"] or e["active"]
+            elif kw == "else" and stack:
+                e = stack[-1]
+                if e["plat"] is not None:
+                    e["active"] = not e["taken"]
+                    e["taken"] = True
+            elif kw == "endif" and stack:
+                stack.pop()
+            continue
+        if not all(e["active"] for e in stack):
             continue
         c = re.match(r"case (UI_SEC_\w+):", s)
         if c:
-            sec = c.group(1); out.setdefault(sec, {}); depth = 0; continue
-        if sec is None:
+            sec = c.group(1); out.setdefault(sec, {}); depth = 0; pending = after = False; dead = False; continue
+        if sec is None or not s:
             continue
-        cond = s.startswith("if ") or s.startswith("if(") or s.startswith("for ") or depth > 0
-        for it in re.findall(r"ADD\((MI_\w+)", s):
-            out[sec].setdefault(it, cond)
-            out[sec][it] = out[sec][it] and cond   # unconditional anywhere wins
-        depth += s.count("{") - s.count("}")
-        if depth < 0:
-            depth = 0
+        # statements: split at ';' outside parentheses (a for header keeps its own)
+        stmts, cur, par = [], "", 0
+        for ch in s:
+            par += (ch == "(") - (ch == ")")
+            cur += ch
+            if ch == ";" and par == 0:
+                stmts.append(cur); cur = ""
+        if cur.strip():
+            stmts.append(cur)
+        for st in stmts:
+            t = st.strip().lstrip("{}").strip()
+            control = re.match(r"(if|else|for|while)\b", t)
+            cond = bool(control) or pending or after or depth > 0 or any(e["cond"] for e in stack)
+            if not dead:
+                for a in re.finditer(r"ADD\(([^()]*(?:\([^()]*\)[^()]*)*)\)", t):
+                    for it in re.findall(r"MI_\w+", a.group(1)):
+                        ic = cond or "?" in a.group(1)
+                        out[sec].setdefault(it, ic)
+                        out[sec][it] = out[sec][it] and ic   # unconditional anywhere wins
+            if re.search(r"\b(break|return)\b", t):   # leaves the case: unconditionally, later items are dead
+                if cond:
+                    after = True
+                else:
+                    dead = True
+            end = st.rstrip()
+            if control and not end.endswith((";", "{", "}")):
+                pending = True    # a brace-less if / else / for: the next statement depends on it
+            elif pending and not end.endswith((";", "{", "}")):
+                pass              # the condition goes on over another line
+            else:
+                pending = False
+            depth += st.count("{") - st.count("}")
+            if depth < 0:
+                depth = 0
     return out
 
 
+def bound(table, act):
+    """The default for act in a KEYS / PAD table body binds at least one input (input.c in_parse_bind: an empty
+    string, "none" or NULL binds nothing, and empty alternatives are skipped)."""
+    b = re.findall(r"\[" + act + r'\]\s*=\s*(?:"([^"]*)"|NULL|0)', table)
+    if not b or b[-1].strip().lower() == "none":   # C: the last initializer of an element wins
+        return False
+    return any(alt.strip() for alt in b[-1].split(","))
+
+
+def self_test():
+    """The parser against small menu_collect_section bodies: each hides an item behind a condition it must see."""
+    def body(text):
+        return "int menu_collect_section(int sec, int *out, int max_n) {\n    switch (sec) {\n    case UI_SEC_X:\n" + \
+            text + "        break;\n    }\n}\n"
+    cases = [   # (name, body, android, item, expected: None = absent, True = conditional, False = unconditional)
+        ("plain", "        ADD(MI_A); ADD(MI_B);\n", False, "MI_B", False),
+        ("same-line if", "        if (g_x) ADD(MI_A);\n", False, "MI_A", True),
+        ("if on the line before", "        if (g_x)\n            ADD(MI_A);\n        ADD(MI_B);\n", False, "MI_A", True),
+        ("statement after a brace-less if", "        if (g_x)\n            ADD(MI_A);\n        ADD(MI_B);\n", False, "MI_B", False),
+        ("else on its own line", "        if (g_x) ADD(MI_A);\n        else\n            ADD(MI_B);\n", False, "MI_B", True),
+        ("else with the item", "        if (g_x) ADD(MI_A);\n        else ADD(MI_B);\n", False, "MI_B", True),
+        ("#if 0", "#if 0\n        ADD(MI_A);\n#endif\n", False, "MI_A", True),
+        ("other #ifdef", "#ifdef _WIN32\n        ADD(MI_A);\n#endif\n", False, "MI_A", True),
+        ("other #ifdef nested in Android, desktop",
+         "#ifdef ALBW_ANDROID\n#ifdef FOO\n        ADD(MI_A);\n#endif\n        ADD(MI_B);\n#endif\n", False, "MI_B", None),
+        ("other #ifdef nested in Android, android",
+         "#ifdef ALBW_ANDROID\n#ifdef FOO\n        ADD(MI_A);\n#endif\n        ADD(MI_B);\n#endif\n", True, "MI_B", False),
+        ("#if defined(ALBW_ANDROID)", "#if defined(ALBW_ANDROID)\n        ADD(MI_A);\n#endif\n", False, "MI_A", None),
+        ("#ifndef ... #else", "#ifndef ALBW_ANDROID\n        ADD(MI_A);\n#else\n        ADD(MI_B);\n#endif\n", True, "MI_B", False),
+        ("braced if block", "        if (g_x) {\n            ADD(MI_A);\n        }\n        ADD(MI_B);\n", False, "MI_A", True),
+        ("after a braced if block", "        if (g_x) {\n            ADD(MI_A);\n        }\n        ADD(MI_B);\n", False, "MI_B", False),
+        ("commented out", "        // ADD(MI_A);\n", False, "MI_A", None),
+        ("commented out after code", "        ADD(MI_B); // ADD(MI_A);\n", False, "MI_A", None),
+        ("block comment", "        /* ADD(MI_A);\n           ADD(MI_B); */\n", False, "MI_B", None),
+        ("inline block comment", "        ADD(MI_B); /* ADD(MI_A); */\n", False, "MI_A", None),
+        ("comment ending a brace-less if", "        if (g_x) // why\n            ADD(MI_A);\n", False, "MI_A", True),
+        ("if in mid-line", "        ADD(MI_B); if (g_x) ADD(MI_A);\n", False, "MI_A", True),
+        ("before an if in mid-line", "        ADD(MI_B); if (g_x) ADD(MI_A);\n", False, "MI_B", False),
+        ("ternary", "        ADD(g_x ? MI_A : MI_B);\n", False, "MI_A", True),
+        ("after a conditional break", "        if (g_x) break;\n        ADD(MI_A);\n", False, "MI_A", True),
+        ("after a break", "        ADD(MI_B);\n        break;\n        ADD(MI_A);\n", False, "MI_A", None),
+        ("after a return", "        return n;\n        ADD(MI_A);\n", False, "MI_A", None),
+        ("next case after a break", "        break;\n    case UI_SEC_X:\n        ADD(MI_A);\n", False, "MI_A", False),
+    ]
+    bad = 0
+    for name, text, android, item, want in cases:
+        got = sections(body(text), android).get("UI_SEC_X", {}).get(item)
+        if got != want:
+            print(f"ui_menu_check self-test: {name}: {item} gave {got}, want {want}", file=sys.stderr)
+            bad += 1
+    table = '[IN_A] = "X", [IN_B] = "none", [IN_X] = " , ", [IN_MENU] = "guide, leftstick", [IN_Y] = "None",' \
+        ' [IN_R] = "W", [IN_START] = "Return", [IN_R] = NULL, [IN_ZL] = "", [IN_START] = "Space",'
+    for act, want in (("IN_A", True), ("IN_B", False), ("IN_X", False), ("IN_MENU", True), ("IN_Y", False),
+                      ("IN_L", False), ("IN_R", False), ("IN_ZL", False), ("IN_START", True)):
+        if bound(table, act) != want:
+            print(f"ui_menu_check self-test: binding {act} gave {bound(table, act)}, want {want}", file=sys.stderr)
+            bad += 1
+    return bad
+
+
 def main():
+    if self_test():
+        return 1
     src = open("native/platform/menu.c", encoding="utf-8").read()
     bad = []
     for plat in ("desktop", "android"):
@@ -87,7 +199,7 @@ def main():
         if not t:
             bad.append(f"input.c: default {table} table not found"); continue
         for act, kb, pad in BINDINGS:
-            if (kb if col == 1 else pad) and not re.search(r"\[" + act + r'\] = "[^"]+"', t.group(1)):
+            if (kb if col == 1 else pad) and not bound(t.group(1), act):
                 bad.append(f"input.c: {act} has no default {'keyboard key' if col == 1 else 'controller button'}")
     for b in bad:
         print("ui_menu_check:", b, file=sys.stderr)
