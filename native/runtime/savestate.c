@@ -1066,8 +1066,19 @@ static void do_load(int slot) {
     if (albw_fs_ss_check(b, why, sizeof why) || albw_gfx_ss_check(b, why, sizeof why)) goto fail;
     size_t os_at = b->rd;
     if (albw_os_ss_check(b, why, sizeof why)) goto fail;
+    /* grow first, shrink last: growing can fail (over the 64 MiB limit, no memory), shrinking cannot, and it
+       discards this session's pages. A failed grow takes back the ones already grown (new, zero pages), so a
+       refused load leaves both regions as they were */
+    uint32_t was[2];
+    for (int i = 0; i < 2; i++) { uint8_t *base; albw_mem_ss_region(i, &base, &was[i]); }
     for (int i = 0; i < 2; i++)
-        if (albw_mem_ss_resize(i, (uint32_t)memn[i])) FAIL("memory resize failed");
+        if (memn[i] > was[i] && albw_mem_ss_resize(i, (uint32_t)memn[i])) {
+            for (int j = 0; j < i; j++)
+                if (memn[j] > was[j]) (void)albw_mem_ss_resize(j, was[j]);
+            FAIL("memory resize failed");
+        }
+    for (int i = 0; i < 2; i++)
+        if (memn[i] < was[i] && albw_mem_ss_resize(i, (uint32_t)memn[i])) FAIL("memory resize failed");
     /* the freshly booted effect texture blocks, for eft_texture_repair below */
     EftTex *eft[2];
     size_t neft[2];
