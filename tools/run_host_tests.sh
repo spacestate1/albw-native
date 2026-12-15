@@ -584,15 +584,34 @@ suite_platform_standalone() {
     # port's own code: a path with a quote broke it, and the Windows loader only fakes one exact command
     sed -n '/ALBW_MKDIRS_BLOCK_BEGIN/,/ALBW_MKDIRS_BLOCK_END/p' native/platform/platform.c > "$TMP/mkdirs_block.inc" || return 1
     grep -q 'static int plat_mkdirs' "$TMP/mkdirs_block.inc" || return 1
+    # comment lines are dropped by what follows grep's "path:line:" prefix only, so a call with a URL ("://") or
+    # one that starts "*p = popen(" still counts; headers and .inc files too
     if grep -rnE '(^|[^_[:alnum:]])(system|popen)[[:space:]]*\(' native --include='*.c' --include='*.cpp' \
-            --exclude-dir=test | grep -vE ':[[:space:]]*(/?\*|//)'; then
+            --include='*.h' --include='*.inc' --exclude-dir=test \
+            | grep -vE '^[^:]+:[0-9]+:[[:space:]]*(/\*|\*([[:space:]/]|$)|//)'; then
         echo "native/: system() / popen() in the port's code (use plat_mkdirs-style direct calls)" >&2
         return 1
     fi
     # a weak attribute after a declarator list covers only the last name (savestate.c g_eft_tex_lo was strong):
-    # one name per weak extern
-    if grep -rnE '^[[:space:]]*extern[^;(]*,[^;(]*__attribute__\(\(weak' native --include='*.c' --include='*.h' \
-            --include='*.cpp' --exclude-dir=test; then
+    # one name per weak extern. Whole declarations, comments removed: also one split over lines, one inside a
+    # block ("{ extern long a, b __attribute__((weak));") and "__attribute__ ((weak))"
+    if ! python3 - native <<'PY'; then
+import os, re, sys
+decl = re.compile(r'\bextern\b[^;(]*,[^;(]*__attribute__\s*\(\(\s*weak')
+cmt = re.compile(r'/\*.*?\*/|//[^\n]*', re.S)
+bad = 0
+for root, dirs, files in os.walk(sys.argv[1]):
+    dirs[:] = [d for d in dirs if d != 'test']
+    for f in files:
+        if f.endswith(('.c', '.h', '.cpp', '.inc')):
+            p = os.path.join(root, f)
+            with open(p, encoding='utf-8', errors='replace') as fh:
+                src = cmt.sub(lambda m: re.sub(r'[^\n]', ' ', m.group(0)), fh.read())
+            for m in decl.finditer(src):
+                print(f"{p}:{src.count(chr(10), 0, m.start()) + 1}: {' '.join(m.group(0).split())}")
+                bad = 1
+sys.exit(bad)
+PY
         echo "native/: weak extern with several names: the attribute covers only the last one, declare each" >&2
         return 1
     fi
