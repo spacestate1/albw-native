@@ -26,11 +26,12 @@ checked by hand, using the checklist in section 5.
 | Save / load state | Esc menu > File (and the F-keys) | Esc menu > File | Esc menu > File |
 | Game language | Esc menu > File > Game language > Restart | same | same |
 | On-screen controls on/off/auto | – | – | Esc menu > Screens > On-screen controls |
-| Recover from a bad binding | Esc menu > Controls > Reset (F1 / Esc stay keyboard defaults) | Guide / L3 | MENU button, Back |
+| Recover from a bad binding | Esc menu > Controls > Reset bindings, opened with F1 or Esc (both are ordinary bindings: if both were cleared, delete their lines from `input.cfg`) | Guide / L3 (also bindings) | MENU button, Back |
 
-**Portrait (Android):**
-- Both screens always show, stacked above the controls; this overrides single-screen mode.
+**Portrait (Android), while the on-screen controls show and there is no second display:**
+- Both screens show, stacked above the controls; this overrides single-screen mode.
 - There is no SCREEN button, because both screens are already up.
+- With the controls hidden (Off, or Auto with a controller), single-screen mode stays in effect.
 
 ## 2. Android on-screen controls (automated: `ui_reach_test.c`)
 
@@ -40,7 +41,8 @@ checked by hand, using the checklist in section 5.
   - 4:3 and 16:10 tablets;
   - a foldable's inner and outer screens;
   - a square window.
-- **Two-screen modes:** every layout preset, both ways round, with and without widescreen.
+- **Two-screen modes:** every layout preset, both ways round, with and without widescreen. Custom is
+  checked with the rectangles it starts with; a player's own Custom rectangles are not covered.
 - **Single-screen modes:** the top screen up, the bottom screen up, the bottom menu open, and a second display.
 - **Hidden controls:** Off, Auto with a controller connected, and `ALBW_VPAD=0`.
 
@@ -48,27 +50,29 @@ checked by hand, using the checklist in section 5.
 | Rule | Requirement |
 |---|---|
 | R1 | Every control is present: L R A B X Y SELECT START MENU and the circle pad. SCREEN is present in single-screen landscape without a second display, and absent elsewhere. |
-| R2 | A finger on a control's centre gets that control: not a neighbour, and not the bottom screen. The bottom screen wins a touch, so a control drawn over it cannot be pressed. |
+| R2 | A finger on a control's centre gets that control: not a neighbour, and not the bottom screen. The bottom screen wins a touch, so a control drawn over it cannot be pressed. The tap, sent as finger events, gives the input the label promises (START sends Start, MENU opens the menu) and nothing else. |
 | R3 | The circle pad's centre gets the pad. |
 | R4 | Every control lies fully inside the window. |
-| R5 | Each touch area (including the hit test's forgiving edge) is at least 4.5% of the window's short side. |
+| R5 | Each touch area, measured through the hit test across the control's centre (its forgiving edge, the circle pad and nearer buttons included) and inside the window, is at least 4.5% of the window's short side each way. |
 | R6 | A visible bottom screen still takes a finger at its centre. |
-| R7 | Portrait: no control covers either screen. |
+| R7 | Portrait: no button covers either screen (the circle pad is held to R2 and R3). |
 | R8 | Hidden controls: none are drawn, and Back still opens the Esc menu. |
 
 ### 2.3 Known gaps (allowed by the test until fixed)
 | Id | Gap | Since |
 |---|---|---|
-| K1 | Landscape with the Side by side, Large top, Picture-in-picture or Bottom only presets: the screens fill the width, so some controls sit over the bottom screen and cannot be pressed. Depending on the preset, these are the face buttons, START, MENU or the circle pad. The Back gesture still opens the Esc menu. | before #133 |
+| K1 | Landscape with the Side by side, Large top, Picture-in-picture or Bottom only presets: the screens fill the width, so some controls sit over the bottom screen and cannot be pressed. Depending on the preset and size, any of them can be: the face buttons, L, R, SELECT, START, MENU or the circle pad. The Back gesture still opens the Esc menu. Only findings where the bottom screen takes the finger count as K1. | before #133 |
 | K2 | Foldable inner screen, portrait: the SELECT and START touch areas are about 10% short of the R5 minimum. | before #133 |
 
-The test fails on any finding outside this list. It also fails when a known gap stops occurring, so the
-list only shrinks.
+The test fails on any finding outside this list. It also fails when a known gap, or any rule, preset or
+control it lists, stops occurring, so the list only shrinks.
 
 ## 3. Esc menu (automated: `ui_menu_check.py`)
 
 The menu is checked twice, as the desktop build and as the Android build. Each of these items must be
-added with no condition:
+added with no condition: not commented out, not under an `if`, `else`, loop, `?:`, an earlier `break` or
+`return`, or a preprocessor condition other than the platform's own. The script tests its own parser on
+these forms before it reads `menu.c`.
 
 | Section | Items |
 |---|---|
@@ -83,6 +87,10 @@ added with no condition:
 **Keyboard:** MENU, QUIT, SCREEN, Start, Select, A and B must each keep a default key.
 
 **Controller:** MENU, SCREEN, Start, Select, A and B must each keep a default button.
+
+A default counts only if it binds something: not empty, `none` or `NULL`, and the last initializer of the
+entry wins, as in C. `input_test` loads the defaults through `input_set_config`, which rejects a key or
+button name that does not exist.
 
 ## 5. By hand (each release, and with any UI change in the area)
 
