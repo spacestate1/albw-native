@@ -168,7 +168,7 @@ Since v0.4.0 the Esc menu is a scalable, responsive interface grouped into six s
   Brightness, Contrast, Colour vision (Protanopia / Deuteranopia / Tritanopia), Filter, Integer
   scale, VSync (`Auto | On | Off`, single-clock 60 Hz pacing for high-refresh/VRR displays), Menu UI
   Scale, Pause menu layout.
-- **Screens**: Windows (one / two), Single-screen mode, Corner X/Y/B HUD items (when single-screen
+- **Screens**: Windows (one / two), Single-screen mode, Open Items with and Corner X/Y/B HUD items (when single-screen
   mode is on), Layout preset, Swap screens, Edit layout (plus On-screen controls and Second display
   on Android).
 - **Controls**: Master volume, Audio playback device switcher (live), Target device (Keyboard /
@@ -198,7 +198,10 @@ One window shows one screen at a time – handy on a laptop, TV or the Steam Dec
 - During a tutorial or event, use the same **right stick** click or **Tab** to see
   a requested touch button. The event keeps running. Press **A** on the button
   and release it. Close the overlay to resume normal dialogue controls.
-- **Start** goes to the game, including its pause menu. In the opening, press
+- **Start** opens the Items menu and pauses the game; **Start** or **B** closes it. **Select** opens the
+  game's own pause menu. To have Start open the pause menu instead, set
+  `Esc > Screens > Open Items with` to `Tab / right stick`.
+- In cutscenes **Start** goes to the game. In the opening, press
   **Start** to reveal Skip, then **Tab** or the **right stick** and **A** to tap it.
   Some demos have just the Skip button and no separate cursor.
 - At the file select the save list (bottom screen) is shown by itself; the game switches back to
