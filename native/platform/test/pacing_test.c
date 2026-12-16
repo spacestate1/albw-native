@@ -1232,6 +1232,40 @@ static void test_sub_late_present(void) {
     CHECK(pace_sub_work_late(&c, 10, next + 7000000) == 7000000, "submit 7 ms past the vblank");
 }
 
+/* telemetry (no behaviour change). PR #157 r6: about 1639 ticks were not judged (the Items / Map page, a menu): a tick
+ * the caller lets show no in-between picture while the schedule runs and is not lost is counted (unjudged), and
+ * nothing else changes - not the counts of the schedule's ticks, not what is shown. PR #164's 2f2-r1: the canonical
+ * swap's return modulo the refresh, from the vblank the tick started at, is the display's slot phase there */
+static void test_sub_telemetry(void) {
+    PaceSub a, b;
+    pace_sub_reset(&a, 1, 0);
+    pace_sub_reset(&b, 1, 0);
+    uint64_t n = 1;
+    for (int i = 0; i < 300; i++, n++) {
+        int ok = i % 3 != 1;
+        int sa = pace_sub_show(&a, 1, n, ok), sb = ok ? pace_sub_show(&b, 1, n, 1) : (pace_sub_show(&b, 1, n, 0), 0);
+        CHECK(sa == sb, "tick %d: the counter changed what is shown", i);
+        pace_sub_end(&a, sa, 0, 0);
+        pace_sub_end(&b, sb, 0, 0);
+    }
+    CHECK(a.unjudged == 100 && a.ticks == 200 && a.subs == 200, "not judged %llu, ticks %llu, in-between %llu",
+          (unsigned long long)a.unjudged, (unsigned long long)a.ticks, (unsigned long long)a.subs);
+    a.lost = 1;
+    pace_sub_show(&a, 1, n++, 0);
+    CHECK(a.unjudged == 100, "a lost tick is not counted as not judged");
+    PaceSub z;
+    pace_sub_reset(&z, 0, 0);
+    pace_sub_show(&z, 1, 1, 0);
+    CHECK(z.unjudged == 0, "an inactive schedule counts nothing");
+    PaceClock c = {1000, 10, 100};
+    uint64_t v = pace_clock_time(&c, 10), R = 8333333;
+    CHECK(pace_sub_slot_phase(&c, 10, v + 6600000, R) == 6600000, "a return 6.6 ms after the vblank: phase 6.6 ms");
+    CHECK(pace_sub_slot_phase(&c, 10, v + R + 6600000, R) == 6600000, "a refresh later: the same phase");
+    CHECK(pace_sub_slot_phase(&c, 10, v + 2 * R + 100, R) == 100, "two refreshes later");
+    CHECK(pace_sub_slot_phase(&c, 10, v - 5, R) == 0 && pace_sub_slot_phase(&c, 10, v + 5, 0) == 0,
+          "before the vblank, or no refresh: 0");
+}
+
 /* PR #157 r3: the tick's deadline follows the game's own vblank wait. waited: the guest vblank the game waited for inside
  * the tick (platform.c plat_vblank_waited; 0: none). A wait that ended before the pacer's vblank changes nothing; one
  * that ran to it (or past it) gives the tick until the vblank after it, as a tick the pacer woke there has */
@@ -2455,6 +2489,7 @@ int main(void) {
     test_sub_late();
     test_sub_late_present();
     test_sub_vwait();
+    test_sub_telemetry();
     test_sub_grace();
     test_sub_grace_bounded();
     test_sub_transient_slips();
