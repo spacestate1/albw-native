@@ -3701,8 +3701,8 @@ static __attribute__((noinline)) void plat_sub_pace(uint64_t now, uint64_t waite
         uint64_t late = 0, late_present = 0, late_vblank = 0;
         if (g_dbg_speed == 100) {
             uint64_t ret = g_swap_ret ? g_swap_ret : now;
-            /* one refresh of the display: what the canonical swap of a tick submitted past the vblank may wait for the
-               in-between picture's (pace_sub_late_present; unknown rate: half a tick) */
+            /* one refresh of the display: what a tick's presents may take after its submit, the canonical swap waiting
+               for the in-between picture's refresh (pace_sub_late_present; unknown rate: half a tick) */
             uint64_t refresh = g_vsync_hz > 1.0f ? (uint64_t)(1e9 / g_vsync_hz) : PACE_PERIOD_NS / 2;
             /* the deadline: the vblank after the pacer's frame, or after the one the game itself waited for inside
                the tick (PR #157 r3: that wait is not a lag) */

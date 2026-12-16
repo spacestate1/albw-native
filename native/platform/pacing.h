@@ -408,11 +408,11 @@ static inline int pace_late_allowed(int legacy, int low_latency, int locked, int
  * in-between picture (one present: a slot is given back). The drop is decided at the end of a tick for the next one, so the tick that came
  * back late is late by up to about a refresh (the 119.88 Hz simulation in pacing_test bounds it below half a tick);
  * the guest never steps twice, and the driver's queue does not grow. A faster display shows the canonical picture for
- * an extra refresh now and then. PACE_SUB_LOST_DROPS such ticks within PACE_SUB_LOST_WINDOW judged ticks whose
+ * an extra refresh now and then. PACE_SUB_LOST_DROPS such ticks within PACE_SUB_LOST_WINDOW ticks whose
  * presents made them late (pace_sub_late_present: frames too slow for two presents a tick - not a tick whose own work
- * already ran past the vblank, which is late with or without an in-between picture; a tick submitted past the vblank
- * gives its presents one refresh, the canonical swap's wait for the in-between picture's refresh) - lateness that
- * persists, not a few transient one-refresh slips, which the drops alone absorb (PR #157 r4) - lose the schedule for
+ * ran to or past the vblank, which is late with or without an in-between picture: every tick's presents have until the
+ * later of the vblank and its submit plus one refresh, the canonical swap's wait for the in-between picture's
+ * refresh) - lateness that persists, not a few transient one-refresh slips, which the drops alone absorb (PR #157 r4) - lose the schedule for
  * 60 << fails ticks (at most PACE_SUB_RETRY_CAP), the last of which tries again; PACE_SUB_FORGIVE ticks in the
  * schedule forgive the failures. A transient episode does not count: a hitch (a tick whose own work ran more than PACE_SUB_LATE_DROP_NS past
  * the vblank: an area load, a texture decode, a shader compile) or a snapped replay (the scene changed) clears the loss
@@ -640,7 +640,8 @@ static inline void pace_sub_grace(PaceSub *s) {
 
 /* the tick's submit was work_late past the next guest vblank (pace_sub_work_late; call before pace_sub_end): more than
  * PACE_SUB_LATE_DROP_NS is a hitch. A submit a little past it (a game that waits for the vblank inside its frame, then
- * draws: the title, the file select) is none: pace_sub_late_present gives such a tick's presents a refresh instead */
+ * draws: the title, the file select) is none: pace_sub_late_present gives every tick's presents a refresh after the
+ * submit instead */
 static inline void pace_sub_note_work(PaceSub *s, uint64_t work_late) {
     if (work_late > PACE_SUB_LATE_DROP_NS) pace_sub_grace(s);
 }
@@ -782,18 +783,22 @@ static inline uint64_t pace_sub_work_late(const PaceClock *c, uint64_t frame, ui
 
 /* the part of that lateness the tick's presents added (pace_sub_end's loss window): how far `swap_ret` (platform.c: the
  * canonical swap's return, not `now` after the work that follows it - the Esc menu, plat_qol_frame, a render-scale
- * change: Codex 2026-12-15 F2) is past the tick's deadline: the guest vblank after `frame` or, for a tick submitted past
- * it (work_end: its last composite before the swaps, platform.c g_work.end; 0 or stale: unknown, the vblank), the
- * submit plus one display refresh (refresh: 0 unknown). A tick whose own work already ran past the vblank is late with
- * or without an in-between picture, and its two presents start at once: the in-between picture is shown at the next
- * refresh and the canonical swap waits for it - up to a refresh on a display that keeps up. Only what the swaps added
- * beyond that counts. (PR #157 r2, Sean's log: at the title and the file select the game waits for the vblank inside
- * its frame and submits just past it; that refresh was counted, and lost the schedule.) A display too slow for two
- * presents a tick makes the swaps wait longer, which counts */
+ * change: Codex 2026-12-15 F2) is past the tick's deadline for its presents: the later of the guest vblank after
+ * `frame` and the submit plus one display refresh (work_end: the tick's last composite before the swaps, platform.c
+ * g_work.end; 0, or after swap_ret: unknown, the vblank alone; refresh: 0 unknown). Once the frame is submitted the two
+ * presents follow: the in-between picture is shown at the next refresh and the canonical swap may wait for it (and
+ * the second composite runs between them) - up to a refresh after the submit on a display that keeps up, wherever the
+ * submit fell. A tick whose own work ran up to the vblank or past it is late with or without an in-between picture;
+ * only what the swaps added beyond that refresh counts. (PR #157 r2, Sean's log: at the title and the file select the
+ * game waits for the vblank inside its frame and submits just past it; that refresh was counted, and lost the
+ * schedule. r6: the refresh was given only to a submit past the vblank, so one just before it had none - a step of a
+ * whole refresh at the vblank - and in 1:3, on swaps that never waited, the 4-4.5 ms second composite and flip of
+ * ticks submitted a little early counted, and lost the schedule twice.) A display too slow for two presents a tick
+ * makes the canonical swap return more than a refresh after the submit, which counts */
 static inline uint64_t pace_sub_late_present(const PaceClock *c, uint64_t frame, uint64_t work_end, uint64_t swap_ret,
                                              uint64_t refresh) {
     uint64_t t = pace_clock_time(c, frame + 1);
-    if (work_end > t && work_end <= swap_ret) t = work_end + refresh;
+    if (work_end && work_end <= swap_ret && work_end + refresh > t) t = work_end + refresh;
     return swap_ret > t ? swap_ret - t : 0;
 }
 
