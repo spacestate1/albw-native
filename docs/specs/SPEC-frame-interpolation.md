@@ -1147,7 +1147,7 @@ cross-build save states are best-effort, AGENTS.md section 2.)
      - *Trade-off.* A scene whose submit plus second composite regularly overruns the deadline now keeps the schedule
        and drops every other in-between picture (about 90 pictures a second) instead of losing it - what r2 already
        accepted for a submit past the vblank, now for every submit (`test_sub_sim_near_deadline`: Q 3, a 6 ms second
-       composite, every submit 1 ms early: 6 losses and 1135 of 1200 ticks at 60 before; 0 losses, every other
+       composite, every submit 1 ms early: 6 losses and 1134 of 1200 ticks at 60 before; 0 losses, every other
        in-between picture dropped after). `test_sub_sim_heavy` (13 ms of work, Q 1, the canonical swap waiting for the
        in-between picture's latch: in step with the display) is now "heavy but in step": 0 losses, a drop after every
        late tick (it lost within 60 ticks before). Its "a display too slow loses within a second" guarantee moved to

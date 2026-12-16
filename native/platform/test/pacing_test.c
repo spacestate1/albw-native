@@ -1896,7 +1896,7 @@ static void sim120_tick(Sim120 *m, uint64_t work, int replay_ok, uint64_t stall)
         else m->anchors_sub++;
     }
     int sev = pace_sub_end(&m->s, shown, late, late_present);
-    if (m->s.lost) m->lost_ticks++;
+    if (lost) m->lost_ticks++;   /* a tick at 60: lost when it started (pace_sub_end's lost_ticks) */
     (void)sev;
     m->maint++;              /* render_frame_end: maintenance, once a tick whatever was presented */
     m->now += 200000;
@@ -2075,6 +2075,10 @@ static void test_sub_sim_slow_display_real(void) {
                   "at 60", real[ri], dn, (unsigned long long)m.s.losses, (unsigned long long)m.lost_ticks);
             CHECK(m.s.present_late >= 3 * m.s.losses, "%.0f Hz, %s: the presents made those ticks late (%llu of %llu)",
                   real[ri], dn, (unsigned long long)m.s.present_late, (unsigned long long)m.s.late_ticks);
+            /* the simulator's ticks at 60 are pace_sub_end's (ticks lost when they started: not the one that lost the
+               schedule, which showed both pictures, but the retry's, which showed one - Codex 2026-12-16 F5) */
+            CHECK(m.lost_ticks == m.s.lost_ticks, "%.0f Hz, %s: %llu ticks at 60 counted, pace_sub_end's %llu", real[ri],
+                  dn, (unsigned long long)m.lost_ticks, (unsigned long long)m.s.lost_ticks);
             CHECK(m.anchors_sub == 0 && m.anchors_lost == 0 && m.rephases == 0 && m.lost_interval == 1,
                   "%.0f Hz, %s: anchors %llu / %llu, rephases %llu, lost interval %d", real[ri], dn,
                   (unsigned long long)m.anchors_sub, (unsigned long long)m.anchors_lost,
