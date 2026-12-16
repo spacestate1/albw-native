@@ -3343,6 +3343,10 @@ static PaceHist g_swapa_win, g_swapb_win;
    canonical swap's call: r6's driver blocked inside GL calls there), and the display's slot phase
    (pace_sub_slot_phase: tight on a fixed cadence whose swaps return at their latch) */
 static PaceHist g_post_win, g_comp2_win, g_phase_win;
+/* ... and how many of those were over half a refresh (submit to return, second composite) and over a refresh +
+   PACE_SUB_LATE_DROP_NS (submit to return), against each tick's own refresh when it was sampled: not the display's at
+   the report, which a move to another monitor changes, nor a histogram bin's width (Codex 2026-12-16 F4) */
+static uint64_t g_post_half, g_post_over, g_comp2_half;
 /* ticks of the running schedule not judged (pacing.h PaceSub.unjudged), by reason: a menu or overlay, layout editing,
    the top screen hidden, Debug > Speed (the first that applies) */
 static uint64_t g_sub_nj[4];
@@ -3689,10 +3693,10 @@ static __attribute__((noinline)) void plat_sub_report(FILE *f, const char *tag) 
             plat_pct_ms(p[6], 16, b, 99), plat_pct_ms(p[7], 16, lt, 50), plat_pct_ms(p[8], 16, lt, 99), lt->max / 1e6,
             plat_pct_ms(p[9], 16, wa, 99), plat_pct_ms(p[10], 16, wb, 99), (unsigned long long)pace_hist_over(wa, half),
             (unsigned long long)wa->n, (unsigned long long)pace_hist_over(wb, half), (unsigned long long)wb->n,
-            plat_pct_ms(q[0], 16, po, 50), plat_pct_ms(q[1], 16, po, 99), (unsigned long long)pace_hist_over(po, half),
-            PACE_SUB_LATE_DROP_NS / 1e6, (unsigned long long)pace_hist_over(po, 2 * half + PACE_SUB_LATE_DROP_NS),
-            (unsigned long long)po->n, plat_pct_ms(q[2], 16, c2, 50), plat_pct_ms(q[3], 16, c2, 99),
-            (unsigned long long)pace_hist_over(c2, half), (unsigned long long)c2->n, plat_pct_ms(q[4], 16, wb, 50),
+            plat_pct_ms(q[0], 16, po, 50), plat_pct_ms(q[1], 16, po, 99), (unsigned long long)g_post_half,
+            PACE_SUB_LATE_DROP_NS / 1e6, (unsigned long long)g_post_over, (unsigned long long)po->n,
+            plat_pct_ms(q[2], 16, c2, 50), plat_pct_ms(q[3], 16, c2, 99), (unsigned long long)g_comp2_half,
+            (unsigned long long)c2->n, plat_pct_ms(q[4], 16, wb, 50),
             plat_pct_ms(q[5], 16, ph, 10), plat_pct_ms(q[6], 16, ph, 50), plat_pct_ms(q[7], 16, ph, 90),
             (unsigned long long)g_sub.unjudged, (unsigned long long)g_sub_nj[0], (unsigned long long)g_sub_nj[1],
             (unsigned long long)g_sub_nj[2], (unsigned long long)g_sub_nj[3]);
@@ -3701,6 +3705,7 @@ static __attribute__((noinline)) void plat_sub_report(FILE *f, const char *tag) 
     pace_hist_reset(&g_post_win);
     pace_hist_reset(&g_comp2_win);
     pace_hist_reset(&g_phase_win);
+    g_post_half = g_post_over = g_comp2_half = 0;
 }
 static void plat_sub_final_report(void) {
     if (g_sub_ever) plat_sub_report(stderr, "final ");
@@ -3770,11 +3775,20 @@ static __attribute__((noinline)) void plat_sub_pace(uint64_t now, uint64_t waite
                 if (sub) {
                     pace_hist_add(&g_swapb_hist, g_swap_ret - g_sub_b_call);
                     pace_hist_add(&g_swapb_win, g_swap_ret - g_sub_b_call);
-                    if (g_sub_b_call > g_sub_a_ret) pace_hist_add(&g_comp2_win, g_sub_b_call - g_sub_a_ret);
-                    if (g_work.end && g_work.end <= g_swap_ret) pace_hist_add(&g_post_win, g_swap_ret - g_work.end);
+                    /* (the refresh pace_sub_late_present allowed this tick) */
+                    uint64_t rf = g_vsync_hz > 1.0f ? (uint64_t)(1e9 / g_vsync_hz) : PACE_PERIOD_NS / 2;
+                    if (g_sub_b_call > g_sub_a_ret) {
+                        pace_hist_add(&g_comp2_win, g_sub_b_call - g_sub_a_ret);
+                        g_comp2_half += g_sub_b_call - g_sub_a_ret > rf / 2;
+                    }
+                    if (g_work.end && g_work.end <= g_swap_ret) {
+                        uint64_t post = g_swap_ret - g_work.end;
+                        pace_hist_add(&g_post_win, post);
+                        g_post_half += post > rf / 2;
+                        g_post_over += post > rf + PACE_SUB_LATE_DROP_NS;
+                    }
                     if (g_vsync_hz > 1.0f)
-                        pace_hist_add(&g_phase_win, pace_sub_slot_phase(&g_clk, g_clk_frame, g_swap_ret,
-                                                                        (uint64_t)(1e9 / g_vsync_hz)));
+                        pace_hist_add(&g_phase_win, pace_sub_slot_phase(&g_clk, g_clk_frame, g_swap_ret, rf));
                 }
                 /* the guest tick's delay: past the pacer's vblank (not the drop rule's deadline: GPT review F3) */
                 plat_swap_note(g_swap_ret, 1, (uint32_t)g_sub_dropped, late_vblank);
