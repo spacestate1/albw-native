@@ -1784,6 +1784,9 @@ typedef struct {
     int Q;
     int own;          /* a swap returns when its own frame latches (a driver that blocks every present until it is
                          shown: PR #164's 2f2-r1 run, where the canonical swap waited about a refresh on every tick) */
+    int nb;           /* swaps never wait: a swap with Q frames waiting queues its frame anyway, and the next GL call
+                         (disp_gl: the composite before the submit, the second composite between the swaps) waits until
+                         fewer than Q are waiting (r6, NVIDIA: the driver blocks inside GL calls, not in the swap) */
     uint64_t pend[SIM_MAXF];
     int npend;
     uint64_t last_latch;
@@ -1792,6 +1795,7 @@ typedef struct {
     uint32_t *tag;
     size_t nl, cap;
     int qmax;
+    uint64_t wait_max;   /* the longest a swap call waited (its return less its call and the call's own 0.05 ms) */
 } SimDisp;
 
 static uint64_t disp_vblank_after(const SimDisp *d, uint64_t t) {
@@ -1809,9 +1813,20 @@ static void disp_retire(SimDisp *d, uint64_t t) {
 }
 /* the swap's return; interval: refreshes the frame waits after the previous one (swap interval 1, or 2: the 60 Hz path's
  * auto interval on a 120 Hz panel) */
-static uint64_t disp_swap_n(SimDisp *d, uint64_t t, uint32_t tag, int interval) {
+/* a GL call at t (nb: the queue's back-pressure lands here); returns when it can go on */
+static uint64_t disp_gl(SimDisp *d, uint64_t t) {
+    if (!d->nb) return t;
     disp_retire(d, t);
-    if (d->npend >= d->Q) {   /* blocks until the oldest waiting frame latches */
+    if (d->npend >= d->Q) {   /* until fewer than Q frames wait */
+        t = d->pend[d->npend - d->Q] + 20000;
+        disp_retire(d, t);
+    }
+    return t;
+}
+static uint64_t disp_swap_n(SimDisp *d, uint64_t t, uint32_t tag, int interval) {
+    const uint64_t t_call = t;
+    disp_retire(d, t);
+    if (!d->nb && d->npend >= d->Q) {   /* blocks until the oldest waiting frame latches */
         t = d->pend[0] + 20000;
         disp_retire(d, t);
     }
@@ -1824,6 +1839,10 @@ static uint64_t disp_swap_n(SimDisp *d, uint64_t t, uint32_t tag, int interval) 
         if (d->nl && at < d->last_latch + (uint64_t)interval * d->R) at = d->last_latch + (uint64_t)interval * d->R;
     }
     d->last_latch = at;
+    if (d->npend == SIM_MAXF) {   /* (nb with Q = SIM_MAXF: the oldest is dropped from the model, not the display) */
+        memmove(d->pend, d->pend + 1, (SIM_MAXF - 1) * sizeof *d->pend);
+        d->npend--;
+    }
     d->pend[d->npend++] = at;
     if (d->npend > d->qmax) d->qmax = d->npend;
     if (d->nl == d->cap) {
@@ -1833,7 +1852,9 @@ static uint64_t disp_swap_n(SimDisp *d, uint64_t t, uint32_t tag, int interval) 
     }
     d->lt[d->nl] = at;
     d->tag[d->nl++] = tag;
-    return (d->own ? at : t) + 50000;   /* the swap call itself (own: at its frame's latch) */
+    uint64_t ret = d->own ? at : t;
+    if (ret - t_call > d->wait_max) d->wait_max = ret - t_call;
+    return ret + 50000;   /* the swap call itself (own: at its frame's latch) */
 }
 static uint64_t disp_swap(SimDisp *d, uint64_t t, uint32_t tag) { return disp_swap_n(d, t, tag, 1); }
 
@@ -1897,6 +1918,7 @@ static void sim120_tick(Sim120 *m, uint64_t work, int replay_ok, uint64_t stall)
         blocked = w1 > m->now ? w1 - m->now : 0;
         m->now = w1 + m->vbl_wait;
     }
+    m->now = disp_gl(&m->d, m->now);     /* (nb: the composite's GL calls wait for the driver's queue) */
     uint64_t submit = m->now + 300000;   /* the composite: the tick's submit (platform.c g_work.end) */
     uint64_t own = submit - t0 - blocked;   /* the tick's own work (platform.c plat_sub_pace) */
     uint64_t count = pace_clock_count(&m->c, m->now);
@@ -1913,7 +1935,7 @@ static void sim120_tick(Sim120 *m, uint64_t work, int replay_ok, uint64_t stall)
         if (lock) pace_clock_lock(&m->c, &m->frame, m->now);
     } else if (shown) {
         m->now = disp_swap(&m->d, submit, tk) + stall;
-        m->now = disp_swap(&m->d, m->now + (m->compB ? m->compB : 300000), tk | 1);
+        m->now = disp_swap(&m->d, disp_gl(&m->d, m->now + (m->compB ? m->compB : 300000)), tk | 1);
     } else {
         m->now = disp_swap(&m->d, submit, tk | 1) + stall;
     }
@@ -2093,26 +2115,36 @@ static void test_sub_sim_near_deadline(void) {
 }
 
 /* a display too slow for two presents a tick: the platform reads 120 Hz (a refresh of 8.33 ms allowed) but pictures
- * are shown at 60 or 100 Hz (a compositor at 60, a panel that is not what it says), on a driver whose canonical swap
- * waits for the in-between picture's latch (Q 1), one whose swaps never wait (Q 3), and one whose swaps return at
- * their own latch. The presents fall behind by more than a refresh after the submit, so the schedule is lost within a
- * second and stays mostly lost (retried with the backoff), at swap interval 1, the guest clock never moved. This is
- * the guarantee test_sub_sim_heavy gave before the continuous allowance */
+ * are shown at 60 or 100 Hz (a compositor at 60, a panel that is not what it says), with light work (4 ms), on a driver
+ * whose canonical swap waits for the in-between picture's latch (Q 1), one with a deeper queue whose swaps wait only
+ * when 3 frames are waiting (Q 3), one whose swaps return at their own latch, and (at 60 Hz) one whose swaps never
+ * wait, its GL calls waiting for the queue instead (nb, Q 2: r6's NVIDIA path; Codex 2026-12-16 F3 - the Q 3 driver's
+ * swaps do wait, 16 ms). The presents fall behind by more than a refresh after the submit, so the schedule is lost
+ * within a second (swaps that never wait: within the 3 s a hitch's grace lasts at most) and stays mostly lost (retried
+ * with the backoff), at swap interval 1, the guest clock never moved.
+ * This is the guarantee test_sub_sim_heavy gave before the continuous allowance - for light work: with heavier work, or
+ * swaps that never wait, a 100 Hz display keeps the schedule at its own capacity (test_sub_sim_display_capacity) */
 static void test_sub_sim_slow_display_real(void) {
     static const double real[] = {60.0, 100.0};
     for (unsigned ri = 0; ri < sizeof real / sizeof *real; ri++)
-        for (int drv = 0; drv < 3; drv++) {
-            const char *dn = drv == 0 ? "Q1" : drv == 1 ? "Q3" : "own-latch";
+        for (int drv = 0; drv < 4; drv++) {
+            if (drv == 3 && real[ri] != 60.0) continue;
+            const char *dn = drv == 0 ? "Q1" : drv == 1 ? "Q3" : drv == 2 ? "own-latch" : "swaps never wait";
             Sim120 m;
-            sim120_init(&m, real[ri], 2100000, drv == 1 ? 3 : 1);
+            sim120_init(&m, real[ri], 2100000, drv == 1 ? 3 : drv == 3 ? 2 : 1);
             sim120_shown_as(&m, 120.0);
             m.d.own = drv == 2;
+            m.d.nb = drv == 3;
             uint64_t lost_at = 0;
             for (int t = 0; t < 3600; t++) {
                 sim120_tick(&m, 4000000, 1, 0);
                 if (m.s.losses && !lost_at) lost_at = (uint64_t)t + 1;
             }
-            CHECK(lost_at > 0 && lost_at <= 60, "%.0f Hz shown as 120, %s: lost after %llu ticks", real[ri], dn,
+            /* (swaps that never wait: the queue's wait lands before the submit, so the first ticks look like a hitch -
+               work more than 4 ms past the vblank - and their late presents are excused for the grace's 3 s at most;
+               the step rule did the same) */
+            uint64_t within = drv == 3 ? PACE_SUB_GRACE_MAX + 30 : 60;
+            CHECK(lost_at > 0 && lost_at <= within, "%.0f Hz shown as 120, %s: lost after %llu ticks", real[ri], dn,
                   (unsigned long long)lost_at);
             CHECK(m.s.losses >= 10 && m.lost_ticks >= 3000, "%.0f Hz shown as 120, %s: losses %llu, %llu of 3600 ticks "
                   "at 60", real[ri], dn, (unsigned long long)m.s.losses, (unsigned long long)m.lost_ticks);
@@ -2122,12 +2154,46 @@ static void test_sub_sim_slow_display_real(void) {
                schedule, which showed both pictures, but the retry's, which showed one - Codex 2026-12-16 F5) */
             CHECK(m.lost_ticks == m.s.lost_ticks, "%.0f Hz, %s: %llu ticks at 60 counted, pace_sub_end's %llu", real[ri],
                   dn, (unsigned long long)m.lost_ticks, (unsigned long long)m.s.lost_ticks);
+            if (drv == 3)   /* the driver whose swaps never wait (Codex 2026-12-16 F3) */
+                CHECK(m.d.wait_max == 0, "%.0f Hz, %s: a swap waited %.2f ms", real[ri], dn, m.d.wait_max / 1e6);
             CHECK(m.anchors_sub == 0 && m.anchors_lost == 0 && m.rephases == 0 && m.lost_interval == 1,
                   "%.0f Hz, %s: anchors %llu / %llu, rephases %llu, lost interval %d", real[ri], dn,
                   (unsigned long long)m.anchors_sub, (unsigned long long)m.anchors_lost,
                   (unsigned long long)m.rephases, m.lost_interval);
             sim120_free(&m);
         }
+}
+
+/* KNOWN BEHAVIOUR, not a goal (SPEC 8.4, fork F1-R; Codex 2026-12-16 F1). A display that can show more than one
+ * picture a tick but not two - 100 Hz that the platform reads as 120 - keeps the schedule when its presents come back
+ * within a refresh plus 4 ms of the submit: with 10 ms of work on Q 1 (the canonical swap 9.5 ms after the submit), or
+ * with any work on swaps that never wait (the queue's wait lands before the submit). Each late tick drops the next
+ * in-between picture, so the presents settle at the display's own capacity: about 100 pictures a second, 2400
+ * in-between pictures in 3600 ticks, the guest at 60 ticks a second, the queue never past the driver's, the guest clock
+ * never moved. The step rule lost both (13 losses, about 3350 of 3600 ticks at 60). If a rule that loses here is
+ * chosen, this becomes its red test */
+static void test_sub_sim_display_capacity(void) {
+    for (int drv = 0; drv < 2; drv++) {
+        const char *dn = drv ? "swaps never wait, 4 ms" : "Q1, 10 ms";
+        Sim120 m;
+        sim120_init(&m, 100.0, 2100000, drv ? 2 : 1);
+        sim120_shown_as(&m, 120.0);
+        m.d.nb = drv;
+        uint64_t t0 = m.now;
+        for (int t = 0; t < 3600; t++) sim120_tick(&m, drv ? 4000000 : 10000000, 1, 0);
+        double secs = (m.now - t0) / 1e9;
+        CHECK(m.s.losses == 0 && m.lost_ticks == 0 && m.s.present_late == 0, "%s: losses %llu, late from the presents "
+              "%llu", dn, (unsigned long long)m.s.losses, (unsigned long long)m.s.present_late);
+        CHECK(m.s.subs >= 2390 && m.s.subs <= 2410 && m.s.drops >= 1190 && m.s.drops == m.s.late_ticks,
+              "%s: in-between %llu, drops %llu, late %llu", dn, (unsigned long long)m.s.subs,
+              (unsigned long long)m.s.drops, (unsigned long long)m.s.late_ticks);
+        CHECK(3600 / secs > 59.9 && m.d.nl / secs > 99.0 && m.d.nl / secs < 100.5, "%s: %.2f ticks, %.1f pictures a "
+              "second", dn, 3600 / secs, m.d.nl / secs);
+        CHECK(m.d.qmax <= m.d.Q && m.anchors_sub == 0 && m.rephases == 0 && m.max_step == 1, "%s: queue %d, anchors "
+              "%llu, rephases %llu, step %llu", dn, m.d.qmax, (unsigned long long)m.anchors_sub,
+              (unsigned long long)m.rephases, (unsigned long long)m.max_step);
+        sim120_free(&m);
+    }
 }
 
 /* PR #164's 2f2-r1 run, the Game Over screen: every present took about 20 ms, one a tick or two (51-52 ticks a second
@@ -2552,6 +2618,7 @@ int main(void) {
     test_sub_sim_heavy();
     test_sub_sim_near_deadline();
     test_sub_sim_slow_display_real();
+    test_sub_sim_display_capacity();
     test_sub_sim_present_bound();
     test_sub_sim_game_waits_two();
     test_sub_sim_fixed_cadence_slips();
