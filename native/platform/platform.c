@@ -3716,14 +3716,15 @@ static void plat_sub_events(int ev) {
         fprintf(stderr, "platform: frame rate 120: in-between pictures again\n");
     if (g_pcfg.trace && ++g_sub_report_n % 600 == 0) plat_sub_report(stderr, "");
 }
-/* frame_rate 120, plat_end_frame's pacing: the schedule's end of tick (and the trace report), then the software grid,
- * a late tick starting at once (pace_soft_late_now) and never the vsync lock, so no present moves the guest clock.
- * Lost: the same grid at the same swap interval 1 (pace_sub_asks_interval1), the canonical picture alone, while the
- * retry counts down - a loss or a retry changes neither the interval nor the clock. Debug > Speed other than 100 %: pace_to (the software pacer: interval
- * 1 at ~120 Hz never locks). now: as frame_pace's; g_swap_ret: the canonical swap's return; g_work.end: the tick's
- * submit (its last composite before the swaps); waited: the guest vblank the game's own wait inside this tick waited for
- * (plat_vblank_waited; 0: none), blocked: how long those waits blocked: the tick is judged from the vblank after it when
- * that is later and the tick's own work (g_work less blocked) fit in a tick (pace_sub_frame) */
+/* frame_rate 120, plat_end_frame's pacing: the schedule's end of tick (and the trace report), then the software grid, a
+ * late tick starting at once (pace_soft_late_now) and never the vsync lock, so no present moves the guest clock. Lost:
+ * the same grid at the same swap interval 1 (pace_sub_asks_interval1), the canonical picture alone, while the retry
+ * counts down - a loss or a retry changes neither the interval nor the clock. Debug > Speed other than 100 %: pace_to
+ * (the software pacer: interval 1 at ~120 Hz never locks). now: as frame_pace's; g_swap_ret: the canonical swap's
+ * return; g_work.end: the tick's submit (its last composite before the swaps); waited: the guest vblank the game's own
+ * wait inside this tick waited for (plat_vblank_waited; 0: none), blocked: how long those waits blocked: the tick is
+ * judged from the vblank after it when that is later and the tick's own work (g_work less blocked) fit in a tick
+ * (pace_sub_frame) */
 static __attribute__((noinline)) void plat_sub_pace(uint64_t now, uint64_t waited, uint64_t blocked) {
     int ev, sub = g_sub_tick && g_swap_ret;   /* (no primary window presented: nothing was shown) */
     if (g_dbg_speed != 100 && !g_sub_force) {
