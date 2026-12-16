@@ -2164,7 +2164,7 @@ static void test_sub_sim_slow_display_real(void) {
         }
 }
 
-/* KNOWN BEHAVIOUR, not a goal (SPEC 8.4, fork F1-R; Codex 2026-12-16 F1). A display that can show more than one
+/* KNOWN BEHAVIOUR, not a goal (SPEC 8.4, fork F3; Codex 2026-12-16 F1). A display that can show more than one
  * picture a tick but not two - 100 Hz that the platform reads as 120 - keeps the schedule when its presents come back
  * within a refresh plus 4 ms of the submit: with 10 ms of work on Q 1 (the canonical swap 9.5 ms after the submit), or
  * with any work on swaps that never wait (the queue's wait lands before the submit). Each late tick drops the next
