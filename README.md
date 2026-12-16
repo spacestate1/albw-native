@@ -210,6 +210,11 @@ One window shows one screen at a time – handy on a laptop, TV or the Steam Dec
 Saves and save states live in `~/.local/share/albw-port/`, settings in `~/.config/albw-port/`
 (on Windows: `%USERPROFILE%\.local\share\albw-port\` and `%USERPROFILE%\.config\albw-port\`).
 
+The port keeps copies of your saves in `save/backup/`: `latest` is the last complete save, and
+`auto-01` (newest) to `auto-10` are the saves found when the game started. A damaged or missing save
+file is put back from there by itself. To go back by hand, close the game and copy the four `.bin`
+files from one of these folders into `save/savedata/`.
+
 ### Language
 
 The European game has English, French, German, Italian and Spanish text, all in your ROM. By default
