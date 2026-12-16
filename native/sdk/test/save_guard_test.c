@@ -99,7 +99,28 @@ static void t_older_backup(void) {   /* latest is damaged as well: the start-up 
     assert(!mount() && is(data, 0, 1) && is(data, 1, 77) && is(data, 2, 3));
 }
 static void t_common_rebuilt(void) { put_all(1); record(); del(SG_COMMON); assert(!mount()); SgFile s; sg_read(data, SG_COMMON, &s); assert(s.st == SG_GOOD && is(data, 0, 1) && is(data, 1, 2) && is(data, 2, 3)); }
-static void t_no_backup(void) { put_all(1); record(); cut(1, 10); assert(!mount()); char d[PATH_MAX]; assert(find("damaged-", d) == 1 && is(d, 0, 1) && is(d, 2, 3)); }
+static void t_no_backup(void) {   /* only the damaged slot becomes empty, the others are kept */
+    put_all(1); record(); cut(1, 10);
+    assert(!mount() && is(data, 0, 1) && is(data, 2, 3) && is(data, 3, 4));
+    char d[PATH_MAX];
+    assert(find("damaged-", d) == 1 && is(d, 0, 1) && is(d, 2, 3));
+    SgFile s;
+    sg_read(data, 1, &s);
+    assert(s.st == SG_GOOD && s.b[0] == 8 && s.b[0x1600] == 1 && !s.b[0xD60] && (s.b[0x260] || s.b[0x261]));
+}
+static void t_empty_slots(void) {   /* three slots made at once have different ids; each section has its CRC */
+    put_all(1); record(); cut(0, 0); cut(1, 0); del(2);
+    assert(!mount() && is(data, 3, 4));
+    uint16_t id[3];
+    for (int f = 0; f < 3; f++) {
+        SgFile s;
+        sg_read(data, f, &s);
+        assert(s.st == SG_GOOD && sg_rd32(s.b + 0x13FC) == 0x28F175ADu && sg_rd32(s.b + 0x15FC) == 0x0FBB6D54u);   /* as the game writes */
+        memcpy(&id[f], s.b + 0x260, 2);
+        assert(id[f]);
+    }
+    assert(id[0] != id[1] && id[0] != id[2] && id[1] != id[2]);
+}
 static void t_format_keeps_copy(void) { put_all(1); record(); assert(!mount() && !format()); char d[PATH_MAX]; assert(find("reset-", d) == 1 && all(d, 1)); SgFile s; sg_read(data, 0, &s); assert(s.st == SG_MISSING); }
 static void t_format_refused(void) {   /* no room for the copy: nothing is deleted */
     put_all(1); record();
@@ -134,7 +155,7 @@ int main(int argc, char **argv) {
     static const struct { const char *n; void (*f)(void); } t[] = {
         {"new player", t_new_player}, {"lost format record", t_lost_record}, {"empty format record", t_empty_record},
         {"cut and missing slots", t_cut_slot}, {"older backup", t_older_backup}, {"SaveCommon rebuilt", t_common_rebuilt},
-        {"no backup", t_no_backup}, {"format keeps a copy", t_format_keeps_copy}, {"format refused", t_format_refused},
+        {"no backup", t_no_backup}, {"empty slots", t_empty_slots}, {"format keeps a copy", t_format_keeps_copy}, {"format refused", t_format_refused},
         {"unreadable file", t_unreadable}, {"partial commit", t_commit_partial}, {"rotation", t_rotation}};
     int bad = 0, n = sizeof t / sizeof *t;
     for (int i = 0; i < n; i++) {

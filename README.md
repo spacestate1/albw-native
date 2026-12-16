@@ -215,8 +215,9 @@ Saves and save states live in `~/.local/share/albw-port/`, settings in `~/.confi
 
 The port keeps copies of your saves in `save/backup/`: `latest` is the last complete save, and
 `auto-01` (newest) to `auto-10` are the saves found when the game started. A damaged or missing save
-file is put back from there by itself. To go back by hand, close the game and copy the four `.bin`
-files from one of these folders into `save/savedata/`.
+file is put back from there by itself; with no copy of it, that slot becomes empty and the others are
+kept. To go back by hand, close the game and copy the four `.bin` files from one of these folders
+into `save/savedata/`.
 
 ### Language
 

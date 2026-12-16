@@ -5,6 +5,7 @@
  * a half-written file cannot happen there; on a PC it can (power cut, system crash, a sync tool, a full disk).
  * So, in <save>/backup:
  *   latest/            the last complete set the game committed; a bad file is put back from here
+ *                      (no backup of it at all: an empty slot, so the other slots are kept)
  *   auto-01 .. auto-10 the set found at each start, newest first, only when it changed
  *   damaged-<time>/    the files as they were before a repair
  *   reset-<time>/      the files as they were before the game formatted its save data
@@ -150,6 +151,34 @@ static int sg_load(const char *data, SgFile *s, int *bad) {
     return n;
 }
 
+/* An empty slot as the game makes one (0029386C). id: random, different in each slot, never 0. */
+static void sg_empty_slot(SgFile *s, uint16_t id) {
+    static const struct { uint16_t at; uint8_t v; } set[] = {
+        {0, 8}, {0xC0, 12}, {0xC1, 12}, {0xE7, 2}, {0x188, 255}, {0x189, 255}, {0x18A, 255}, {0x1600, 1}};
+    memset(s, 0, sizeof *s);
+    s->st = SG_GOOD;
+    s->n = SG_SLOT_SIZE;
+    for (size_t i = 0; i < sizeof set / sizeof *set; i++) s->b[set[i].at] = set[i].v;
+    memcpy(s->b + 0x260, &id, 2);
+    for (int i = 0; i < 19; i++) s->b[0x451 + i] = (uint8_t)(i + 1);
+    for (int i = 0; i < 20; i++) s->b[0xE34 + 0x38 * i] = 255;
+    uint32_t c = sg_crc(s->b, 0xDFC);
+    memcpy(s->b + 0xDFC, &c, 4);
+    c = sg_crc(s->b + 0xE00, 0x5FC);
+    memcpy(s->b + 0x13FC, &c, 4);
+    c = sg_crc(s->b + 0x1400, 0x1FC);
+    memcpy(s->b + 0x15FC, &c, 4);
+}
+static uint16_t sg_slot_id(const SgFile *s) {
+    uint16_t id = (uint16_t)time(NULL);
+    for (int f = 0; f < SG_COMMON; f++) {
+        uint16_t v;
+        memcpy(&v, s[f].b + 0x260, 2);
+        if (!id || (s[f].st == SG_GOOD && v == id)) { id++; f = -1; }
+    }
+    return id;
+}
+
 /* Before the game reads its saves. Returns how many files exist, -1 = one cannot be read (msg says which: the game
  * would take it for damaged and reset every save, so the caller must stop). */
 static int sg_start(const char *root, char *msg, size_t msgn) {
@@ -188,7 +217,10 @@ static int sg_start(const char *root, char *msg, size_t msgn) {
                 snprintf(dir, sizeof dir, "an empty one");
                 g.st = SG_GOOD;
             }
-            if (g.st != SG_GOOD) { fprintf(stderr, "saves: no backup of %s: the game will start with empty saves\n", sg_names[f]); continue; }
+            if (g.st != SG_GOOD) {   /* only this slot is lost: left as it is, the game would reset the others too */
+                sg_empty_slot(&g, sg_slot_id(s));
+                snprintf(dir, sizeof dir, "an empty one (no backup of it)");
+            }
             if (sg_write(data, f, &g)) { fprintf(stderr, "saves: cannot restore %s: %s\n", sg_names[f], strerror(errno)); continue; }
             fprintf(stderr, "saves: %s restored from %s\n", sg_names[f], dir);
             s[f] = g;
