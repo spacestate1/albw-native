@@ -1237,19 +1237,62 @@ static void test_sub_late_present(void) {
  * nothing else changes - not the counts of the schedule's ticks, not what is shown. PR #164's 2f2-r1: the canonical
  * swap's return modulo the refresh, from the vblank the tick started at, is the display's slot phase there */
 static void test_sub_telemetry(void) {
-    PaceSub a, b;
+    PaceSub a;
     pace_sub_reset(&a, 1, 0);
-    pace_sub_reset(&b, 1, 0);
     uint64_t n = 1;
+    /* every tick has its in-between picture, one guest vblank after the last, nothing late: each tick the caller lets
+       show one shows it, the others show none (expected values, not a second scheduler: Codex 2026-12-16 F6) */
     for (int i = 0; i < 300; i++, n++) {
         int ok = i % 3 != 1;
-        int sa = pace_sub_show(&a, 1, n, ok), sb = ok ? pace_sub_show(&b, 1, n, 1) : (pace_sub_show(&b, 1, n, 0), 0);
-        CHECK(sa == sb, "tick %d: the counter changed what is shown", i);
+        int sa = pace_sub_show(&a, 1, n, ok);
+        CHECK(sa == ok, "tick %d: shown %d, the caller allowed %d", i, sa, ok);
         pace_sub_end(&a, sa, 0, 0);
-        pace_sub_end(&b, sb, 0, 0);
     }
     CHECK(a.unjudged == 100 && a.ticks == 200 && a.subs == 200, "not judged %llu, ticks %llu, in-between %llu",
           (unsigned long long)a.unjudged, (unsigned long long)a.ticks, (unsigned long long)a.subs);
+    /* a drop decided before a tick not judged waits for the next judged tick (as before the counter) */
+    PaceSub d;
+    pace_sub_reset(&d, 1, 0);
+    uint64_t dn = 1;
+    CHECK(pace_sub_show(&d, 1, dn++, 1) == 1, "first tick shows");
+    CHECK(pace_sub_end(&d, 1, PACE_SUB_LATE_DROP_NS + 1000000, 0) == PACE_SUB_EV_DROP, "late: the next one drops");
+    CHECK(pace_sub_show(&d, 1, dn++, 0) == 0 && d.unjudged == 1 && d.drops == 0 && d.drop_next,
+          "not judged: the drop is still pending (unjudged %llu, drops %llu)", (unsigned long long)d.unjudged,
+          (unsigned long long)d.drops);
+    pace_sub_end(&d, 0, 0, 0);
+    CHECK(pace_sub_show(&d, 1, dn++, 1) == 0 && d.drops == 1 && !d.drop_next, "the next judged tick drops");
+    pace_sub_end(&d, 0, 0, 0);
+    CHECK(pace_sub_show(&d, 1, dn++, 1) == 1, "then shows again");
+    pace_sub_end(&d, 1, 0, 0);
+    /* the loss window ages on ticks not judged: 5 ticks late from their presents, then `gap` ticks not judged, then a
+       sixth: within the window it loses the schedule, after 120 ticks not judged the five have aged out */
+    static const int gaps[] = {10, 120};
+    for (int gi = 0; gi < 2; gi++) {
+        PaceSub w;
+        pace_sub_reset(&w, 1, 0);
+        uint64_t wn = 1;
+        const uint64_t L = PACE_SUB_LATE_DROP_NS + 1000000;
+        int ev = 0;
+        for (int k = 0; k < PACE_SUB_LOST_DROPS; k++) {
+            if (k == PACE_SUB_LOST_DROPS - 1)
+                for (int j = 0; j < gaps[gi]; j++) {
+                    pace_sub_show(&w, 1, wn++, 0);
+                    pace_sub_end(&w, 0, 0, 0);
+                }
+            CHECK(pace_sub_show(&w, 1, wn++, 1) == 1, "gap %d: late tick %d shows", gaps[gi], k);
+            ev = pace_sub_end(&w, 1, L, L);
+            if (k < PACE_SUB_LOST_DROPS - 1) {   /* its drop */
+                pace_sub_show(&w, 1, wn++, 1);
+                pace_sub_end(&w, 0, 0, 0);
+            }
+        }
+        if (gaps[gi] < PACE_SUB_LOST_WINDOW - 2 * PACE_SUB_LOST_DROPS)
+            CHECK(ev == PACE_SUB_EV_LOST && w.losses == 1, "gap %d: within the window, lost (ev %d)", gaps[gi], ev);
+        else
+            CHECK(ev == PACE_SUB_EV_DROP && w.losses == 0 && w.present_late == PACE_SUB_LOST_DROPS,
+                  "gap %d: the first five aged out on ticks not judged (ev %d, losses %llu)", gaps[gi], ev,
+                  (unsigned long long)w.losses);
+    }
     a.lost = 1;
     pace_sub_show(&a, 1, n++, 0);
     CHECK(a.unjudged == 100, "a lost tick is not counted as not judged");
