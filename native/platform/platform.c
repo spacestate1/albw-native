@@ -2285,6 +2285,15 @@ static void plat_layout_cursor(int which) {
 static int plat_mkdirs(const char *dir) {
     char d[600];
     if (snprintf(d, sizeof d, "%s", dir) >= (int)sizeof d || !d[0]) return -1;
+    /* no trailing separator: MSVCRT's stat (the Windows loader's) answers ENOENT for "C:/dir/". The root
+       ("/") and a drive root ("C:/", not "C:": that is the drive's current folder) keep theirs */
+    size_t n = strlen(d);
+    while (n > 1 && PLAT_DIRSEP(d[n - 1])
+#ifdef ALBW_WINDOWS
+           && !(n == 3 && d[1] == ':')
+#endif
+          )
+        d[--n] = 0;
     for (char *p = d + 1; *p; p++)
         if (PLAT_DIRSEP(*p)) {
             char c = *p;

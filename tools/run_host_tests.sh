@@ -717,6 +717,10 @@ PY
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -Wno-unused-function -I"$TMP" \
             native/platform/test/mkdirs_test.c -o "$TMP/mkdirs_test$m" || return 1
         "$TMP/mkdirs_test$m" || return 1
+        # the Windows build's separators ('\\', a drive root) and trailing-separator stripping, run on the host
+        clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -Wno-unused-function -DALBW_WINDOWS -I"$TMP" \
+            native/platform/test/mkdirs_test.c -o "$TMP/mkdirs_test_win$m" || return 1
+        "$TMP/mkdirs_test_win$m" || return 1
         resolve_sdl_cflags "$m"
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror "${SDL_CFLAGS[@]}" \
             native/platform/test/rumble_test.c -lm -o "$TMP/rumble_test$m" || return 1

@@ -1,6 +1,9 @@
 /* platform.c plat_mkdirs (ALBW_MKDIRS_BLOCK, extracted by tools/run_host_tests.sh): mkdir -p without a shell.
  * The screenshot folder used system("mkdir -p '<dir>'"), which a quote in the path broke (and the rest of such
- * a path ran as a command). plat_shot_dir (the same block): the folder's path, refused when it does not fit. */
+ * a path ran as a command). plat_shot_dir (the same block): the folder's path, refused when it does not fit.
+ * Built twice: as is, and with -DALBW_WINDOWS ('\\' separates, a bare drive is skipped; run on the host, so only
+ * the cases that mean the same on both). */
+#include <limits.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,7 +14,11 @@
 /* the block's stat(), with one path answering EOVERFLOW: what 32-bit glibc stat does for a 64-bit inode
    number (XFS inode64), although the folder is there */
 static const char *g_overflow_path;
+/* the path of the block's last stat: the final check must see no trailing separator (MSVCRT's _stat64, which
+   the Windows loader's stat calls, answers ENOENT for "C:/dir/" although the folder is there) */
+static char g_stat_path[700];
 static int test_stat(const char *p, struct stat *st) {
+    snprintf(g_stat_path, sizeof g_stat_path, "%s", p);
     if (g_overflow_path && !strcmp(p, g_overflow_path)) { errno = EOVERFLOW; return -1; }
     return stat(p, st);
 }
@@ -38,9 +45,16 @@ int main(void) {
     CHECK(plat_mkdirs(p) == 0 && is_dir(p));
     snprintf(q, sizeof q, "%s/ran", base);
     CHECK(access(q, F_OK) != 0);
-    /* a trailing slash */
+    /* a trailing slash: made, and checked without it */
     snprintf(p, sizeof p, "%s/d/e/", base);
-    CHECK(plat_mkdirs(p) == 0 && is_dir(p));
+    snprintf(q, sizeof q, "%s/d/e", base);
+    CHECK(plat_mkdirs(p) == 0 && is_dir(p) && !strcmp(g_stat_path, q));
+    snprintf(p, sizeof p, "%s/d/f//", base);
+    snprintf(q, sizeof q, "%s/d/f", base);
+    CHECK(plat_mkdirs(p) == 0 && is_dir(q) && !strcmp(g_stat_path, q));
+    /* the root alone stays the root */
+    CHECK(plat_mkdirs("/") == 0 && !strcmp(g_stat_path, "/"));
+    CHECK(plat_mkdirs("//") == 0 && !strcmp(g_stat_path, "/"));
     /* a file in the way: an error, not success */
     snprintf(p, sizeof p, "%s/file", base);
     FILE *f = fopen(p, "w");
@@ -55,12 +69,29 @@ int main(void) {
     lng[0] = '/';
     lng[sizeof lng - 1] = 0;
     CHECK(plat_mkdirs(lng) != 0);
+#ifndef ALBW_WINDOWS
     /* POSIX names may hold ':' and '\\' (only the Windows build reads '\\' as a separator or skips "C:") */
     snprintf(p, sizeof p, "%s/data:/x", base);
     CHECK(plat_mkdirs(p) == 0 && is_dir(p));
     snprintf(p, sizeof p, "%s/p\\q/r", base);
     snprintf(q, sizeof q, "%s/p", base);
     CHECK(plat_mkdirs(p) == 0 && is_dir(p) && access(q, F_OK) != 0);
+#else
+    /* Windows: a trailing '\\' is a separator too, and a drive root keeps its separator ("C:" is the drive's
+       current folder, not its root). Run inside base: on the host "C:" is an ordinary relative name */
+    snprintf(p, sizeof p, "%s/s\\", base);
+    snprintf(q, sizeof q, "%s/s", base);
+    CHECK(plat_mkdirs(p) == 0 && is_dir(q) && !strcmp(g_stat_path, q));
+    char cwd[PATH_MAX];
+    if (getcwd(cwd, sizeof cwd) && !chdir(base)) {
+        CHECK(plat_mkdirs("C:/") == 0 && !strcmp(g_stat_path, "C:/"));
+        CHECK(plat_mkdirs("C:\\") == 0 && !strcmp(g_stat_path, "C:\\"));
+        CHECK(plat_mkdirs("C:/w/") == 0 && !strcmp(g_stat_path, "C:/w"));
+        CHECK(chdir(cwd) == 0);
+    } else {
+        CHECK(!"cannot change into the test folder");
+    }
+#endif
     /* the umask decides the mode, as with mkdir -p (a shared group folder stays group-writable) */
     mode_t um = umask(002);
     snprintf(p, sizeof p, "%s/m/n", base);
