@@ -10,7 +10,10 @@ is included. The European file:
 The name does not matter (a renamed copy works); the contents must match. A decrypted
 dump of the American (USA) release works too (English, French or Spanish text). The
 Japanese release does not. Save states are tied to the release they were saved with, and
-both releases use the same 10 slots here: keep one release per folder.
+both releases use the same 10 slots, even from separate copies of this folder (the slots are
+in your user folder, below). To keep them apart: give each copy an "albw-data" folder next to
+ALBW.exe (portable mode: its saves, save states and settings stay in there), or set
+ALBW_STATE_DIR to another folder, or use different slot numbers for each release.
 
 1. Unzip this folder anywhere (keep all files together).
 2. Put your .3ds file in the "roms" folder inside it (or next to ALBW.exe).

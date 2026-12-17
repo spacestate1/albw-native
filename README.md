@@ -37,7 +37,10 @@ With `./run.sh`, put the American ROM's path in `~/.config/albw-port/rom_path_us
 by default (`./run.sh --eu` plays the European one from `rom_path`, `./run.sh --usa` the American one),
 and its save states go to `~/.local/share/albw-port/states-usa`. The other launchers (Windows, AppImage,
 Android) keep both releases' save states in the same slots, so a state saved with one release replaces
-the other's in that slot.
+the other's in that slot. Separate install folders do not help: they all use the slots in your home
+folder (`%USERPROFILE%` on Windows). To keep them apart, use portable mode (an `albw-data` folder next to
+each copy, see below), set `ALBW_STATE_DIR` to another folder for one release, or use different slot
+numbers for each release.
 
 ## Play
 
