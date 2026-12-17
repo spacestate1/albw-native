@@ -825,6 +825,9 @@ suite_layout() {
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -fno-strict-aliasing \
             native/platform/layout.c native/platform/test/layout_test.c -o "$TMP/layout_test$m" || return 1
         "$TMP/layout_test$m" || return 1
+        # the Esc menu cycles languages through layout_language_next with the ROM's region (PR #168 review G7)
+        grep -q 'layout_language_next(menu_language(), dir, albw_rom_usa())' native/platform/menu.c \
+            || { echo "menu.c: MI_LANG must cycle with layout_language_next(..., albw_rom_usa())" >&2; return 1; }
         # the game (services.c ALBW_CFGLANG_BLOCK) and the Esc menu (layout.c) agree on `language arabic`
         sed -n '/ALBW_CFGLANG_BLOCK_BEGIN/,/ALBW_CFGLANG_BLOCK_END/p' native/sdk/services.c > "$TMP/cfgsvc_block.inc" || return 1
         grep -q 'int cfg_language(void)' "$TMP/cfgsvc_block.inc" || return 1
