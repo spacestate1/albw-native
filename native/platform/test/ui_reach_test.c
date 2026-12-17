@@ -1,4 +1,4 @@
-/* UI reachability baseline for the Android on-screen controls (docs/testing/UI-BASELINE.md, section 2; AGENTS.md section 9).
+/* UI reachability baseline for the Android on-screen controls (docs/testing/UI-BASELINE.md, section 2; AGENTS.md section 10).
  *
  * Runs the real vpad.c (layout, hit test, Back key) and layout.c over phones, tablets and foldables, in both
  * orientations, in every screen mode a player can pick: each layout preset (with swap; Custom with its starting

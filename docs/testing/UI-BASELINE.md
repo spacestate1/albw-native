@@ -2,7 +2,7 @@
 
 Every way a player reaches the port's UI and the game's own menus, on each platform, and how each one is
 tested. Its purpose is that a UI change cannot quietly take away the only way to reach something. Read
-`AGENTS.md` section 9 for when to run what.
+`AGENTS.md` section 10 for when to run what.
 
 **Automated:**
 - `native/platform/test/ui_reach_test.c` checks Android touch reachability.
