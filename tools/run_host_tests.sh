@@ -904,6 +904,11 @@ suite_runtime_ss_compile() {
         clang "${cf[@]}" "${SDL_CFLAGS[@]}" -fms-extensions -ffunction-sections -fdata-sections -Wl,--gc-sections \
             native/arabic/state_test.c native/sdk/fs.c native/runtime/pmem.c -o "$TMP/arabic_state_$m" || return 1
         "$TMP/arabic_state_$m" || return 1
+        # the American ROM: detection, US_ folders, states kept apart from the European ROM's (sdk/rom_region.c)
+        clang "${cf[@]}" "${SDL_CFLAGS[@]}" -fms-extensions -ffunction-sections -fdata-sections -Wl,--gc-sections \
+            native/sdk/test/rom_usa_test.c native/sdk/fs.c native/runtime/pmem.c -o "$TMP/rom_usa_$m" || return 1
+        rm -rf "$TMP/rom_usa_dir_$m"; mkdir "$TMP/rom_usa_dir_$m" || return 1
+        "$TMP/rom_usa_$m" "$TMP/rom_usa_dir_$m" || return 1
         # save files: backups, repair, no reset over existing saves (GitHub #139, sdk/save_guard.h)
         clang "${cf[@]}" "${SDL_CFLAGS[@]}" -DSG_READ_TRIES=2 -Wno-unused-function -fms-extensions -ffunction-sections -fdata-sections -Wl,--gc-sections \
             native/sdk/test/save_guard_test.c native/sdk/fs.c native/runtime/pmem.c -o "$TMP/save_guard_$m" || return 1

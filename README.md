@@ -27,8 +27,12 @@ European release** that you made yourself:
 | SHA-1 | `4d2da91fa0edef9eef07e471527461396cc3faf2` |
 | `.code` SHA-1 (what the build checks) | `2aeee593a695f2ce1196b844026567f227472f0b` |
 
-The file name itself does not matter (a renamed file works); the contents must match. The USA and
-Japanese releases do not work: the decompiled code is tied to the European release's addresses.
+The file name itself does not matter (a renamed file works); the contents must match.
+
+**The American (USA) release also works to play** (`CTR-P-BZLE`, decrypted): the game code stays the
+European one, and everything else is read from the USA ROM, with its English, French or Spanish text.
+Save states are tied to the release they were saved with; regular saves are not. Building from source
+still needs the European ROM. The Japanese release does not work.
 
 ## Play
 
@@ -264,7 +268,8 @@ into `save/savedata/`.
 
 ### Language
 
-The European game has English, French, German, Italian and Spanish text, all in your ROM. By default
+The European game has English, French, German, Italian and Spanish text, all in your ROM (the American
+one has English, French and Spanish; German, Italian and Arabic fall back to English). By default
 the game follows your computer's language (English for any other). To choose: `Esc > File >
 Game language`, use left/right, then choose Restart (Enter or A). Unsaved progress will be lost.
 Esc or B cancels. The same setting is the `language`
@@ -321,7 +326,7 @@ in Citra). Stereoscopic 3D (issue #1) is not part of this.
 Loose files matching paths inside the European ROM's RomFS (for example translation patches or layout
 edits) override the ROM's copies at start-up. Put them in `~/.local/share/albw-port/romfs/`
 (portable / launcher mode: `<data>/share/albw-port/romfs/`), or point `ALBW_ROMFS_DIR=<folder>` at
-the directory (for example `EU_English/FieldLight.szs` inside it). Only files that already exist in
+the directory (for example `EU_English/FieldLight.szs` inside it; `US_English/...` with an American ROM). Only files that already exist in
 the ROM's RomFS are replaced; `ALBW_FS_LOG=1` logs each matched override.
 
 ## Save sets (speed runs)

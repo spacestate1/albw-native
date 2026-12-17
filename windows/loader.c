@@ -2257,7 +2257,7 @@ static void pick_rom(void) {
         ofn.lpstrFilter = "3DS game (*.3ds, *.cci)\0*.3ds;*.cci\0All files\0*.*\0";
         ofn.lpstrFile = line;
         ofn.nMaxFile = sizeof line;
-        ofn.lpstrTitle = "Choose your decrypted A Link Between Worlds .3ds (EU)";
+        ofn.lpstrTitle = "Choose your decrypted A Link Between Worlds .3ds (EU or USA)";
         ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
         if (!GetOpenFileNameA(&ofn)) ExitProcess(0);
         slashes(line);

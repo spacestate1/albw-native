@@ -143,6 +143,7 @@ static struct {
     uint64_t exefs_off;     /* absolute file offset of the ExeFS header */
     uint64_t exefs_size;
     char path[4096];        /* the file opened (albw_rom_path) */
+    int usa;                /* the American release (CTR-P-BZLE): US/ and US_<language>/ folders (albw_rom_usa) */
 } rom;
 
 static uint32_t rd32(const uint8_t *p) {
@@ -194,7 +195,7 @@ static void rom_forget(const char *path) {
  * (recomplauncher.json exit_codes). On Android the file is the app's own copy (android.c choose_rom): delete it,
  * or every start loads it again and stops (GitHub issue 24). */
 #define ALBW_EXIT_BAD_ROM 3
-enum { ROM_WHY_OPEN, ROM_WHY_NOT3DS, ROM_WHY_OTHER_GAME, ROM_WHY_USA, ROM_WHY_JPN, ROM_WHY_ENCRYPTED, ROM_WHY_CUT };
+enum { ROM_WHY_OPEN, ROM_WHY_NOT3DS, ROM_WHY_OTHER_GAME, ROM_WHY_JPN, ROM_WHY_ENCRYPTED, ROM_WHY_CUT };
 __attribute__((noreturn, format(printf, 3, 4))) static void rom_reject(const char *path, int why, const char *fmt, ...) {
     va_list ap;
     fputs("FATAL: ", stderr);
@@ -207,14 +208,14 @@ __attribute__((noreturn, format(printf, 3, 4))) static void rom_reject(const cha
         [ROM_WHY_OPEN] = "The game file could not be opened.",
         [ROM_WHY_NOT3DS] = "This file is not a 3DS game file. It won't work.",
         [ROM_WHY_OTHER_GAME] = "This is a different game, not A Link Between Worlds.",
-        [ROM_WHY_USA] = "This is the American (USA) version of the game. It won't work.",
         [ROM_WHY_JPN] = "This is the Japanese version of the game. It won't work.",
         [ROM_WHY_ENCRYPTED] = "This game file is still encrypted. It won't work.",
         [ROM_WHY_CUT] = "This game file is incomplete (cut off). It won't work.",
     };
     char msg[1024];
     snprintf(msg, sizeof msg,
-             "%s\n\nUse the European (EUR) version of A Link Between Worlds, decrypted, as a .3ds or .cci file.\n\n"
+             "%s\n\nUse the European (EUR) or American (USA) version of A Link Between Worlds, decrypted, as a .3ds or .cci "
+             "file.\n\n"
 #ifdef ALBW_ANDROID
              "Start the app again to choose another file.\n\n"
 #else
@@ -907,13 +908,17 @@ static void rom_open_locked(void) {
     if (read_exact(fd, n, sizeof n, ncch) != 0 || memcmp(n + 0x100, "NCCH", 4) != 0)
         ROM_FATAL(path, ROM_WHY_NOT3DS, "fs: ROM '%s': no NCCH header at 0x%llx", path, (unsigned long long)ncch);
 
-    /* product code (NCCH +0x150): the game code is built from the European release (CTR-P-BZLP) */
+    /* product code (NCCH +0x150). The game code is built from the European release (CTR-P-BZLP). The American one
+     * (CTR-P-BZLE) has the same World/ and Archive/ files byte for byte; only its region and language folders are
+     * named US... (sdk/rom_region.c makes the game ask for those). */
+    int usa = 0;
     if (!memcmp(n + 0x150, "CTR-", 4)) {
         if (memcmp(n + 0x150, "CTR-P-BZL", 9))
-            ROM_FATAL(path, ROM_WHY_OTHER_GAME, "fs: '%s' is another game (%.10s): the European A Link Between Worlds (CTR-P-BZLP) is needed", path, (const char *)n + 0x150);
-        if (n[0x159] == 'E' || n[0x159] == 'J')
-            ROM_FATAL(path, n[0x159] == 'E' ? ROM_WHY_USA : ROM_WHY_JPN, "fs: '%s' is the %s release (%.10s): only the European one (CTR-P-BZLP) works", path,
-                      n[0x159] == 'E' ? "American" : "Japanese", (const char *)n + 0x150);
+            ROM_FATAL(path, ROM_WHY_OTHER_GAME, "fs: '%s' is another game (%.10s): the European or American A Link Between Worlds (CTR-P-BZLP / CTR-P-BZLE) is needed", path, (const char *)n + 0x150);
+        if (n[0x159] == 'J')
+            ROM_FATAL(path, ROM_WHY_JPN, "fs: '%s' is the Japanese release (%.10s): only the European and American ones (CTR-P-BZLP / CTR-P-BZLE) work", path,
+                      (const char *)n + 0x150);
+        usa = n[0x159] == 'E';
     }
 
     rom.exefs_off = ncch + (uint64_t)rd32(n + 0x1A0) * 0x200;
@@ -954,11 +959,13 @@ static void rom_open_locked(void) {
         ROM_FATAL(path, ROM_WHY_CUT, "fs: ROM '%s' is cut off: its data should reach %llu MB (an incomplete dump or copy)", path,
                   (unsigned long long)((rom.romfs_l3_off + l3_size) >> 20));
     rom.fd = fd;
+    rom.usa = usa;
     rom.ready = 1;
     plat_startup_mark_rom();
     snprintf(rom.path, sizeof rom.path, "%s", path);
     vrom_init_locked();
     if (getenv("ALBW_SELFTEST_PREAD")) selftest_pread(fd, rom.romfs_l3_off);
+    if (usa) fprintf(stderr, "fs: American (USA) release\n");
     fs_log("ROM %s: RomFS level 3 at 0x%llx size 0x%llx, ExeFS at 0x%llx", path,
            (unsigned long long)rom.romfs_l3_off, (unsigned long long)rom.romfs_l3_size,
            (unsigned long long)rom.exefs_off);
@@ -971,6 +978,15 @@ const char *albw_rom_path(void) {
     rom_open_locked();
     pthread_mutex_unlock(&fs_lock);
     return rom.path;
+}
+
+/* 1 = the ROM is the American release (opened on first use) */
+int albw_rom_usa(void) {
+    pthread_mutex_lock(&fs_lock);
+    rom_open_locked();
+    int usa = rom.usa;
+    pthread_mutex_unlock(&fs_lock);
+    return usa;
 }
 
 /* Find an ExeFS section by name ("icon", "banner", "logo", ".code").  fs_lock held. */
@@ -2093,9 +2109,13 @@ struct fs_server_object *func_003C93A0(struct fs_server_object *obj) {
  * current descriptor if that slot is still the same open file; otherwise they come back closed. */
 #include "../runtime/runtime.h"
 /* The translated font and messages in memory must agree with the mounted
- * RomFS, even when the state has no open file handles. Keep FRA1 for stock. */
+ * RomFS, even when the state has no open file handles. Keep FRA1 for stock.
+ * A USA ROM's states hold its file offsets and US_ folder names: a tag of their own. */
+#define FS_TAG_STOCK 0x31415246u    /* FRA1 */
+#define FS_TAG_ARABIC 0x41415246u   /* FRAA */
+#define FS_TAG_USA 0x55415246u      /* FRAU */
 static uint32_t fs_archive_tag(void) {
-    return albw_arabic ? 0x41415246u : 0x31415246u;   /* FRAA / FRA1 */
+    return rom.usa ? FS_TAG_USA : albw_arabic ? FS_TAG_ARABIC : FS_TAG_STOCK;
 }
 
 void albw_fs_ss_write(SsBuf *b) {
@@ -2109,7 +2129,11 @@ int albw_fs_ss_check(SsBuf *b, char *why, size_t whylen) {
     size_t n1, n2;
     SsBuf probe = *b;
     uint32_t tag = ss_get_u32(&probe);
-    if (!probe.err && tag != fs_archive_tag() && (tag == 0x41415246u || tag == 0x31415246u)) {
+    if (!probe.err && tag != fs_archive_tag() && (tag == FS_TAG_USA || (rom.usa && (tag == FS_TAG_ARABIC || tag == FS_TAG_STOCK)))) {
+        snprintf(why, whylen, "this state was saved with the %s ROM", tag == FS_TAG_USA ? "American (USA)" : "European");
+        return -1;
+    }
+    if (!probe.err && tag != fs_archive_tag() && (tag == FS_TAG_ARABIC || tag == FS_TAG_STOCK)) {
         snprintf(why, whylen, "restart with Arabic %s to load this state", albw_arabic ? "off" : "on");
         return -1;
     }

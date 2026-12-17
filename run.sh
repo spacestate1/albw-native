@@ -4,6 +4,10 @@
 #   ./run.sh                 run the last built game (says so when sources changed since the last link)
 #   ./run.sh --link          relink first (after code changes; a few minutes), then run
 #   ./run.sh --gdb           run under gdb (shows where it stops)
+#   ./run.sh --usa | --eu    play the American / European ROM. Default: the American one when its path is in
+#                            ~/.config/albw-port/rom_path_usa, else the European one (rom_path). The American one
+#                            runs build/albw-usa (--link links that file) and keeps its save states in states-usa:
+#                            states only load with the ROM they were saved with. Saves are shared.
 #   ./run.sh --viewer [model [index]]   asset viewer: draws a model + texture decoded from your ROM
 #                            e.g. the title tree (textures in a second file):
 #   ALBW_VIEWER_TEXFILE=World/Course/fld_o_Common.bch ./run.sh --viewer 'Archive/FieldLight10.szs#c640797a'
@@ -26,6 +30,28 @@
 #           The full list is in README.md, "Controls".
 set -euo pipefail
 cd "$(dirname "$0")"
+
+# which ROM: --usa / --eu, else the American one when recorded; ALBW_ROM from the environment wins over the default
+CFG="${XDG_CONFIG_HOME:-$HOME/.config}/albw-port"
+BIN=build/albw REGION=
+KEEP=()
+for a in "$@"; do
+    case "$a" in
+        --usa) REGION=usa ;;
+        --eu) REGION=eu ;;
+        *) KEEP+=("$a") ;;
+    esac
+done
+set -- "${KEEP[@]+"${KEEP[@]}"}"
+[[ -z "$REGION" && -z "${ALBW_ROM:-}" && -s "$CFG/rom_path_usa" ]] && REGION=usa
+if [[ "$REGION" == usa ]]; then
+    ALBW_ROM=$(cat "$CFG/rom_path_usa" 2>/dev/null) || { echo "No American ROM recorded: put its path in $CFG/rom_path_usa"; exit 1; }
+    BIN=build/albw-usa
+    export ALBW_STATE_DIR="${ALBW_STATE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/albw-port/states-usa}"
+    mkdir -p "$ALBW_STATE_DIR"
+elif [[ "$REGION" == eu ]]; then
+    unset ALBW_ROM
+fi
 
 if [[ "${1:-}" == "--qt" ]]; then
     shift   # ALBW_ROM from the environment, else the ROM chosen in File > Open ROM
@@ -80,24 +106,24 @@ if [[ ! -f "$ALBW_ROM" ]]; then
     echo "Set ALBW_ROM=/path/to/your/decrypted.3ds"
     exit 1
 fi
-# only a note when a source of the port changed after build/albw was linked (./run.sh --link relinks)
-if [[ $LINK -eq 0 && -x build/albw ]]; then
-    newer=$(find native third_party/wayland tools/link.sh build/decomp/report.json -newer build/albw -type f \
+# only a note when a source of the port changed after the game was linked (./run.sh --link relinks)
+if [[ $LINK -eq 0 && -x $BIN ]]; then
+    newer=$(find native third_party/wayland tools/link.sh build/decomp/report.json -newer $BIN -type f \
                  \( -name '*.c' -o -name '*.h' -o -name '*.json' -o -name '*.txt' -o -name '*.sh' \) 2>/dev/null | head -1)
-    [[ -n "$newer" ]] && echo "== note: sources changed since build/albw was linked (./run.sh --link to rebuild)"
+    [[ -n "$newer" ]] && echo "== note: sources changed since $BIN was linked (./run.sh --link to rebuild)"
 fi
-if [[ $LINK -eq 1 || ! -x build/albw ]]; then
+if [[ $LINK -eq 1 || ! -x $BIN ]]; then
     if [[ ! -f build/decomp/report.json ]]; then
         echo "No build yet. Full build (about 20-30 min):"
         echo "  python3 tools/build_decomp.py && python3 tools/resolve_names.py && ./run.sh --link"
         exit 1
     fi
     echo "== linking"
-    tools/link.sh
+    ALBW_LINK_OUT=$BIN tools/link.sh
 fi
 
-echo "== running build/albw (ROM: $ALBW_ROM)"
+echo "== running $BIN (ROM: $ALBW_ROM)"
 if [[ $GDB -eq 1 ]]; then
-    exec gdb -q -ex run -ex bt --args ./build/albw "${ARGS[@]+"${ARGS[@]}"}"
+    exec gdb -q -ex run -ex bt --args ./$BIN "${ARGS[@]+"${ARGS[@]}"}"
 fi
-exec ./build/albw "${ARGS[@]+"${ARGS[@]}"}"
+exec ./$BIN "${ARGS[@]+"${ARGS[@]}"}"
