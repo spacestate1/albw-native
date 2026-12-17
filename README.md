@@ -15,7 +15,7 @@ scene still play). See [Status](#status) and [STATUS.md](STATUS.md).
 ## You need your own game
 
 No game data is included: no ROM, keys, assets or saves. You need a **decrypted dump of the
-European release** that you made yourself:
+European release** (or the American one, below) that you made yourself:
 
 ```
 0487 - Legend of Zelda, The - A Link Between Worlds (Europe) (En,Fr,De,Es,It) Decrypted.3ds
@@ -33,6 +33,20 @@ The file name itself does not matter (a renamed file works); the contents must m
 European one, and everything else is read from the USA ROM, with its English, French or Spanish text.
 Save states are tied to the release they were saved with; regular saves are not. Building from source
 still needs the European ROM. The Japanese release does not work.
+Each release keeps its own save states, whichever launcher you use (Windows, AppImage, Android, `./run.sh`):
+the game picks the folder from the ROM it detects. The European ROM's states stay in
+`~/.local/share/albw-port/states` (where every earlier version kept them), the American ROM's go to
+`~/.local/share/albw-port/states-usa`, made at the first save state. On Windows that is under
+`%USERPROFILE%`, on Android in the app's data folder, and in portable mode (below) inside the portable
+folder. `ALBW_STATE_DIR` still overrides both.
+With `./run.sh`, put the American ROM's path in `~/.config/albw-port/rom_path_usa`: it is then played
+by default (`./run.sh --eu` plays the European one from `rom_path`, `./run.sh --usa` the American one).
+On Windows, `ALBW.exe --rom path\to\usa.3ds` always plays that file. Otherwise a ROM chosen earlier in the
+file dialog (saved in `%USERPROFILE%\.config\albw-port\rom_path`) comes first; without one, `ALBW.exe` looks in
+its `roms\` folder and next to it and takes a verified dump with the European dump's size (748,580,864 bytes),
+else the first verified dump it finds, else an image without a product code. With both releases there, that is
+the European one, unless the American dump has the same size (then the first one found): to play the American
+one, use `--rom`, or keep only the American file there (and delete `rom_path` if it names the European one).
 
 ## Play
 
@@ -67,7 +81,7 @@ with `./build.sh`.
 
 1. Download `ALBW-windows-v<version>.zip` from the [latest release](https://github.com/spacestate1/albw-native/releases/latest)
    and unzip it (keep all files in the folder together).
-2. Put your decrypted European `.3ds` in the `roms\` folder (or next to `ALBW.exe`, or pick it in
+2. Put your decrypted European (or American) `.3ds` in the `roms\` folder (or next to `ALBW.exe`, or pick it in
    the file dialog on first start).
 3. Double-click `ALBW.exe` (or start with `ALBW.exe --rom path\to\game.3ds`).
 
@@ -258,7 +272,8 @@ One window shows one screen at a time – handy on a laptop, TV or the Steam Dec
   `Esc > Screens > Corner X/Y/B HUD items`.
 
 Saves and save states live in `~/.local/share/albw-port/`, settings in `~/.config/albw-port/`
-(on Windows: `%USERPROFILE%\.local\share\albw-port\` and `%USERPROFILE%\.config\albw-port\`).
+(on Windows: `%USERPROFILE%\.local\share\albw-port\` and `%USERPROFILE%\.config\albw-port\`). Save
+states are in `states/` (European ROM) and `states-usa/` (American ROM).
 
 The port keeps copies of your saves in `save/backup/`: `latest` is the last complete save, and
 `auto-01` (newest) to `auto-10` are the saves found when the game started. A damaged or missing save

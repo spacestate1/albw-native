@@ -530,6 +530,17 @@ static int layout_onoff(const char *arg, int cur) {
     return cur;
 }
 
+int layout_language_available(int lang, int usa) {
+    if ((unsigned)lang >= 9) return 0;
+    return !usa || (lang != 3 && lang != 4 && lang != 6);   /* sdk/rom_region.c gives those English */
+}
+int layout_language_next(int lang, int dir, int usa) {
+    if ((unsigned)lang >= 9) lang = 0;
+    do lang = (lang + (dir < 0 ? 8 : 1)) % 9;
+    while (!layout_language_available(lang, usa));
+    return lang;
+}
+
 const char *layout_cvd_key(int cvd) {
     static const char *const k[LAYOUT_CVD_COUNT] = {"off", "protan", "deutan", "tritan"};
     return (unsigned)cvd < LAYOUT_CVD_COUNT ? k[cvd] : k[0];

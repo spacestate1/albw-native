@@ -4,10 +4,12 @@
 #   ./run.sh                 run the last built game (says so when sources changed since the last link)
 #   ./run.sh --link          relink first (after code changes; a few minutes), then run
 #   ./run.sh --gdb           run under gdb (shows where it stops)
-#   ./run.sh --usa | --eu    play the American / European ROM. Default: the American one when its path is in
-#                            ~/.config/albw-port/rom_path_usa, else the European one (rom_path). The American one
-#                            keeps its save states in states-usa: states only load with the ROM they were saved
-#                            with. Saves are shared. A separate build/albw-usa is used while newer than build/albw.
+#   ./run.sh --usa | --eu    play the American / European ROM: ALBW_ROM when set, else the one recorded in
+#                            ~/.config/albw-port/rom_path_usa / rom_path; the other region's file is refused,
+#                            and --usa needs the American product code (CTR-P-BZLE).
+#                            Default: the American one when its path is in rom_path_usa, else the European one.
+#                            The game keeps the American ROM's save states in states-usa by itself (states only
+#                            load with the ROM they were saved with; ALBW_STATE_DIR overrides). Saves are shared.
 #   ./run.sh --viewer [model [index]]   asset viewer: draws a model + texture decoded from your ROM
 #                            e.g. the title tree (textures in a second file):
 #   ALBW_VIEWER_TEXFILE=World/Course/fld_o_Common.bch ./run.sh --viewer 'Archive/FieldLight10.szs#c640797a'
@@ -33,7 +35,7 @@ cd "$(dirname "$0")"
 
 # which ROM: --usa / --eu, else the American one when recorded; ALBW_ROM from the environment wins over the default
 CFG="${XDG_CONFIG_HOME:-$HOME/.config}/albw-port"
-BIN=build/albw REGION=
+REGION=
 KEEP=()
 for a in "$@"; do
     case "$a" in
@@ -43,16 +45,53 @@ for a in "$@"; do
     esac
 done
 set -- "${KEEP[@]+"${KEEP[@]}"}"
+# the product code of a ROM (NCCH +0x150; in a .3ds the first partition, from NCSD +0x120); empty when unreadable.
+# A relative name gets ./ (a name starting with '-' is no option to od), and the little-endian u32 is put together
+# from bytes (od --endian is GNU-only; busybox and BSD od lack it).
+rom_code() {
+    local f=$1 base=0 b
+    [[ $f == /* ]] || f=./$f
+    if [[ $(dd if="$f" bs=1 skip=256 count=4 status=none 2>/dev/null) == NCSD ]]; then
+        read -r -a b < <(od -An -tu1 -j288 -N4 "$f" 2>/dev/null) || true
+        [[ ${#b[@]} == 4 ]] && base=$(( (b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24) * 512 ))
+    fi
+    [[ $(dd if="$f" bs=1 skip=$((base + 256)) count=4 status=none 2>/dev/null) == NCCH ]] || return 0
+    dd if="$f" bs=1 skip=$((base + 336)) count=10 status=none 2>/dev/null | tr -d '\0'
+}
+# --usa only for a file whose product code says so: the game plays a file without one (a rebuilt image) as the
+# European ROM, with the European states folder. --eu refuses only the American file; any other code is the game's
+# to judge (it says why in a popup).
+region_check() {
+    local code
+    code=$(rom_code "$ALBW_ROM")
+    if [[ $REGION == usa && $code == CTR-P-BZLP ]]; then
+        echo "--usa: '$ALBW_ROM' is the European ROM ($code). Put the American ROM's path in $CFG/rom_path_usa, or use --eu"
+        exit 1
+    elif [[ $REGION == usa && $code != CTR-P-BZLE ]]; then
+        echo "--usa: '$ALBW_ROM' is not the American ROM (product code: ${code:-none}, CTR-P-BZLE expected); the game" \
+             "would play it as the European one. Put its path in $CFG/rom_path and use --eu, or remove $CFG/rom_path_usa"
+        exit 1
+    elif [[ $REGION == eu && $code == CTR-P-BZLE ]]; then
+        echo "--eu: '$ALBW_ROM' is the American ROM ($code). Put the European ROM's path in $CFG/rom_path, or use --usa"
+        exit 1
+    fi
+}
 USA_ROM=$(cat "$CFG/rom_path_usa" 2>/dev/null || true)
 [[ -z "$REGION" && -z "${ALBW_ROM:-}" && -f "$USA_ROM" ]] && REGION=usa
 if [[ "$REGION" == usa ]]; then
-    [[ -f "$USA_ROM" ]] || { echo "American ROM not found: '$USA_ROM'. Put its path in $CFG/rom_path_usa"; exit 1; }
-    export ALBW_ROM="$USA_ROM"
-    [[ build/albw-usa -nt build/albw ]] && BIN=build/albw-usa
-    export ALBW_STATE_DIR="${ALBW_STATE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/albw-port/states-usa}"
-    mkdir -p "$ALBW_STATE_DIR"
+    : "${ALBW_ROM:=$USA_ROM}"
+    [[ -f "$ALBW_ROM" ]] || { echo "American ROM not found: '$ALBW_ROM'. Put its path in $CFG/rom_path_usa"; exit 1; }
+    export ALBW_ROM
+    region_check   # the game picks states-usa itself (native/runtime/state_dir.h), after portable mode
 elif [[ "$REGION" == eu ]]; then
-    unset ALBW_ROM
+    # checked here, before --qt, like --usa (ALBW_ROM when set, else rom_path)
+    : "${ALBW_ROM:=$(cat "$CFG/rom_path" 2>/dev/null || true)}"
+    if [[ -n "$ALBW_ROM" ]]; then
+        export ALBW_ROM
+        [[ -f "$ALBW_ROM" ]] && region_check
+    else
+        unset ALBW_ROM
+    fi
 fi
 
 if [[ "${1:-}" == "--qt" ]]; then
@@ -108,24 +147,30 @@ if [[ ! -f "$ALBW_ROM" ]]; then
     echo "Set ALBW_ROM=/path/to/your/decrypted.3ds"
     exit 1
 fi
-# only a note when a source of the port changed after the game was linked (./run.sh --link relinks)
-if [[ $LINK -eq 0 && -x $BIN ]]; then
-    newer=$(find native third_party/wayland tools/link.sh build/decomp/report.json -newer $BIN -type f \
+# only a note when a source of the port changed after build/albw was linked (./run.sh --link relinks)
+if [[ $LINK -eq 0 && -x build/albw ]]; then
+    newer=$(find native third_party/wayland tools/link.sh build/decomp/report.json -newer build/albw -type f \
                  \( -name '*.c' -o -name '*.h' -o -name '*.json' -o -name '*.txt' -o -name '*.sh' \) 2>/dev/null | head -1)
-    [[ -n "$newer" ]] && echo "== note: sources changed since $BIN was linked (./run.sh --link to rebuild)"
+    [[ -n "$newer" ]] && echo "== note: sources changed since build/albw was linked (./run.sh --link to rebuild)"
 fi
-if [[ $LINK -eq 1 || ! -x $BIN ]]; then
+# a build/albw linked before the game picked states-usa itself (no "states-usa" in it) needed run.sh's
+# ALBW_STATE_DIR, which is gone: with the American ROM it would save into the European states. Relink it first.
+if [[ $REGION == usa && $LINK -eq 0 && -x build/albw ]] && ! grep -qaF states-usa build/albw; then
+    echo "== build/albw is older than the American ROM's own save-state folder (states-usa): relinking"
+    LINK=1
+fi
+if [[ $LINK -eq 1 || ! -x build/albw ]]; then
     if [[ ! -f build/decomp/report.json ]]; then
         echo "No build yet. Full build (about 20-30 min):"
         echo "  python3 tools/build_decomp.py && python3 tools/resolve_names.py && ./run.sh --link"
         exit 1
     fi
     echo "== linking"
-    ALBW_LINK_OUT=${ALBW_LINK_OUT:-$BIN} tools/link.sh
+    tools/link.sh
 fi
 
-echo "== running $BIN (ROM: $ALBW_ROM)"
+echo "== running build/albw (ROM: $ALBW_ROM)"
 if [[ $GDB -eq 1 ]]; then
-    exec gdb -q -ex run -ex bt --args ./$BIN "${ARGS[@]+"${ARGS[@]}"}"
+    exec gdb -q -ex run -ex bt --args ./build/albw "${ARGS[@]+"${ARGS[@]}"}"
 fi
-exec ./$BIN "${ARGS[@]+"${ARGS[@]}"}"
+exec ./build/albw "${ARGS[@]+"${ARGS[@]}"}"

@@ -1,6 +1,10 @@
 /* Translation files the player supplies (sdk/fs.c): which folder is used, and which files of the other release are
  * converted. A made-up RomFS; region_archive is a stand-in that refuses files starting with "BAD". No ROM needed.
  *   files_lang_test <scratch folder> */
+#define _GNU_SOURCE
+#include <SDL3/SDL.h>
+/* no window in a test; a macro, so that this also compiles with run_host_tests.sh's stand-in for SDL.h */
+#define SDL_ShowSimpleMessageBox(...) ((void)0)
 #include "../fs.c"
 #include <assert.h>
 
@@ -9,9 +13,6 @@ int cfg_language(void) { return 1; }
 size_t arabic_archive_count(void) { return 0; }
 size_t arabic_archive_size(const char *path) { (void)path; return 0; }
 uint8_t *arabic_archive(const char *path, const uint8_t *src, size_t *size) { (void)path; (void)src; (void)size; return NULL; }
-bool SDL_ShowSimpleMessageBox(SDL_MessageBoxFlags flags, const char *title, const char *text, SDL_Window *window) {
-    (void)flags; (void)title; (void)text; (void)window; return false;
-}
 static int converted;
 uint8_t *region_archive(const uint8_t *f, size_t n, const uint8_t *r, size_t m, size_t *o) {
     (void)r; (void)m;
