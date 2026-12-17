@@ -15,7 +15,7 @@ scene still play). See [Status](#status) and [STATUS.md](STATUS.md).
 ## You need your own game
 
 No game data is included: no ROM, keys, assets or saves. You need a **decrypted dump of the
-European release** that you made yourself:
+European release** (or the American one, below) that you made yourself:
 
 ```
 0487 - Legend of Zelda, The - A Link Between Worlds (Europe) (En,Fr,De,Es,It) Decrypted.3ds
@@ -33,6 +33,11 @@ The file name itself does not matter (a renamed file works); the contents must m
 European one, and everything else is read from the USA ROM, with its English, French or Spanish text.
 Save states are tied to the release they were saved with; regular saves are not. Building from source
 still needs the European ROM. The Japanese release does not work.
+With `./run.sh`, put the American ROM's path in `~/.config/albw-port/rom_path_usa`: it is then played
+by default (`./run.sh --eu` plays the European one from `rom_path`, `./run.sh --usa` the American one),
+and its save states go to `~/.local/share/albw-port/states-usa`. The other launchers (Windows, AppImage,
+Android) keep both releases' save states in the same slots, so a state saved with one release replaces
+the other's in that slot.
 
 ## Play
 
@@ -67,7 +72,7 @@ with `./build.sh`.
 
 1. Download `ALBW-windows-v<version>.zip` from the [latest release](https://github.com/spacestate1/albw-native/releases/latest)
    and unzip it (keep all files in the folder together).
-2. Put your decrypted European `.3ds` in the `roms\` folder (or next to `ALBW.exe`, or pick it in
+2. Put your decrypted European (or American) `.3ds` in the `roms\` folder (or next to `ALBW.exe`, or pick it in
    the file dialog on first start).
 3. Double-click `ALBW.exe` (or start with `ALBW.exe --rom path\to\game.3ds`).
 
