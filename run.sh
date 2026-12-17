@@ -153,6 +153,12 @@ if [[ $LINK -eq 0 && -x build/albw ]]; then
                  \( -name '*.c' -o -name '*.h' -o -name '*.json' -o -name '*.txt' -o -name '*.sh' \) 2>/dev/null | head -1)
     [[ -n "$newer" ]] && echo "== note: sources changed since build/albw was linked (./run.sh --link to rebuild)"
 fi
+# a build/albw linked before the game picked states-usa itself (no "states-usa" in it) needed run.sh's
+# ALBW_STATE_DIR, which is gone: with the American ROM it would save into the European states. Relink it first.
+if [[ $REGION == usa && $LINK -eq 0 && -x build/albw ]] && ! grep -qaF states-usa build/albw; then
+    echo "== build/albw is older than the American ROM's own save-state folder (states-usa): relinking"
+    LINK=1
+fi
 if [[ $LINK -eq 1 || ! -x build/albw ]]; then
     if [[ ! -f build/decomp/report.json ]]; then
         echo "No build yet. Full build (about 20-30 min):"

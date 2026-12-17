@@ -14,11 +14,21 @@ trap 'rm -rf "$T"' EXIT
 W=$T/tree
 mkdir -p "$W"/build/decomp "$W"/build/frontend-qt "$W"/native/frontend/qt "$W"/third_party/wayland "$W"/tools \
     "$T"/cfg/albw-port "$T"/data "$T"/home || setup_failed "mkdir"
-cp run.sh "$W"/run.sh && touch "$W"/tools/link.sh "$W"/build/decomp/report.json || setup_failed "copy run.sh"
+cp run.sh "$W"/run.sh && touch "$W"/build/decomp/report.json || setup_failed "copy run.sh"
+# build/<file> <name it prints> [old]: a stub game; a current one holds "states-usa" (the game picks that folder
+# itself, native/runtime/state_dir.h), an old one (linked before PR #168 G1) does not
+stub_game() {
+    { printf '#!/bin/sh\n'
+      [[ ${3:-} == old ]] || printf '# states-usa\n'
+      printf 'echo "BIN=%s ROM=$ALBW_ROM STATES=${ALBW_STATE_DIR:-}"\n' "$2"; } > "$W/build/$1" && chmod +x "$W/build/$1"
+}
 for b in albw albw-usa; do
-    printf '#!/bin/sh\necho "BIN=%s ROM=$ALBW_ROM STATES=${ALBW_STATE_DIR:-}"\n' "$b" > "$W/build/$b" &&
-        chmod +x "$W/build/$b" || setup_failed "stub build/$b"
+    stub_game "$b" "$b" || setup_failed "stub build/$b"
 done
+# tools/link.sh: links a current game that says so
+{ printf '#!/bin/sh\n'
+  printf 'printf "#!/bin/sh\\n# states-usa\\necho \\"BIN=relinked ROM=\\$ALBW_ROM\\"\\n" > build/albw && chmod +x build/albw\n'; } \
+    > "$W"/tools/link.sh && chmod +x "$W"/tools/link.sh || setup_failed "stub tools/link.sh"
 touch -d '2 days ago' "$W"/build/albw || setup_failed "touch"   # an older build/albw than build/albw-usa
 # --qt: a stub Qt build and frontend
 printf '#!/bin/sh\n' > "$W"/native/frontend/qt/build.sh &&
@@ -103,5 +113,14 @@ case_ "--usa nothing recorded"  1 "American ROM not found"                      
 # G1: a caller's ALBW_STATE_DIR reaches the game unchanged, with --usa too
 case_ "--usa ALBW_STATE_DIR"    0 "BIN=albw ROM=$T/us.3ds STATES=$T/mine"         "$T/eu.3ds" "$T/us.3ds"  ALBW_STATE_DIR="$T/mine" --  --usa
 case_ "--eu ALBW_STATE_DIR"     0 "BIN=albw ROM=$T/eu.3ds STATES=$T/mine"         "$T/eu.3ds" "$T/us.3ds"  ALBW_STATE_DIR="$T/mine" --  --eu
+# F2 (review of 4d01ecd2): a build/albw linked before the game picked states-usa itself, with --usa: relinked first
+# (run.sh no longer sets ALBW_STATE_DIR, so the old game would put the American states in the European folder)
+stub_game albw albw old || setup_failed "stub old build/albw"
+case_ "--usa old build"         0 "BIN=relinked ROM=$T/us.3ds"                   "$T/eu.3ds" "$T/us.3ds"  --  --usa
+stub_game albw albw old || setup_failed "stub old build/albw"
+case_ "recorded American old build" 0 "BIN=relinked ROM=$T/us.3ds"               "$T/eu.3ds" "$T/us.3ds"  --
+stub_game albw albw old || setup_failed "stub old build/albw"
+case_ "--eu old build"          0 "BIN=albw ROM=$T/eu.3ds STATES="               "$T/eu.3ds" "$T/us.3ds"  --  --eu
+stub_game albw albw || setup_failed "stub build/albw"
 [[ $fail == 0 ]] || exit 1
 echo "  run.sh ROM choice: $ncases cases ok"
