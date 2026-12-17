@@ -771,6 +771,8 @@ suite_linux_launch() {
     echo "  AppRun driver choice: 10 cases ok"
     # AppImage update check and one-click update (SPEC-update-flow 5.4): stubbed requests, local "downloads"
     bash tools/tests/appimage_update_test.sh || return 1
+    # run.sh's ROM choice: --usa / --eu, rom_path_usa, ALBW_ROM; the other region's file refused (PR #168 review)
+    bash tools/tests/run_sh_region_test.sh || return 1
     for m in "${ARCHES[@]}"; do
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -fPIC -shared \
             native/platform/test/gl_interpose_probe.c -ldl -o "$TMP/gl_probe$m.so" || return 1

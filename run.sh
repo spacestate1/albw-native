@@ -4,10 +4,11 @@
 #   ./run.sh                 run the last built game (says so when sources changed since the last link)
 #   ./run.sh --link          relink first (after code changes; a few minutes), then run
 #   ./run.sh --gdb           run under gdb (shows where it stops)
-#   ./run.sh --usa | --eu    play the American / European ROM. Default: the American one when its path is in
-#                            ~/.config/albw-port/rom_path_usa, else the European one (rom_path). The American one
-#                            keeps its save states in states-usa: states only load with the ROM they were saved
-#                            with. Saves are shared. A separate build/albw-usa is used while newer than build/albw.
+#   ./run.sh --usa | --eu    play the American / European ROM: ALBW_ROM when set, else the one recorded in
+#                            ~/.config/albw-port/rom_path_usa / rom_path; the other region's file is refused.
+#                            Default: the American one when its path is in rom_path_usa, else the European one.
+#                            The American one keeps its save states in states-usa: states only load with the ROM
+#                            they were saved with. Saves are shared.
 #   ./run.sh --viewer [model [index]]   asset viewer: draws a model + texture decoded from your ROM
 #                            e.g. the title tree (textures in a second file):
 #   ALBW_VIEWER_TEXFILE=World/Course/fld_o_Common.bch ./run.sh --viewer 'Archive/FieldLight10.szs#c640797a'
@@ -33,7 +34,7 @@ cd "$(dirname "$0")"
 
 # which ROM: --usa / --eu, else the American one when recorded; ALBW_ROM from the environment wins over the default
 CFG="${XDG_CONFIG_HOME:-$HOME/.config}/albw-port"
-BIN=build/albw REGION=
+REGION=
 KEEP=()
 for a in "$@"; do
     case "$a" in
@@ -43,16 +44,38 @@ for a in "$@"; do
     esac
 done
 set -- "${KEEP[@]+"${KEEP[@]}"}"
+# the product code of a ROM (NCCH +0x150; in a .3ds the first partition, from NCSD +0x120); empty when unreadable
+rom_code() {
+    local base=0 p
+    if [[ $(dd if="$1" bs=1 skip=256 count=4 status=none 2>/dev/null) == NCSD ]]; then
+        p=$(od -An -tu4 -j288 -N4 "$1" 2>/dev/null) || p=
+        base=$(( ${p:-0} * 512 ))
+    fi
+    [[ $(dd if="$1" bs=1 skip=$((base + 256)) count=4 status=none 2>/dev/null) == NCCH ]] || return 0
+    dd if="$1" bs=1 skip=$((base + 336)) count=10 status=none 2>/dev/null | tr -d '\0'
+}
+# --usa / --eu: not the other region's file (it would run with the wrong save-state folder). Any other code is the
+# game's to judge (it says why in a popup).
+region_check() {
+    local code
+    code=$(rom_code "$ALBW_ROM")
+    if [[ $REGION == usa && $code == CTR-P-BZLP ]]; then
+        echo "--usa: '$ALBW_ROM' is the European ROM ($code). Put the American ROM's path in $CFG/rom_path_usa, or use --eu"
+        exit 1
+    elif [[ $REGION == eu && $code == CTR-P-BZLE ]]; then
+        echo "--eu: '$ALBW_ROM' is the American ROM ($code). Put the European ROM's path in $CFG/rom_path, or use --usa"
+        exit 1
+    fi
+}
 USA_ROM=$(cat "$CFG/rom_path_usa" 2>/dev/null || true)
 [[ -z "$REGION" && -z "${ALBW_ROM:-}" && -f "$USA_ROM" ]] && REGION=usa
 if [[ "$REGION" == usa ]]; then
-    [[ -f "$USA_ROM" ]] || { echo "American ROM not found: '$USA_ROM'. Put its path in $CFG/rom_path_usa"; exit 1; }
-    export ALBW_ROM="$USA_ROM"
-    [[ build/albw-usa -nt build/albw ]] && BIN=build/albw-usa
+    : "${ALBW_ROM:=$USA_ROM}"
+    [[ -f "$ALBW_ROM" ]] || { echo "American ROM not found: '$ALBW_ROM'. Put its path in $CFG/rom_path_usa"; exit 1; }
+    export ALBW_ROM
+    region_check
     export ALBW_STATE_DIR="${ALBW_STATE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/albw-port/states-usa}"
     mkdir -p "$ALBW_STATE_DIR"
-elif [[ "$REGION" == eu ]]; then
-    unset ALBW_ROM
 fi
 
 if [[ "${1:-}" == "--qt" ]]; then
@@ -62,6 +85,7 @@ if [[ "${1:-}" == "--qt" ]]; then
 fi
 : "${ALBW_ROM:=$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/albw-port/rom_path" 2>/dev/null || echo rom.3ds)}"
 export ALBW_ROM
+[[ $REGION == eu && -f "$ALBW_ROM" ]] && region_check
 # prefer native Wayland when available (the 32-bit SDL needs lib32-libxkbcommon + lib32-libdecor);
 # fall back to X11 otherwise. On NVIDIA, 32-bit EGL on Wayland also needs the 32-bit egl-wayland
 # platform library: without it EGL falls back to Mesa's software rasteriser (llvmpipe, ~25 fps,
@@ -108,24 +132,24 @@ if [[ ! -f "$ALBW_ROM" ]]; then
     echo "Set ALBW_ROM=/path/to/your/decrypted.3ds"
     exit 1
 fi
-# only a note when a source of the port changed after the game was linked (./run.sh --link relinks)
-if [[ $LINK -eq 0 && -x $BIN ]]; then
-    newer=$(find native third_party/wayland tools/link.sh build/decomp/report.json -newer $BIN -type f \
+# only a note when a source of the port changed after build/albw was linked (./run.sh --link relinks)
+if [[ $LINK -eq 0 && -x build/albw ]]; then
+    newer=$(find native third_party/wayland tools/link.sh build/decomp/report.json -newer build/albw -type f \
                  \( -name '*.c' -o -name '*.h' -o -name '*.json' -o -name '*.txt' -o -name '*.sh' \) 2>/dev/null | head -1)
-    [[ -n "$newer" ]] && echo "== note: sources changed since $BIN was linked (./run.sh --link to rebuild)"
+    [[ -n "$newer" ]] && echo "== note: sources changed since build/albw was linked (./run.sh --link to rebuild)"
 fi
-if [[ $LINK -eq 1 || ! -x $BIN ]]; then
+if [[ $LINK -eq 1 || ! -x build/albw ]]; then
     if [[ ! -f build/decomp/report.json ]]; then
         echo "No build yet. Full build (about 20-30 min):"
         echo "  python3 tools/build_decomp.py && python3 tools/resolve_names.py && ./run.sh --link"
         exit 1
     fi
     echo "== linking"
-    ALBW_LINK_OUT=${ALBW_LINK_OUT:-$BIN} tools/link.sh
+    tools/link.sh
 fi
 
-echo "== running $BIN (ROM: $ALBW_ROM)"
+echo "== running build/albw (ROM: $ALBW_ROM)"
 if [[ $GDB -eq 1 ]]; then
-    exec gdb -q -ex run -ex bt --args ./$BIN "${ARGS[@]+"${ARGS[@]}"}"
+    exec gdb -q -ex run -ex bt --args ./build/albw "${ARGS[@]+"${ARGS[@]}"}"
 fi
-exec ./$BIN "${ARGS[@]+"${ARGS[@]}"}"
+exec ./build/albw "${ARGS[@]+"${ARGS[@]}"}"

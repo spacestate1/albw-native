@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# run.sh's ROM choice (--usa / --eu, rom_path_usa, ALBW_ROM): which file and save-state folder the game gets, and
+# that a switch refuses the other region's file. run.sh is copied into a scratch tree whose build/albw only prints
+# what it was given; the ROMs are made-up headers (a .3ds with an NCSD header, a bare .cxi). No game or ROM needed.
+#   bash tools/tests/run_sh_region_test.sh
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+T=$(mktemp -d "${TMPDIR:-/tmp}/run_sh_region.XXXXXX")
+trap 'rm -rf "$T"' EXIT
+
+W=$T/tree
+mkdir -p "$W"/build/decomp "$W"/native "$W"/third_party/wayland "$W"/tools "$T"/cfg/albw-port "$T"/data "$T"/home
+cp run.sh "$W"/run.sh
+touch "$W"/tools/link.sh "$W"/build/decomp/report.json
+for b in albw albw-usa; do
+    printf '#!/bin/sh\necho "BIN=%s ROM=$ALBW_ROM STATES=${ALBW_STATE_DIR:-}"\n' "$b" > "$W/build/$b"
+    chmod +x "$W/build/$b"
+done
+touch -d '2 days ago' "$W"/build/albw   # an older build/albw than build/albw-usa
+
+# <file> <product code> <ncsd|cxi>: a ROM header (partition 0 at 0x200 in the .3ds)
+mkrom() {
+    local f=$1 code=$2 base=0
+    head -c 2048 /dev/zero > "$f"
+    if [[ $3 == ncsd ]]; then
+        printf 'NCSD' | dd of="$f" bs=1 seek=256 conv=notrunc status=none
+        printf '\001\000\000\000' | dd of="$f" bs=1 seek=288 conv=notrunc status=none
+        base=512
+    fi
+    printf 'NCCH' | dd of="$f" bs=1 seek=$((base + 256)) conv=notrunc status=none
+    printf '%s' "$code" | dd of="$f" bs=1 seek=$((base + 336)) conv=notrunc status=none
+}
+mkrom "$T/eu.3ds" CTR-P-BZLP ncsd
+mkrom "$T/us.3ds" CTR-P-BZLE ncsd
+mkrom "$T/us.cxi" CTR-P-BZLE cxi
+mkrom "$T/rebuilt.3ds" "" ncsd            # no product code: the game judges it, run.sh does not
+
+fail=0
+# <name> <expected exit> <expected output (a fixed string)> <rom_path or -> <rom_path_usa or -> [env=val ...] -- [run.sh args]
+case_() {
+    local name=$1 want_rc=$2 want=$3 eu=$4 us=$5 out rc
+    shift 5
+    local -a env=()
+    while [[ $# -gt 0 && $1 != -- ]]; do env+=("$1"); shift; done
+    shift
+    rm -f "$T"/cfg/albw-port/rom_path "$T"/cfg/albw-port/rom_path_usa
+    [[ $eu != - ]] && echo "$eu" > "$T"/cfg/albw-port/rom_path
+    [[ $us != - ]] && echo "$us" > "$T"/cfg/albw-port/rom_path_usa
+    out=$(env -i PATH="$PATH" HOME="$T/home" XDG_CONFIG_HOME="$T/cfg" XDG_DATA_HOME="$T/data" "${env[@]}" \
+          bash "$W/run.sh" "$@" 2>&1)
+    rc=$?
+    local -a how=(-qF)
+    [[ $want == BIN=* ]] && how=(-qxF)   # the whole line the stub printed
+    if [[ $rc != "$want_rc" ]] || ! grep "${how[@]}" -- "$want" <<<"$out"; then
+        echo "run.sh $name: exit $rc (expected $want_rc), output:" >&2
+        echo "$out" | sed 's/^/    /' >&2
+        echo "  expected to contain: $want" >&2
+        fail=1
+    fi
+}
+S=$T/data/albw-port/states-usa
+case_ "default European"        0 "BIN=albw ROM=$T/eu.3ds STATES="               "$T/eu.3ds" -            --
+case_ "--eu"                    0 "BIN=albw ROM=$T/eu.3ds STATES="               "$T/eu.3ds" "$T/us.3ds"  --  --eu
+case_ "recorded American"       0 "BIN=albw ROM=$T/us.3ds STATES=$S"             "$T/eu.3ds" "$T/us.3ds"  --
+case_ "--usa"                   0 "BIN=albw ROM=$T/us.3ds STATES=$S"             "$T/eu.3ds" "$T/us.3ds"  --  --usa
+case_ "--usa .cxi"              0 "BIN=albw ROM=$T/us.cxi STATES=$S"             - "$T/us.cxi"            --  --usa
+case_ "--usa no product code"   0 "BIN=albw ROM=$T/rebuilt.3ds STATES=$S"        - "$T/rebuilt.3ds"       --  --usa
+# N5: a caller's ALBW_ROM with --usa / --eu (no rom_path_usa recorded)
+case_ "ALBW_ROM --usa"          0 "BIN=albw ROM=$T/us.3ds STATES=$S"             "$T/eu.3ds" -  ALBW_ROM="$T/us.3ds" --  --usa
+case_ "ALBW_ROM --eu"           0 "BIN=albw ROM=$T/eu.3ds STATES="               - "$T/us.3ds"  ALBW_ROM="$T/eu.3ds" --  --eu
+# G3: a switch refuses the other region's file
+case_ "--usa European file"     1 "is the European ROM"                          "$T/eu.3ds" "$T/eu.3ds"  --  --usa
+case_ "--eu American file"      1 "is the American ROM"                          "$T/us.3ds" -            --  --eu
+case_ "--eu American ALBW_ROM"  1 "is the American ROM"                          "$T/eu.3ds" -  ALBW_ROM="$T/us.cxi" --  --eu
+case_ "ALBW_ROM European --usa" 1 "is the European ROM"                          - "$T/us.3ds"  ALBW_ROM="$T/eu.3ds" --  --usa
+case_ "--usa nothing recorded"  1 "American ROM not found"                       "$T/eu.3ds" -            --  --usa
+[[ $fail == 0 ]] || exit 1
+echo "  run.sh ROM choice: 13 cases ok"
