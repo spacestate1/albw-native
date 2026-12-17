@@ -650,12 +650,40 @@ static int vrom_walk_locked(VromWalkCtx *ctx, uint32_t dir, size_t rel_len, int 
     return 0;
 }
 
+/* Portuguese: JumpManClub Brasil's translation, which players get themselves (it is not part of the port), for the
+ * American ROM. Its files replace US_English/ ones. They go in $XDG_DATA_HOME/albw-port/portuguese: the US_English
+ * folder itself, or the "luma" folder of the download as it is. NULL = found (root set), else why not. */
+static const char *portuguese_root(char *root, size_t cap) {
+    if (!rom.usa) return "it needs the American (USA) ROM";
+    char base[PATH_MAX];
+    const char *xdg = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
+    int r = xdg && *xdg ? snprintf(base, sizeof base, "%s/albw-port/portuguese", xdg)
+                        : snprintf(base, sizeof base, "%s/.local/share/albw-port/portuguese", home ? home : "");
+    if (r < 0 || (size_t)r >= sizeof base) return "the folder's path is too long";
+    static const char *const sub[] = {"", "/romfs", "/luma/titles/00040000000EC300/romfs"};
+    for (size_t i = 0; i < sizeof sub / sizeof *sub; i++) {
+        char probe[PATH_MAX];
+        struct stat st;
+        r = snprintf(probe, sizeof probe, "%s%s/US_English/LanguageBoot.szs", base, sub[i]);
+        if (r < 0 || (size_t)r >= sizeof probe || stat(probe, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        r = snprintf(root, cap, "%s%s", base, sub[i]);
+        return r < 0 || (size_t)r >= cap ? "the folder's path is too long" : NULL;
+    }
+    fprintf(stderr, "Portuguese: no US_English/LanguageBoot.szs in %s\n", base);
+    return "translation files not found";
+}
+
 static const char * vrom_mount_locked(void) {
     char root[PATH_MAX] = "";
     const char *env = getenv("ALBW_ROMFS_DIR");
     int explicit_dir = (env && *env);
     int r = 0;
-    if (explicit_dir) {
+    if (albw_portuguese) {
+        const char *why = portuguese_root(root, sizeof root);
+        if (why) return why;
+        explicit_dir = 1;
+        r = (int)strlen(root);
+    } else if (explicit_dir) {
         r = snprintf(root, sizeof root, "%s", env);
     } else {
         const char *xdg = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
@@ -768,7 +796,15 @@ static void vrom_init_locked(void) {
     albw_arabic_trace = trace && *trace && *trace != '0';
     cfg_language();
     const char *failure = vrom_mount_locked();
-    if (!albw_arabic) {
+    if (albw_portuguese) {
+        if (failure) {
+            fprintf(stderr, "Portuguese: not mounted (%s), using English\n", failure);
+            albw_portuguese = 0;
+            vrom_mount_locked();
+        } else {
+            fprintf(stderr, "Portuguese: mounted %u files\n", (unsigned)vrom.n_extents);
+        }
+    } else if (!albw_arabic) {
         fprintf(stderr, "Arabic: not mounted (not selected)\n");
     } else if (failure) {
         fprintf(stderr, "Arabic: not mounted (%s), using English\n", failure);
@@ -2122,8 +2158,10 @@ struct fs_server_object *func_003C93A0(struct fs_server_object *obj) {
 #define FS_TAG_STOCK 0x31415246u    /* FRA1 */
 #define FS_TAG_ARABIC 0x41415246u   /* FRAA */
 #define FS_TAG_USA 0x55415246u      /* FRAU */
+#define FS_TAG_PORTUGUESE 0x54505246u   /* FRPT: a USA ROM with the Portuguese files mounted */
+static int fs_tag_usa(uint32_t tag) { return tag == FS_TAG_USA || tag == FS_TAG_PORTUGUESE; }
 static uint32_t fs_archive_tag(void) {
-    return rom.usa ? FS_TAG_USA : albw_arabic ? FS_TAG_ARABIC : FS_TAG_STOCK;
+    return rom.usa && albw_portuguese ? FS_TAG_PORTUGUESE : rom.usa ? FS_TAG_USA : albw_arabic ? FS_TAG_ARABIC : FS_TAG_STOCK;
 }
 
 void albw_fs_ss_write(SsBuf *b) {
@@ -2137,8 +2175,13 @@ int albw_fs_ss_check(SsBuf *b, char *why, size_t whylen) {
     size_t n1, n2;
     SsBuf probe = *b;
     uint32_t tag = ss_get_u32(&probe);
-    if (!probe.err && tag != fs_archive_tag() && (tag == FS_TAG_USA || (rom.usa && (tag == FS_TAG_ARABIC || tag == FS_TAG_STOCK)))) {
-        snprintf(why, whylen, "this state was saved with the %s ROM", tag == FS_TAG_USA ? "American (USA)" : "European");
+    int known = tag == FS_TAG_STOCK || tag == FS_TAG_ARABIC || fs_tag_usa(tag);
+    if (!probe.err && known && fs_tag_usa(tag) != rom.usa) {
+        snprintf(why, whylen, "this state was saved with the %s ROM", fs_tag_usa(tag) ? "American (USA)" : "European");
+        return -1;
+    }
+    if (!probe.err && fs_tag_usa(tag) && tag != fs_archive_tag()) {
+        snprintf(why, whylen, "restart with Portuguese %s to load this state", albw_portuguese ? "off" : "on");
         return -1;
     }
     if (!probe.err && tag != fs_archive_tag() && (tag == FS_TAG_ARABIC || tag == FS_TAG_STOCK)) {

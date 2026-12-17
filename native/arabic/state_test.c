@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-int albw_arabic;
+int albw_arabic, albw_portuguese;
 void albw_fs_ss_write(SsBuf *);
 int albw_fs_ss_check(SsBuf *, char *, size_t);
 

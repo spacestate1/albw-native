@@ -829,13 +829,15 @@ suite_layout() {
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -fno-strict-aliasing -Inative/platform -I"$TMP" \
             native/platform/layout.c native/sdk/test/cfg_language_test.c -o "$TMP/cfg_language_test$m" || return 1
         local lc out
-        for lc in "ar 1" "AR 1" "arabic 1" "Arabic 1" '"ar" 0' "en 0" "french 0" "system 0"; do
+        for lc in "ar 1" "AR 1" "arabic 1" "Arabic 1" '"ar" 0' "en 0" "french 0" "system 0" "pt 2" "pt-BR 2" "Portuguese 2"; do
             # shellcheck disable=SC2086
             out=$(env -u ALBW_LANGUAGE ALBW_LAYOUT_CFG="$TMP/cfg_language.cfg" LANG=de_DE.UTF-8 \
                 "$TMP/cfg_language_test$m" $lc 2>&1) || { echo "$out"; return 1; }
         done
         out=$(ALBW_LANGUAGE=arabic ALBW_LAYOUT_CFG="$TMP/cfg_language.cfg" LANG=de_DE.UTF-8 \
             "$TMP/cfg_language_test$m" ar 1 2>&1) || { echo "$out"; return 1; }
+        out=$(ALBW_LANGUAGE=pt ALBW_LAYOUT_CFG="$TMP/cfg_language.cfg" LANG=de_DE.UTF-8 \
+            "$TMP/cfg_language_test$m" pt 2 2>&1) || { echo "$out"; return 1; }
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -fno-strict-aliasing -Inative/platform \
             native/platform/layout.c native/platform/ui_layout.c native/platform/test/ui_layout_test.c \
             -lm -o "$TMP/ui_layout_test$m" || return 1

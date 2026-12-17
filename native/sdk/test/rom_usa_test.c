@@ -14,7 +14,7 @@
 #include "../../runtime/runtime.h"
 #include "../rom_region.c"
 
-int albw_arabic;
+int albw_arabic, albw_portuguese;
 int cfg_language(void) { return 1; }
 size_t arabic_archive_count(void) { return 0; }
 size_t arabic_archive_size(const char *path) { (void)path; return 0; }
@@ -87,13 +87,19 @@ static void usa(void) {
     folders(2, "US", "US_English", 1);   /* German, Italian: not in this ROM */
     folders(5, "US", "US_English", 1);
     states("FRAU", (const char *const[]){"FRA1", "FRAA", NULL}, "European");
+    states("FRAU", (const char *const[]){"FRPT", NULL}, "Portuguese on");
+    albw_portuguese = 1;                 /* mounted */
+    states("FRPT", (const char *const[]){"FRAU", NULL}, "Portuguese off");
+    states("FRPT", (const char *const[]){"FRA1", "FRAA", NULL}, "European");
 }
 static void eur(void) {
     assert(albw_rom_usa() == 0);
     folders(2, "EU", "EU_German", 2);
     folders(1, "EU", "EU_English", 1);
-    states("FRA1", (const char *const[]){"FRAU", NULL}, "American");
+    states("FRA1", (const char *const[]){"FRAU", "FRPT", NULL}, "American");
 }
+/* Portuguese chosen without its files, or with the European ROM: back to English */
+static void no_files(void) { albw_portuguese = 1; albw_rom_usa(); assert(!albw_portuguese); }
 static void rejected(void) { albw_rom_usa(); }
 
 /* a rejected ROM is forgotten where it was recorded; a good one with the same file name elsewhere is kept */
@@ -133,6 +139,8 @@ int main(int argc, char **argv) {
     assert(g != MAP_FAILED);
     run(argv[1], "CTR-P-BZLE", usa, 0);
     run(argv[1], "CTR-P-BZLP", eur, 0);
+    run(argv[1], "CTR-P-BZLE", no_files, 0);
+    run(argv[1], "CTR-P-BZLP", no_files, 0);
     run(argv[1], "CTR-P-BZLJ", rejected, 3);
     run(argv[1], "CTR-P-AAAE", rejected, 3);
     char bad[4096];

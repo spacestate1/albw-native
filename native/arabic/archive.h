@@ -4,6 +4,7 @@
 
 extern int albw_arabic;
 extern int albw_arabic_trace;
+extern int albw_portuguese;   /* sdk/services.c: the player's Portuguese files (sdk/fs.c) */
 int cfg_language(void);
 int cfg_language_forced(void);
 size_t arabic_archive_count(void);

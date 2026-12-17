@@ -10,7 +10,7 @@
 #include "../save_guard.h"
 
 /* what fs.c's ROM side needs, never reached here */
-int albw_arabic;
+int albw_arabic, albw_portuguese;
 int cfg_language(void) { return 1; }
 size_t arabic_archive_count(void) { return 0; }
 size_t arabic_archive_size(const char *path) { (void)path; return 0; }
