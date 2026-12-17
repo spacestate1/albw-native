@@ -9,11 +9,11 @@ is included. The European file:
 
 The name does not matter (a renamed copy works); the contents must match. A decrypted
 dump of the American (USA) release works too (English, French or Spanish text). The
-Japanese release does not. Save states are tied to the release they were saved with, and
-both releases use the same 10 slots, even from separate copies of this folder (the slots are
-in your user folder, below). To keep them apart: give each copy an "albw-data" folder next to
-ALBW.exe (portable mode: its saves, save states and settings stay in there), or set
-ALBW_STATE_DIR to another folder, or use different slot numbers for each release.
+Japanese release does not. Save states are tied to the release they were saved with, so
+each release has its own 10 slots: the European ROM's in the "states" folder, the American
+ROM's in "states-usa" (both in your user folder, below). With both files in the "roms"
+folder, the European one is used: keep only the American file there to play it, or start
+ALBW.exe --rom path\to\usa.3ds.
 
 1. Unzip this folder anywhere (keep all files together).
 2. Put your .3ds file in the "roms" folder inside it (or next to ALBW.exe).
@@ -21,6 +21,7 @@ ALBW_STATE_DIR to another folder, or use different slot numbers for each release
    choice is remembered (in %USERPROFILE%\.config\albw-port\rom_path - delete that file to choose again).
 
 Saves, save states and settings live in %USERPROFILE%\.local\share\albw-port\
+(save states: states\ for the European ROM, states-usa\ for the American one).
 The game's log is albw.log, next to ALBW.exe - attach it when reporting a problem.
 
 Controls: keyboard or any controller (Xbox, PlayStation, Switch Pro ...).

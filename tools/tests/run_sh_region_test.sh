@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# run.sh's ROM choice (--usa / --eu, rom_path_usa, ALBW_ROM): which file and save-state folder the game gets, and
-# that a switch refuses the other region's file. run.sh is copied into a scratch tree whose build/albw only prints
+# run.sh's ROM choice (--usa / --eu, rom_path_usa, ALBW_ROM): which file the game gets, that a switch refuses the other
+# region's file, and that run.sh leaves the save-state folder to the game (native/runtime/state_dir.h picks states-usa
+# for the American ROM; PR #168 G1): no ALBW_STATE_DIR of its own, no states-usa folder made. run.sh is copied into a scratch tree whose build/albw only prints
 # what it was given; the ROMs are made-up headers (a .3ds with an NCSD header, a bare .cxi). No game or ROM needed.
 #   bash tools/tests/run_sh_region_test.sh
 set -uo pipefail
@@ -59,6 +60,11 @@ case_() {
     out=$(env -i PATH="$PATH" HOME="$T/home" XDG_CONFIG_HOME="$T/cfg" XDG_DATA_HOME="$T/data" "${env[@]}" \
           bash "$W/run.sh" "$@" 2>&1)
     rc=$?
+    if [[ -e $T/data/albw-port/states-usa ]]; then   # the game makes it at its first save, run.sh never does
+        echo "run.sh $name: made $T/data/albw-port/states-usa" >&2
+        fail=1
+        rm -rf "$T/data/albw-port/states-usa"
+    fi
     local -a how=(-qF)
     [[ $want == BIN=* || $want == QT* ]] && how=(-qxF)   # the whole line the stub printed
     if [[ $rc != "$want_rc" ]] || ! grep "${how[@]}" -- "$want" <<<"$out"; then
@@ -68,26 +74,25 @@ case_() {
         fail=1
     fi
 }
-S=$T/data/albw-port/states-usa
 case_ "default European"        0 "BIN=albw ROM=$T/eu.3ds STATES="               "$T/eu.3ds" -            --
 case_ "--eu"                    0 "BIN=albw ROM=$T/eu.3ds STATES="               "$T/eu.3ds" "$T/us.3ds"  --  --eu
-case_ "recorded American"       0 "BIN=albw ROM=$T/us.3ds STATES=$S"             "$T/eu.3ds" "$T/us.3ds"  --
-case_ "--usa"                   0 "BIN=albw ROM=$T/us.3ds STATES=$S"             "$T/eu.3ds" "$T/us.3ds"  --  --usa
-case_ "--usa .cxi"              0 "BIN=albw ROM=$T/us.cxi STATES=$S"             - "$T/us.cxi"            --  --usa
+case_ "recorded American"       0 "BIN=albw ROM=$T/us.3ds STATES="               "$T/eu.3ds" "$T/us.3ds"  --
+case_ "--usa"                   0 "BIN=albw ROM=$T/us.3ds STATES="               "$T/eu.3ds" "$T/us.3ds"  --  --usa
+case_ "--usa .cxi"              0 "BIN=albw ROM=$T/us.cxi STATES="               - "$T/us.cxi"            --  --usa
 # F2: a rebuilt image without a product code is played as the European one: never with states-usa
 case_ "--usa no product code"   1 "is not the American ROM"                      - "$T/rebuilt.3ds"       --  --usa
 case_ "recorded no product code" 1 "is not the American ROM"                     "$T/eu.3ds" "$T/rebuilt.3ds" --
 case_ "--eu no product code"    0 "BIN=albw ROM=$T/rebuilt.3ds STATES="          "$T/rebuilt.3ds" "$T/us.3ds" --  --eu
 case_ "default no product code" 0 "BIN=albw ROM=$T/rebuilt.3ds STATES="          "$T/rebuilt.3ds" -       --
 # F4: a ROM name starting with '-' is read as a file, not an option
-case_ "--usa -us.3ds"           0 "BIN=albw ROM=-us.3ds STATES=$S"               - -  ALBW_ROM=-us.3ds --  --usa
+case_ "--usa -us.3ds"           0 "BIN=albw ROM=-us.3ds STATES="                 - -  ALBW_ROM=-us.3ds --  --usa
 case_ "--usa -eu.3ds"           1 "is the European ROM"                          - -  ALBW_ROM=-eu.3ds --  --usa
 # F5: --qt checks the switch first too
 case_ "--eu --qt"               0 "QT ROM=$T/eu.3ds STATES="                     "$T/eu.3ds" "$T/us.3ds"  --  --eu --qt
 case_ "--eu --qt American file" 1 "is the American ROM"                          "$T/us.3ds" -            --  --eu --qt
-case_ "--usa --qt"              0 "QT ROM=$T/us.3ds STATES=$S"                   "$T/eu.3ds" "$T/us.3ds"  --  --usa --qt
+case_ "--usa --qt"              0 "QT ROM=$T/us.3ds STATES="                     "$T/eu.3ds" "$T/us.3ds"  --  --usa --qt
 # N5: a caller's ALBW_ROM with --usa / --eu (no rom_path_usa recorded)
-case_ "ALBW_ROM --usa"          0 "BIN=albw ROM=$T/us.3ds STATES=$S"             "$T/eu.3ds" -  ALBW_ROM="$T/us.3ds" --  --usa
+case_ "ALBW_ROM --usa"          0 "BIN=albw ROM=$T/us.3ds STATES="               "$T/eu.3ds" -  ALBW_ROM="$T/us.3ds" --  --usa
 case_ "ALBW_ROM --eu"           0 "BIN=albw ROM=$T/eu.3ds STATES="               - "$T/us.3ds"  ALBW_ROM="$T/eu.3ds" --  --eu
 # G3: a switch refuses the other region's file
 case_ "--usa European file"     1 "is the European ROM"                          "$T/eu.3ds" "$T/eu.3ds"  --  --usa
@@ -95,5 +100,8 @@ case_ "--eu American file"      1 "is the American ROM"                         
 case_ "--eu American ALBW_ROM"  1 "is the American ROM"                          "$T/eu.3ds" -  ALBW_ROM="$T/us.cxi" --  --eu
 case_ "ALBW_ROM European --usa" 1 "is the European ROM"                          - "$T/us.3ds"  ALBW_ROM="$T/eu.3ds" --  --usa
 case_ "--usa nothing recorded"  1 "American ROM not found"                       "$T/eu.3ds" -            --  --usa
+# G1: a caller's ALBW_STATE_DIR reaches the game unchanged, with --usa too
+case_ "--usa ALBW_STATE_DIR"    0 "BIN=albw ROM=$T/us.3ds STATES=$T/mine"         "$T/eu.3ds" "$T/us.3ds"  ALBW_STATE_DIR="$T/mine" --  --usa
+case_ "--eu ALBW_STATE_DIR"     0 "BIN=albw ROM=$T/eu.3ds STATES=$T/mine"         "$T/eu.3ds" "$T/us.3ds"  ALBW_STATE_DIR="$T/mine" --  --eu
 [[ $fail == 0 ]] || exit 1
 echo "  run.sh ROM choice: $ncases cases ok"

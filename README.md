@@ -33,14 +33,16 @@ The file name itself does not matter (a renamed file works); the contents must m
 European one, and everything else is read from the USA ROM, with its English, French or Spanish text.
 Save states are tied to the release they were saved with; regular saves are not. Building from source
 still needs the European ROM. The Japanese release does not work.
+Each release keeps its own save states, whichever launcher you use (Windows, AppImage, Android, `./run.sh`):
+the game picks the folder from the ROM it detects. The European ROM's states stay in
+`~/.local/share/albw-port/states` (where every earlier version kept them), the American ROM's go to
+`~/.local/share/albw-port/states-usa`, made at the first save state. On Windows that is under
+`%USERPROFILE%`, on Android in the app's data folder, and in portable mode (below) inside the portable
+folder. `ALBW_STATE_DIR` still overrides both.
 With `./run.sh`, put the American ROM's path in `~/.config/albw-port/rom_path_usa`: it is then played
-by default (`./run.sh --eu` plays the European one from `rom_path`, `./run.sh --usa` the American one),
-and its save states go to `~/.local/share/albw-port/states-usa`. The other launchers (Windows, AppImage,
-Android) keep both releases' save states in the same slots, so a state saved with one release replaces
-the other's in that slot. Separate install folders do not help: they all use the slots in your home
-folder (`%USERPROFILE%` on Windows). To keep them apart, use portable mode (an `albw-data` folder next to
-each copy, see below), set `ALBW_STATE_DIR` to another folder for one release, or use different slot
-numbers for each release.
+by default (`./run.sh --eu` plays the European one from `rom_path`, `./run.sh --usa` the American one).
+With both releases in the Windows `roms\` folder (or next to `ALBW.exe`), the European one is used: keep
+only the American file there, or start `ALBW.exe --rom path\to\usa.3ds`.
 
 ## Play
 
@@ -266,7 +268,8 @@ One window shows one screen at a time – handy on a laptop, TV or the Steam Dec
   `Esc > Screens > Corner X/Y/B HUD items`.
 
 Saves and save states live in `~/.local/share/albw-port/`, settings in `~/.config/albw-port/`
-(on Windows: `%USERPROFILE%\.local\share\albw-port\` and `%USERPROFILE%\.config\albw-port\`).
+(on Windows: `%USERPROFILE%\.local\share\albw-port\` and `%USERPROFILE%\.config\albw-port\`). Save
+states are in `states/` (European ROM) and `states-usa/` (American ROM).
 
 The port keeps copies of your saves in `save/backup/`: `latest` is the last complete save, and
 `auto-01` (newest) to `auto-10` are the saves found when the game started. A damaged or missing save

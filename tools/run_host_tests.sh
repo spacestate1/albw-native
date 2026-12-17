@@ -925,6 +925,20 @@ suite_runtime_ss_compile() {
             native/sdk/test/rom_usa_test.c native/sdk/fs.c native/runtime/pmem.c -o "$TMP/rom_usa_$m" || return 1
         rm -rf "$TMP/rom_usa_dir_$m"; mkdir "$TMP/rom_usa_dir_$m" || return 1
         "$TMP/rom_usa_$m" "$TMP/rom_usa_dir_$m" || return 1
+        # the save-state folder: states (European ROM) / states-usa (American ROM), ALBW_STATE_DIR first, portable
+        # mode (entry.c albw_portable_dirs, cut out between its markers) moves both, made at the first save (PR #168 G1)
+        rm -rf "$TMP/state_dir_$m"; mkdir -p "$TMP/state_dir_$m/inc" "$TMP/state_dir_$m/run" || return 1
+        sed -n '/ALBW_PORTABLE_DIRS_BEGIN/,/ALBW_PORTABLE_DIRS_END/p' native/runtime/entry.c > "$TMP/state_dir_$m/inc/portable_dirs_block.inc" || return 1
+        grep -q 'static void albw_portable_dirs(void)' "$TMP/state_dir_$m/inc/portable_dirs_block.inc" ||
+            { echo "entry.c: albw_portable_dirs not found between ALBW_PORTABLE_DIRS_BEGIN / _END" >&2; return 1; }
+        clang "${cf[@]}" -Werror -I"$TMP/state_dir_$m/inc" native/runtime/test/state_dir_test.c -o "$TMP/state_dir_test_$m" || return 1
+        "$TMP/state_dir_test_$m" "$TMP/state_dir_$m/run" 2>/dev/null || return 1
+        # savestate.c names its folder from the ROM's region, and run.sh leaves the folder to the game
+        grep -qF 'ss_state_dir_for(g_state_dir, sizeof g_state_dir, albw_rom_usa())' native/runtime/savestate.c ||
+            { echo "savestate.c: the state folder is not chosen by albw_rom_usa() (state_dir.h)" >&2; return 1; }
+        if grep -nE '^[^#]*ALBW_STATE_DIR' run.sh; then
+            echo "run.sh: sets ALBW_STATE_DIR (the game picks states / states-usa itself)" >&2; return 1
+        fi
         # save files: backups, repair, no reset over existing saves (GitHub #139, sdk/save_guard.h)
         clang "${cf[@]}" "${SDL_CFLAGS[@]}" -DSG_READ_TRIES=2 -Wno-unused-function -fms-extensions -ffunction-sections -fdata-sections -Wl,--gc-sections \
             native/sdk/test/save_guard_test.c native/sdk/fs.c native/runtime/pmem.c -o "$TMP/save_guard_$m" || return 1
@@ -1154,7 +1168,7 @@ run_suite "platform_standalone (render_early, pacing, perfstats, update_ui, upda
 run_suite "linux_launch (GL symbol export / LD_PRELOAD interposition #82, video driver retry #81, AppImage update)" suite_linux_launch
 run_suite "layout (layout.cfg, window geometry)" suite_layout
 run_suite "qt_c_compile (fe_gl, fe_plat, input_no_rumble)" suite_qt_c_compile
-run_suite "runtime_ss_compile (savestate, ss_convert, ss_romfs_test, ss_convert_test #79, Elf32_Sym cast check)" suite_runtime_ss_compile
+run_suite "runtime_ss_compile (savestate, ss_convert, ss_romfs_test, ss_convert_test #79, state_dir_test, Elf32_Sym cast check)" suite_runtime_ss_compile
 run_suite "snapshot_hygiene (pmf_call_fix, raw PMF in matched C++, V4_NOT_FUNCTIONS, lv[0] stack args, sdk env statics)" suite_snapshot_hygiene
 run_suite "ghidra_alt (--ghidra-alt export, snapshot fallback #64)" suite_ghidra_alt
 run_suite "decomp_tools (operator new size, gen_data not-functions, matched_abi sret calls)" suite_decomp_tools

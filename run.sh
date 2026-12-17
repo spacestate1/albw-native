@@ -6,10 +6,10 @@
 #   ./run.sh --gdb           run under gdb (shows where it stops)
 #   ./run.sh --usa | --eu    play the American / European ROM: ALBW_ROM when set, else the one recorded in
 #                            ~/.config/albw-port/rom_path_usa / rom_path; the other region's file is refused,
-#                            and the American one needs its product code (CTR-P-BZLE) to get states-usa.
+#                            and --usa needs the American product code (CTR-P-BZLE).
 #                            Default: the American one when its path is in rom_path_usa, else the European one.
-#                            The American one keeps its save states in states-usa: states only load with the ROM
-#                            they were saved with. Saves are shared.
+#                            The game keeps the American ROM's save states in states-usa by itself (states only
+#                            load with the ROM they were saved with; ALBW_STATE_DIR overrides). Saves are shared.
 #   ./run.sh --viewer [model [index]]   asset viewer: draws a model + texture decoded from your ROM
 #                            e.g. the title tree (textures in a second file):
 #   ALBW_VIEWER_TEXFILE=World/Course/fld_o_Common.bch ./run.sh --viewer 'Archive/FieldLight10.szs#c640797a'
@@ -58,9 +58,9 @@ rom_code() {
     [[ $(dd if="$f" bs=1 skip=$((base + 256)) count=4 status=none 2>/dev/null) == NCCH ]] || return 0
     dd if="$f" bs=1 skip=$((base + 336)) count=10 status=none 2>/dev/null | tr -d '\0'
 }
-# The American ROM (states-usa) only when its product code says so: the game plays a file without one (a rebuilt
-# image) as the European ROM, so its states belong in the European folder. --eu refuses only the American file; any
-# other code is the game's to judge (it says why in a popup).
+# --usa only for a file whose product code says so: the game plays a file without one (a rebuilt image) as the
+# European ROM, with the European states folder. --eu refuses only the American file; any other code is the game's
+# to judge (it says why in a popup).
 region_check() {
     local code
     code=$(rom_code "$ALBW_ROM")
@@ -82,9 +82,7 @@ if [[ "$REGION" == usa ]]; then
     : "${ALBW_ROM:=$USA_ROM}"
     [[ -f "$ALBW_ROM" ]] || { echo "American ROM not found: '$ALBW_ROM'. Put its path in $CFG/rom_path_usa"; exit 1; }
     export ALBW_ROM
-    region_check
-    export ALBW_STATE_DIR="${ALBW_STATE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/albw-port/states-usa}"
-    mkdir -p "$ALBW_STATE_DIR"
+    region_check   # the game picks states-usa itself (native/runtime/state_dir.h), after portable mode
 elif [[ "$REGION" == eu ]]; then
     # checked here, before --qt, like --usa (ALBW_ROM when set, else rom_path)
     : "${ALBW_ROM:=$(cat "$CFG/rom_path" 2>/dev/null || true)}"

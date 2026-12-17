@@ -42,6 +42,7 @@
 #include "runtime.h"
 #include "savestate.h"
 #include "ss_convert.h"
+#include "state_dir.h"   /* ss_state_dir_for, mkdirs */
 
 /* the parts (sdk/os.c, sdk/gfx.c, sdk/fs.c, sdk/memory.c, sdk/light.c, render/) */
 int albw_os_ss_park_all(int timeout_ms, char *why, size_t whylen);
@@ -226,13 +227,17 @@ typedef struct {
     uint64_t raw, packed;
 } FileHdr;
 
-static void state_dir(char *out, size_t n) {
-    const char *e = getenv("ALBW_STATE_DIR");
-    if (e && *e) { snprintf(out, n, "%s", e); return; }
-    const char *x = getenv("XDG_DATA_HOME"), *h = getenv("HOME");
-    if (x && *x) snprintf(out, n, "%s/albw-port/states", x);
-    else snprintf(out, n, "%s/.local/share/albw-port/states", h ? h : ".");
+/* the folder of this run's states (state_dir.h: ALBW_STATE_DIR, else states / states-usa by the ROM's region),
+ * named once at the first request or slot lookup (menu, F6 / F7, ALBW_SS_AT): portable mode has set
+ * XDG_DATA_HOME by then and the ROM is open. savestate.c's statics are not part of a state (tools/gen_ssmap.py
+ * leaves runtime/ out), so a load keeps this run's folder. Named outside do_save's frame (noinline). */
+int albw_rom_usa(void);   /* sdk/fs.c (weak default 0 in platform/platform.c) */
+static char g_state_dir[3800];
+static __attribute__((noinline)) const char *ss_state_dir(void) {
+    if (!g_state_dir[0]) ss_state_dir_for(g_state_dir, sizeof g_state_dir, albw_rom_usa());
+    return g_state_dir;
 }
+static void state_dir(char *out, size_t n) { snprintf(out, n, "%s", ss_state_dir()); }
 static void slot_path(int slot, char *out, size_t n) {
     char d[3800];
     state_dir(d, sizeof d);
@@ -302,13 +307,6 @@ static __attribute__((noinline)) int ss_commit_tmp(const char *tmp, const char *
     errno = err;
     return 0;
 #endif
-}
-static int mkdirs(const char *p) {
-    char t[4096];
-    snprintf(t, sizeof t, "%s", p);
-    for (char *q = t + 1; *q; q++)
-        if (*q == '/') { *q = 0; mkdir(t, 0755); *q = '/'; }
-    return mkdir(t, 0755) == 0 || errno == EEXIST ? 0 : -1;
 }
 
 /* ------------------------------------------------------------------ state */
@@ -1164,6 +1162,7 @@ void albw_ss_request(int op, int slot) {
              op == SS_SAVE ? "save" : "load", slot + 1, overflowed, SS_MAX_RANGES);
         return;
     }
+    ss_state_dir();   /* named here, before the request runs inside do_save / do_load */
     g_req_slot = slot;
     g_req = op;
 }
