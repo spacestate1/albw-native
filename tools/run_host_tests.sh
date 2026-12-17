@@ -1019,6 +1019,15 @@ suite_runtime_ss_compile() {
                   -msse2 -mfpmath=sse -ffp-contract=off -Inative/include)
         clang "${cf[@]}" -Werror -c native/runtime/ss_convert.c -o "$TMP/ss_convert_$m.o" || return 1
         clang "${cf[@]}" -c native/runtime/savestate.c -o "$TMP/savestate_$m.o" || return 1
+        # the effect texture section bounds stay weak references (no eft.c in a harness: &g_eft_tex_lo is
+        # tested before every use; a strong one made that test always true)
+        local eft und
+        und=$(nm -u "$TMP/savestate_$m.o") || return 1   # not piped into grep -q: pipefail and an early exit
+        for eft in g_eft_tex_lo g_eft_tex_hi; do
+            grep -qE "^[[:space:]]*w[[:space:]]+$eft\$" <<<"$und" || {
+                echo "savestate.c: $eft must be a weak undefined reference (nm -u: $(grep -w "$eft" <<<"$und"))" >&2
+                return 1; }
+        done
         # state byte streams: a huge section length cannot wrap the bounds checks (GitHub #119)
         mkdir -p "$TMP/ssbuf" || return 1
         sed -n '/ALBW_SSBUF_BLOCK_BEGIN/,/ALBW_SSBUF_BLOCK_END/p' native/runtime/pmem.c > "$TMP/ssbuf/ssbuf_block.inc" || return 1
