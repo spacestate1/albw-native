@@ -60,13 +60,15 @@ checked by hand, using the checklist in section 5.
 | R8 | Hidden controls: none are drawn, and Back still opens the Esc menu. |
 
 ### 2.3 Known gaps (allowed by the test until fixed)
-| Id | Gap | Since |
-|---|---|---|
-| K1 | Landscape with the Side by side, Large top, Picture-in-picture or Bottom only presets: the screens fill the width, so some controls sit over the bottom screen and cannot be pressed. Depending on the preset and size, any of them can be: the face buttons, L, R, SELECT, START, MENU or the circle pad. The Back gesture still opens the Esc menu. Only findings where the bottom screen takes the finger count as K1. | before #133 |
-| K2 | Foldable inner screen, portrait: the SELECT and START touch areas are about 10% short of the R5 minimum. | before #133 |
+| Id | Gap | Findings | Since |
+|---|---|---|---|
+| K1 | Landscape with the Side by side, Large top, Picture-in-picture or Bottom only presets: the screens fill the width, so some controls sit over the bottom screen and cannot be pressed. Depending on the preset and size, any of them can be: the face buttons, L, R, SELECT, START, MENU or the circle pad. The Back gesture still opens the Esc menu. Only findings where the bottom screen takes the finger count as K1. | 697 | before #133 |
+| K2 | Foldable inner screen, portrait: the SELECT and START touch areas are about 10% short of the R5 minimum. | 68 | before #133 |
 
-The test fails on any finding outside this list. It also fails when a known gap, or any rule, preset or
-control it lists, stops occurring, so the list only shrinks.
+The test fails on any finding outside this list, and when a gap has more findings than its count: a change
+that moves more controls into a gap fails. It also fails when a known gap, or any rule, preset or control it
+lists, stops occurring, or its findings drop below its count (lower the count here and in `known[]`), so the
+list only shrinks.
 
 ## 3. Esc menu (automated: `ui_menu_check.py`)
 

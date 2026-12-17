@@ -22,8 +22,9 @@
  *
  * Known gaps (known[] below; docs/testing/UI-BASELINE.md section 2.3) are reported but do not fail the test, so
  * any new break does. A gap covers only the findings that name one of its listed controls (or what took the
- * finger). A known gap, or one of its listed rules, modes or controls, that no longer occurs fails the test too:
- * take it off the list when it is fixed.
+ * finger), and only as many as its count: a change that moves more controls into a gap fails. A known gap, or
+ * one of its listed rules, modes or controls, that no longer occurs, or a count that drops, fails the test too:
+ * take it off the list, or lower the count, when it is fixed.
  *
  * UI_REACH_VERBOSE=1 prints every case. Built like vpad_test.c (run_host_tests.sh). */
 #include "vpad_shim.inc"
@@ -36,12 +37,13 @@ static int t_land;
 
 /* known gaps: rule, orientation (1 landscape, 0 portrait), modes (space-separated, NULL = any), size (NULL =
  * any), what (space-separated words, one of which the finding names: the controls or what took the finger;
- * NULL = any), why. Keep in step with UI-BASELINE.md 2.3. */
-static const struct { const char *rules; int land; const char *modes, *size, *what, *why; } known[] = {
-    {"R2 R3", 1, "side_by_side large_top pip bottom_only", NULL, "(stylus)",
+ * NULL = any), count (the findings it has now: more fails, so a change cannot quietly move more controls into
+ * a gap; fewer fails until the count here is lowered), why. Keep in step with UI-BASELINE.md 2.3. */
+static const struct { const char *rules; int land; const char *modes, *size, *what; int count; const char *why; } known[] = {
+    {"R2 R3", 1, "side_by_side large_top pip bottom_only", NULL, "(stylus)", 697,
      "K1: landscape presets that fill the width put controls over the bottom screen, where a finger is the "
      "stylus (Back still opens the menu)"},
-    {"R5", 0, NULL, "fold inner", "SELECT START",
+    {"R5", 0, NULL, "fold inner", "SELECT START", 68,
      "K2: foldable inner screen, portrait: SELECT / START a little short"},
 };
 static int known_hits[sizeof known / sizeof known[0]];
@@ -310,6 +312,14 @@ int main(void) {
         if (!known_hits[k]) {
             fprintf(stderr, "ui_reach_test: known gap K%zu no longer occurs: take it off known[] and UI-BASELINE.md "
                             "2.3 (%s)\n", k + 1, known[k].why);
+            failures++;
+        } else if (known_hits[k] > known[k].count) {
+            fprintf(stderr, "ui_reach_test: known gap K%zu grew: %d findings, %d allowed: a change put more controls "
+                            "into it (UI_REACH_VERBOSE=1 lists them)\n", k + 1, known_hits[k], known[k].count);
+            failures++;
+        } else if (known_hits[k] < known[k].count) {
+            fprintf(stderr, "ui_reach_test: known gap K%zu shrank: %d findings, %d listed: lower its count in known[] "
+                            "and UI-BASELINE.md 2.3\n", k + 1, known_hits[k], known[k].count);
             failures++;
         } else {
             printf("ui_reach_test: known gap K%zu: %d findings (%s)\n", k + 1, known_hits[k], known[k].why);
