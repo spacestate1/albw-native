@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include "../../runtime/runtime.h"
@@ -95,6 +96,21 @@ static void eur(void) {
 }
 static void rejected(void) { albw_rom_usa(); }
 
+/* a rejected ROM is forgotten where it was recorded; a good one with the same file name elsewhere is kept */
+static void record(const char *dir, const char *name, const char *rom) {
+    char p[4096];
+    snprintf(p, sizeof p, "%s/albw-port", dir);
+    mkdir(p, 0755);
+    snprintf(p, sizeof p, "%s/albw-port/%s", dir, name);
+    FILE *f = fopen(p, "w");
+    assert(f && fprintf(f, "%s\n", rom) > 0 && !fclose(f));
+}
+static int recorded(const char *dir, const char *name) {
+    char p[4096];
+    snprintf(p, sizeof p, "%s/albw-port/%s", dir, name);
+    return !access(p, F_OK);
+}
+
 static void run(const char *dir, const char *code, void (*fn)(void), int want) {
     make_rom(dir, code);
     fflush(NULL);
@@ -119,6 +135,14 @@ int main(int argc, char **argv) {
     run(argv[1], "CTR-P-BZLP", eur, 0);
     run(argv[1], "CTR-P-BZLJ", rejected, 3);
     run(argv[1], "CTR-P-AAAE", rejected, 3);
+    char bad[4096];
+    snprintf(bad, sizeof bad, "%s/CTR-P-BZLJ.cxi", argv[1]);
+    record(argv[1], "rom_path", "/good/CTR-P-BZLJ.cxi");
+    record(argv[1], "rom_path_usa", bad);
+    run(argv[1], "CTR-P-BZLJ", rejected, 3);
+    assert(recorded(argv[1], "rom_path") && !recorded(argv[1], "rom_path_usa"));
+    run(argv[1], "CTR-P-BZLJ", rejected, 3);      /* the same name only: as before */
+    assert(!recorded(argv[1], "rom_path"));
     puts("rom_usa_test: ok");
     return 0;
 }

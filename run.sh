@@ -6,8 +6,8 @@
 #   ./run.sh --gdb           run under gdb (shows where it stops)
 #   ./run.sh --usa | --eu    play the American / European ROM. Default: the American one when its path is in
 #                            ~/.config/albw-port/rom_path_usa, else the European one (rom_path). The American one
-#                            runs build/albw-usa (--link links that file) and keeps its save states in states-usa:
-#                            states only load with the ROM they were saved with. Saves are shared.
+#                            keeps its save states in states-usa: states only load with the ROM they were saved
+#                            with. Saves are shared. A separate build/albw-usa is used while newer than build/albw.
 #   ./run.sh --viewer [model [index]]   asset viewer: draws a model + texture decoded from your ROM
 #                            e.g. the title tree (textures in a second file):
 #   ALBW_VIEWER_TEXFILE=World/Course/fld_o_Common.bch ./run.sh --viewer 'Archive/FieldLight10.szs#c640797a'
@@ -43,10 +43,12 @@ for a in "$@"; do
     esac
 done
 set -- "${KEEP[@]+"${KEEP[@]}"}"
-[[ -z "$REGION" && -z "${ALBW_ROM:-}" && -s "$CFG/rom_path_usa" ]] && REGION=usa
+USA_ROM=$(cat "$CFG/rom_path_usa" 2>/dev/null || true)
+[[ -z "$REGION" && -z "${ALBW_ROM:-}" && -f "$USA_ROM" ]] && REGION=usa
 if [[ "$REGION" == usa ]]; then
-    ALBW_ROM=$(cat "$CFG/rom_path_usa" 2>/dev/null) || { echo "No American ROM recorded: put its path in $CFG/rom_path_usa"; exit 1; }
-    BIN=build/albw-usa
+    [[ -f "$USA_ROM" ]] || { echo "American ROM not found: '$USA_ROM'. Put its path in $CFG/rom_path_usa"; exit 1; }
+    export ALBW_ROM="$USA_ROM"
+    [[ build/albw-usa -nt build/albw ]] && BIN=build/albw-usa
     export ALBW_STATE_DIR="${ALBW_STATE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/albw-port/states-usa}"
     mkdir -p "$ALBW_STATE_DIR"
 elif [[ "$REGION" == eu ]]; then
@@ -119,7 +121,7 @@ if [[ $LINK -eq 1 || ! -x $BIN ]]; then
         exit 1
     fi
     echo "== linking"
-    ALBW_LINK_OUT=$BIN tools/link.sh
+    ALBW_LINK_OUT=${ALBW_LINK_OUT:-$BIN} tools/link.sh
 fi
 
 echo "== running $BIN (ROM: $ALBW_ROM)"

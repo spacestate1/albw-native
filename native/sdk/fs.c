@@ -174,19 +174,27 @@ static int read_exact(int fd, void *buf, size_t n, uint64_t off) {
  * (wrong release, encrypted, not a 3DS image) would be tried again on every start with no way to pick another
  * (issue 11): forget it, so the next start asks again. */
 static void rom_forget(const char *path) {
-    char f[4096], saved[4096] = "";
+    /* rom_path_usa: run.sh's American ROM. The same path in either file first; the file name alone only when neither
+     * has it (the Windows loader writes the path another way), and only for rom_path. */
+    static const char *const names[] = {"rom_path", "rom_path_usa"};
     const char *xdg = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
-    if (xdg && *xdg) snprintf(f, sizeof f, "%s/albw-port/rom_path", xdg);
-    else if (home && *home) snprintf(f, sizeof f, "%s/.config/albw-port/rom_path", home);
-    else return;
-    FILE *c = fopen(f, "r");
-    if (!c) return;
-    if (fgets(saved, sizeof saved, c)) saved[strcspn(saved, "\r\n")] = 0;
-    fclose(c);
-    const char *a = strrchr(saved, '/'), *b = strrchr(path, '/');
-    if (!strcmp(saved, path) || (a && b && !strcmp(a, b))) {
-        if (remove(f) == 0) fprintf(stderr, "fs: that file was the remembered one: forgotten, the next start asks again\n");
+    char f[2][4096];
+    int same_name = 0, forgot = 0;
+    for (int i = 0; i < 2; i++) {
+        char saved[4096] = "";
+        if (xdg && *xdg) snprintf(f[i], sizeof f[i], "%s/albw-port/%s", xdg, names[i]);
+        else if (home && *home) snprintf(f[i], sizeof f[i], "%s/.config/albw-port/%s", home, names[i]);
+        else return;
+        FILE *c = fopen(f[i], "r");
+        if (!c) continue;
+        if (fgets(saved, sizeof saved, c)) saved[strcspn(saved, "\r\n")] = 0;
+        fclose(c);
+        const char *a = strrchr(saved, '/'), *b = strrchr(path, '/');
+        if (!strcmp(saved, path)) forgot |= remove(f[i]) == 0;
+        else if (!i && a && b && !strcmp(a, b)) same_name = 1;
     }
+    if (!forgot && same_name) forgot = remove(f[0]) == 0;
+    if (forgot) fprintf(stderr, "fs: that file was the remembered one: forgotten, the next start asks again\n");
 }
 /* A game file the port cannot use: say so in plain words in a popup (the player may have no terminal or log
  * open), forget it so the next start asks again, and quit with ALBW_EXIT_BAD_ROM. Not runtime_fatal: that aborts,
