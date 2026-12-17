@@ -189,17 +189,17 @@ int main(int argc, char **argv) {
     snprintf(fit_eu, sizeof fit_eu, "%s/albw-port/states", x3782);
 
     const Case cases[] = {
-        {"European ROM", "eu.cxi", data, NULL, data_states},
-        {"American ROM", "us.cxi", data, NULL, data_usa},
-        {"rebuilt image", "rebuilt.cxi", data, NULL, data_states},
-        {"European ROM, no XDG_DATA_HOME", "eu.cxi", NULL, NULL, home_states},
-        {"American ROM, no XDG_DATA_HOME", "us.cxi", NULL, NULL, home_usa},
-        {"American ROM, ALBW_STATE_DIR", "us.cxi", data, mine, mine},
-        {"European ROM, ALBW_STATE_DIR", "eu.cxi", data, mine, mine},
-        {"American ROM, longest XDG_DATA_HOME", "us.cxi", x3778, NULL, fit_usa},
+        {"European ROM", "eu.cxi", data, NULL, data_states, NULL},
+        {"American ROM", "us.cxi", data, NULL, data_usa, NULL},
+        {"rebuilt image", "rebuilt.cxi", data, NULL, data_states, NULL},
+        {"European ROM, no XDG_DATA_HOME", "eu.cxi", NULL, NULL, home_states, NULL},
+        {"American ROM, no XDG_DATA_HOME", "us.cxi", NULL, NULL, home_usa, NULL},
+        {"American ROM, ALBW_STATE_DIR", "us.cxi", data, mine, mine, NULL},
+        {"European ROM, ALBW_STATE_DIR", "eu.cxi", data, mine, mine, NULL},
+        {"American ROM, longest XDG_DATA_HOME", "us.cxi", x3778, NULL, fit_usa, NULL},
         {"American ROM, XDG_DATA_HOME 1 too long", "us.cxi", x3779, NULL, NULL, "too long"},
         {"American ROM, XDG_DATA_HOME of 3782", "us.cxi", x3782, NULL, NULL, "too long"},   /* the review's case */
-        {"European ROM, longest XDG_DATA_HOME", "eu.cxi", x3782, NULL, fit_eu},
+        {"European ROM, longest XDG_DATA_HOME", "eu.cxi", x3782, NULL, fit_eu, NULL},
         {"European ROM, XDG_DATA_HOME 1 too long", "eu.cxi", x3783, NULL, NULL, "too long"},
         {"American ROM, ALBW_STATE_DIR too long", "us.cxi", data, long_dir, NULL, "too long"},
         {"American ROM, ALBW_STATE_DIR is a file", "us.cxi", data, afile, afile, "cannot make the folder"},

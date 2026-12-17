@@ -242,8 +242,8 @@ static __attribute__((noinline)) const char *ss_state_dir(void) {
     errno = ENAMETOOLONG;
     return NULL;
 }
-/* 0, or -1 with errno (ENAMETOOLONG) */
-static int state_dir(char *out, size_t n) {
+/* 0, or -1 with errno (ENAMETOOLONG). noinline: do_save's frame stays as it was */
+static __attribute__((noinline)) int state_dir(char *out, size_t n) {
     const char *d = ss_state_dir();
     int k = d ? snprintf(out, n, "%s", d) : -1;
     if (k >= 0 && (size_t)k < n) return 0;
@@ -292,23 +292,28 @@ static __attribute__((noinline)) FILE *ss_open_tmp(const char *path, char *tmp, 
     errno = EEXIST;
     return NULL;
 }
-/* a save's file: names it, makes its folder and opens the temp file next to it. NULL when one of them fails,
- * having said why (a name too long, a folder that cannot be made: before any temp file is opened; PR #168 F1, F3).
- * noinline: do_save's stack frame stays as it is */
 static void note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-static __attribute__((noinline)) FILE *ss_save_open(int slot, char *dir, size_t dn, char *path, size_t pn, char *tmp,
-                                                     size_t tn) {
-    tmp[0] = 0;
-    if (state_dir(dir, dn) || slot_path(slot, path, pn)) {
+/* why a save could not open its file (do_save's first step: name, folder, temp file), said before any temp file
+ * is opened (PR #168 F1, F3). stage 0: the name does not fit, 1: the folder cannot be made, 2: the temp file.
+ * noinline: do_save's stack frame stays as it is */
+static __attribute__((noinline)) void ss_save_failed(int slot, int stage, const char *what) {
+    const char *err = strerror(errno);
+    if (stage == 0)
         note("Save state %d failed: the save-state folder's name is too long (ALBW_STATE_DIR / XDG_DATA_HOME)", slot + 1);
-        return NULL;
-    }
-    if (mkdirs(dir)) {
-        note("Save state %d failed: cannot make the folder %s (%s)", slot + 1, dir, strerror(errno));
-        return NULL;
-    }
-    FILE *f = ss_open_tmp(path, tmp, tn);
-    if (!f) note("Save state %d failed: cannot write %s (%s)", slot + 1, path, strerror(errno));
+    else
+        note("Save state %d failed: cannot %s %s (%s)", slot + 1, stage == 1 ? "make the folder" : "write", what, err);
+}
+/* slot_path out of line, for do_save (its frame stays as it was; the other callers keep theirs) */
+static __attribute__((noinline)) int ss_save_slot_path(int slot, char *out, size_t n) { return slot_path(slot, out, n); }
+/* do_save's first step: names the slot's file, makes its folder and opens the temp file next to it; NULL (having
+ * said why) when one of them fails. always_inline: part of do_save, whose frame stays as it was */
+static inline __attribute__((always_inline)) FILE *ss_save_open(int slot, char *dir, size_t dn, char *path, size_t pn,
+                                                                char *tmp, size_t tn) {
+    FILE *f = NULL;
+    tmp[0] = 0;
+    if (state_dir(dir, dn) || ss_save_slot_path(slot, path, pn)) ss_save_failed(slot, 0, "");
+    else if (mkdirs(dir)) ss_save_failed(slot, 1, dir);
+    else if (!(f = ss_open_tmp(path, tmp, tn))) ss_save_failed(slot, 2, path);
     return f;
 }
 /* rename tmp -> path and persist the parent directory entry on POSIX (Windows lx_rename uses

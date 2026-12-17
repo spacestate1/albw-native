@@ -41,6 +41,13 @@ static int ss_dir_sep(char c) {
     return c == '/';
 #endif
 }
+/* 1 = p is a folder, 0 = something else, -1 = nothing there (or no stat). noinline: no struct stat in the frame of
+ * its caller (savestate.c's do_save inlines mkdirs) */
+static __attribute__((noinline)) int ss_is_dir(const char *p) {
+    struct stat st;
+    if (stat(p, &st) != 0) return -1;
+    return S_ISDIR(st.st_mode) ? 1 : 0;
+}
 /* mkdir -p: 0 when p is a folder afterwards, else -1 with errno (ENOTDIR: a file is in the way, ENAMETOOLONG,
  * EACCES, ...). Each parent is tried in turn and its failure ignored: a drive ("C:"), a drive root, a UNC server
  * or share, or a parent that exists but may not be created all fail there harmlessly, and whatever is really
@@ -53,14 +60,9 @@ static int mkdirs(const char *p) {
     for (char *q = t + 1; *q; q++)
         if (ss_dir_sep(*q) && !ss_dir_sep(q[-1])) { char c = *q; *q = 0; mkdir(t, 0755); *q = c; }
     if (mkdir(t, 0755) == 0) return 0;
-    int err = errno;
-    struct stat st;
-    if (stat(t, &st) == 0) {
-        if (S_ISDIR(st.st_mode)) return 0;
-        errno = ENOTDIR;
-        return -1;
-    }
-    errno = err;
+    int err = errno, d = ss_is_dir(t);
+    if (d > 0) return 0;
+    errno = d == 0 ? ENOTDIR : err;
     return -1;
 }
 #endif
