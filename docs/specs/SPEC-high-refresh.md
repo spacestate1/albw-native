@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | DECIDED rev 4 (2026-12-17): D1-D11 decided by Sean, each the recommended option (section 11); next is Phase 1, the (f) prototype behind `ALBW_SUB_STEADY=1` (Phase 0 optional; (a) only after Phase 0 and its watchdog and detector red tests). Rev 3 (2026-12-17): written against `origin/master` @ `31a52708` (#166 merged). Rev 2: completeness critique (same model family). **Rev 3: cross-family review (GPT-6.3 Astra, high; author Claude Opus 5.5), 19 findings, 18 confirmed and 1 partial on adjudication, the math reproduced in a model**: a capacity watchdog (6.3), a redesigned VRR detector with an insufficient-evidence state (7.3), a cross-tick spacing guard (6.2), the fence renamed GPU-ready (5.1), a state machine for (f) (5.6), latency stated as three quantities (5.1, 5.6), Phase 0 corrected (9.1), acceptance on PresentMon display durations (10.3), and (a) blocked until the watchdog and detector have red tests (9). Decisions D1-D11 were open at rev 3 |
+| Status | **Rev 5 (2026-12-17): queue claims corrected after the prototype's GPT review** (5.6's queue caveat, 10.1's `test_sub_steady_queue`). DECIDED rev 4 (2026-12-17): D1-D11 decided by Sean, each the recommended option (section 11); next is Phase 1, the (f) prototype behind `ALBW_SUB_STEADY=1` (Phase 0 optional; (a) only after Phase 0 and its watchdog and detector red tests). Rev 3 (2026-12-17): written against `origin/master` @ `31a52708` (#166 merged). Rev 2: completeness critique (same model family). **Rev 3: cross-family review (GPT-6.3 Astra, high; author Claude Opus 5.5), 19 findings, 18 confirmed and 1 partial on adjudication, the math reproduced in a model**: a capacity watchdog (6.3), a redesigned VRR detector with an insufficient-evidence state (7.3), a cross-tick spacing guard (6.2), the fence renamed GPU-ready (5.1), a state machine for (f) (5.6), latency stated as three quantities (5.1, 5.6), Phase 0 corrected (9.1), acceptance on PresentMon display durations (10.3), and (a) blocked until the watchdog and detector have red tests (9). Decisions D1-D11 were open at rev 3 |
 | Base | `origin/master` @ `31a52708` |
 | Related | [SPEC-frame-interpolation.md](SPEC-frame-interpolation.md) sections 7.1, 7.2, 8.4 (the 2:1 schedule, its loss rules, fork F1) and D8 (locked 144 Hz cut); PR #157 (frame_rate 120), #159 (vsync auto one refresh on Windows), #164 (2F.2), #166 (continuous late-present allowance + telemetry) |
 | Decision owner | Sean |
@@ -503,8 +503,30 @@ at `V + φ + 2R`.
 3. *Input-to-display*: the late state also samples input φ later, so from the tick's start the canonical
    picture shows `2R − (φ + R) = R − φ` later than in the early state: **+5.3, +3.3 and +1.8 ms at φ 3, 5 and
    6.5 ms**, not +8.33. This assumes the swap returns at its own latch; a saturated queue that returns on an
-   older latch would add more (the queue-saturation sim, 10.1). Nothing we have measures input-to-display;
+   older latch would add more (the queue caveat below). Nothing we have measures input-to-display;
    the playtest's verdict stands in for it.
+
+**The queue caveat** (rev 5). In the 2:1 cadence every swap is called before the next slot, so a saturated
+driver queue (a swap with Q frames waiting returns when the oldest latches) is a pure delay line: in steady
+state its returns, waits and φ match own-latch timing exactly, and nothing measured inside the late state
+tells them apart. The prototype's GPT review reproduced this: a Q 3 queue reached STEADY and hid one more
+refresh (latch age 47.1 against 38.8 ms). What does tell them apart is a slot that passes between a return
+and the next call: it frees a place in a queue, whose next swap returns at once, while an own-latch swap
+still waits for the slot after its call. The machine therefore narrows to that witness (10.1,
+`test_sub_steady_queue`): ARMED excuses a candidate only on it, every excused tick's in-between swap must
+return at the slot, and an episode ends after 1800 excused ticks (30 s; the next candidate is judged as
+today, one drop, and a new witness is needed). Four cases stay that swap timing cannot prove, and each
+needs PresentMon (display-side durations and queue depth) on the playtest:
+
+1. A path that turns into a queue mid-episode stays hidden for up to 1800 excused ticks, until the renewal
+   drop drains it and no new witness comes.
+2. A display that skips the exact refresh the witness waits across: a queue then blocks one refresh longer
+   and passes as a witness once; the episode is then bounded as in 1.
+3. A driver that returns at every vblank, whether or not its own frame latched, with a stale frame already
+   queued: its timing is own-latch timing exactly, in every state. The hidden frame is common to on and off,
+   but off's drops drain it and on's renewals drain it only once per 1800 ticks.
+4. A non-blocking swap of about 4 ms that happens to return on a slot: the witness assumes a swap that does
+   not block returns well under R/2, so this one passes once.
 
 **How long the late state lasts.** Once STEADY, until φ drifts down through 0 and wraps (one cycle took about
 450 s in pacefix-r1: wraps at about 165, 615 and 1060 s) or something else drops a picture. When φ is below
@@ -846,8 +868,15 @@ as one figure for a run that is meant to lose.
 - `test_sub_steady_wrap`: φ drifting down through 0 and, separately, up through R (both signs of the crystal
   drift), at -18 and +18 µs/s: STEADY ends at the wrap, no loss at the wrap that today's rule would not also
   have, φ̂ re-acquired after it.
-- `test_sub_steady_queue`: Q 3 with swaps returning on an older latch (queue saturated): the lateness is not one
-  steady φ, so the machine abandons, and the result equals the switch off.
+- `test_sub_steady_queue` (rev 5): a saturated queue is a pure delay line and matches own-latch timing in steady
+  state (5.6's queue caveat), so the lateness alone cannot reject it. The narrowed rule: an episode starts only
+  on a witness (a slot passes between a return and the next call, and the own-latch swap still waits for the
+  slot after its call; a queue's swap returns at once); every excused tick's in-between swap must return at the
+  slot; episodes are capped at 1800 excused ticks, after which the next candidate is judged as today and a new
+  witness is needed. Cases: Q 1-4, display phases 1, 3, 5 and 7 ms, exact and ±150 ns drift, prefilled or not,
+  and the review's repro (Q 3, φ starting at 6.9 ms and drifting into the band through R). Pass: identical to
+  the switch off across the queue cases. A path that turns into a queue mid-episode is held to the 1800-tick
+  bound, not to equality.
 - `test_sub_steady_slow`: `test_sub_sim_slow_display_real`, `test_sub_sim_display_capacity`,
   `test_sub_sim_present_bound`, `test_sub_sim_slips`, `test_sub_sim_heavy`, `test_sub_sim_vrr_lost` and
   `test_sub_sim_hitch_slow` rerun with the switch on: the same losses (within 1), the same lost ticks (within
