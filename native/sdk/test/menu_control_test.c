@@ -318,9 +318,14 @@ static void description_popup(void)
     assert(albw_menu_page() == ALBW_PAGE_ITEMS);
     assert(info_keys(KEY_A) == KEY_A && info_keys(0) == 0);   /* A still sets the item */
 
-    assert(info_keys(KEY_Y) == 0 && info_keys(KEY_Y) == 0);
-    assert(!albw_menu_info_open());                           /* an empty slot has none */
+    assert(info_keys(KEY_Y) == 0 && info_keys(0) == 0);
     window[13] = window[14] = 3;
+    assert(!albw_menu_info_open());                           /* an empty slot has none, now or later */
+    window[13] = window[14] = 0;
+    assert(info_keys(KEY_B) == KEY_B && info_keys(0) == 0);   /* no popup: B is the menu's */
+
+    window[13] = window[14] = 3;
+    assert(info_keys(KEY_Y) == 0 && info_keys(KEY_Y) == 0);
     assert(albw_menu_info_open());
     info_keys(0);
     assert(info_keys(KEY_B) == 0 && info_keys(KEY_B) == 0);   /* B closes the popup, not the menu */
@@ -336,15 +341,27 @@ static void description_popup(void)
     W(gear_page,0x78) = PTR(gear_body);
     W(gear_body,0x130) = 26;
     root[120] = 3;
-    assert(info_keys(KEY_Y) == KEY_DRIGHT && info_keys(KEY_Y) == 0);
+    assert(info_keys(KEY_Y) == KEY_DRIGHT && info_keys(KEY_Y) == KEY_DRIGHT);   /* until the game reads it */
+    ++albw_input_reads;
+    assert(info_keys(KEY_Y) == 0);
     assert(albw_menu_info_open());
     info_keys(0);
     assert(info_keys(KEY_Y) == 0 && !albw_menu_info_open());
     info_keys(0);
     W(gear_body,0x130) = 2;
-    assert(info_keys(KEY_Y) == KEY_A && info_keys(KEY_Y) == 0);
+    assert(info_keys(KEY_Y) == KEY_A);
+    ++albw_input_reads;
+    assert(info_keys(KEY_Y) == 0);
     info_keys(0);
     root[120] = 4;
+
+    /* A message needs the top screen: no still picture over it. */
+    static _Alignas(4) uint8_t modal[32];
+    uint32_t old_modal = W(ui,0xa0);
+    W(ui,0xa0) = PTR(modal);
+    modal[13] = modal[14] = 3;
+    assert(albw_menu_page() == ALBW_PAGE_NONE);
+    modal[13] = modal[14] = 0;
     W(ui,0x54) = old_page;
 
     assert(next_read(KEY_START,1) == KEY_B);
@@ -353,6 +370,15 @@ static void description_popup(void)
     assert(albw_menu_page() == ALBW_PAGE_NONE);
     info_keys(0);
     assert(!albw_menu_info_open());
+
+    /* A scene starting before Items has opened gets its controls back, and no overlay. */
+    next_read(0,0);
+    next_read(KEY_START,1);
+    modal[13] = modal[14] = 3;
+    assert(next_read(0,0) == 0 && next_read(KEY_A,0) == KEY_A);
+    modal[13] = modal[14] = 0;
+    next_read(0,0);
+    W(ui,0xa0) = old_modal;
     W(root,0x140) = W(root,0x158) = 0;
     W(ui,0x70) = old_window;
 }

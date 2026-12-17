@@ -243,6 +243,7 @@ static void show_cursor(uint32_t ui, const AlbwHit *h)
 
     uint32_t layout = WORD(cursor, 0x1c);
     uint32_t frame = func_005229AC(layout, DAT_004501dc);
+    if (!frame) return;
     uint32_t base = WORD(WORD(layout, 0), 0x10);
     float x, y;
     fit_cursor(h->x, h->w, 320, &x, &FLOAT(frame, 0x3c));
@@ -431,12 +432,13 @@ void albw_menu_start(PlatInput *p, int context, int on)
     p->held &= ~menu.eaten;
 }
 
-/* The paused menu's page, for the port's own drawing. Not the live overlay of a tutorial. */
+/* The paused menu's page, for the port's own drawing. None in the live overlay of a tutorial or while the
+ * game shows a message: the top screen must be seen then. */
 int albw_menu_page(void)
 {
     uint32_t ui = data_007142C8[0];
     uint32_t root = ui ? WORD(ui, 0x80) : 0;
-    if (!menu.root || menu.root != root || menu.prompt_ui) return ALBW_PAGE_NONE;
+    if (!menu.root || menu.root != root || menu.prompt_ui || event_owns(ui)) return ALBW_PAGE_NONE;
     int state = BYTE(root, 0x78);
     return state == ITEMS ? ALBW_PAGE_ITEMS : state == GEAR ? ALBW_PAGE_GEAR : ALBW_PAGE_MAP;
 }
@@ -445,7 +447,22 @@ int albw_menu_page(void)
 static struct {
     int open;
     uint32_t keys, eaten;   /* as last held; presses the game must not see */
+    uint32_t send;          /* a key pressed for the player, until the game has read it */
+    uint32_t send_read;     /* albw_input_reads when it was pressed */
 } info;
+
+/* The game has a description up (0051ABE4 shows the window at +0x70, 0051AD10 hides it). */
+static int description_up(void)
+{
+    uint32_t ui = data_007142C8[0];
+    uint32_t window = ui ? WORD(ui, 0x70) : 0;
+    return window && (BYTE(window, 13) || BYTE(window, 14));
+}
+
+int albw_menu_info_open(void)
+{
+    return info.open && description_up();
+}
 
 /* Has the player picked a piece of equipment yet? Gear opens with none selected. */
 static int gear_selected(void)
@@ -456,10 +473,12 @@ static int gear_selected(void)
 }
 
 /* In Gear, A makes the game show the description (native_page), and a direction selects the first piece. */
-static void show_gear_info(PlatInput *p)
+static void show_gear_info(uint32_t pressed)
 {
-    info.eaten |= p->held & (KEY_A | KEY_Y);
-    p->held = (p->held & ~info.eaten) | (gear_selected() ? KEY_A : KEY_DRIGHT);
+    info.open = 1;
+    info.eaten |= pressed;
+    info.send = gear_selected() ? KEY_A : KEY_DRIGHT;
+    info.send_read = albw_input_reads;
 }
 
 void albw_menu_info_key(PlatInput *p)
@@ -470,27 +489,21 @@ void albw_menu_info_key(PlatInput *p)
     info.keys = held;
     info.eaten &= held;
     if (page != ALBW_PAGE_ITEMS && page != ALBW_PAGE_GEAR) {
-        info.open = 0;
-    } else if (info.open && pressed) {
+        info.open = info.send = 0;
+    } else if (pressed && albw_menu_info_open()) {
         info.open = 0;
         info.eaten |= pressed;
     } else if (page == ALBW_PAGE_GEAR && (pressed & (KEY_A | KEY_Y))) {
-        info.open = 1;
-        show_gear_info(p);
-        return;
+        show_gear_info(pressed);
     } else if (pressed & KEY_Y) {
-        info.open = 1;
+        info.open = description_up();   /* an empty slot has none */
         info.eaten |= KEY_Y;
+    } else if (pressed) {
+        info.open = 0;
     }
     p->held &= ~info.eaten;
-}
-
-/* Asked for, and the game has a description up (0051ABE4 shows the window at +0x70, 0051AD10 hides it). */
-int albw_menu_info_open(void)
-{
-    uint32_t ui = data_007142C8[0];
-    uint32_t window = ui ? WORD(ui, 0x70) : 0;
-    return info.open && window && (BYTE(window, 13) || BYTE(window, 14));
+    if (info.send_read != albw_input_reads) info.send = 0;
+    p->held |= info.send;
 }
 
 static void swallow_keys(PlatInput *p)
@@ -566,7 +579,7 @@ int albw_menu_input(PlatInput *p, int context)
             if (cancel) menu.want = 0;      /* it goes on closing, to the game */
         } else if (want != MAP && state == want) {
             menu.want = 0;                  /* open */
-        } else if (cancel || state != MAP) {
+        } else if (cancel || state != MAP || event_owns(ui)) {   /* a scene started: the controls are its own */
             goto close;
         } else if (want == MAP && albw_input_reads - menu.want_read >= MAP_SETTLE &&
                    map_ready(ui, root, page, step, context)) {
