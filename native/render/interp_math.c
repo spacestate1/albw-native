@@ -364,12 +364,36 @@ static int focal_jump(float f0, float f1)
     return !(f0 > 0.0f && f1 > 0.0f) || f1 > f0 * INTERP_MAX_FOCAL_RATIO || f0 > f1 * INTERP_MAX_FOCAL_RATIO;
 }
 
-/* the projection pair is not one camera's (finite input): an orthographic / perspective flip or a focal jump. 3DS
-   projections are rotated 90 degrees: the focal of each clip axis is the length of its xy */
+/* a clip axis turned (its xy direction, the screen axis it feeds; lengths > 0): beyond INTERP_PROJ_MIN_AXIS_DOT, a
+   reflection (one row negated) or a rotated / flipped screen (both negated: equal focal lengths, a zero midpoint) */
+static int axis_turn(const float *r0, const float *r1)
+{
+    return !(r0[0] * r1[0] + r0[1] * r1[1] >= INTERP_PROJ_MIN_AXIS_DOT * len_n(r0, 2) * len_n(r1, 2));
+}
+
+/* the w rows differ (beyond INTERP_PROJ_W_TOL of their largest entry), or one is zero: the same point would divide by
+   another w (the opposite sign: w 0 at the midpoint) */
+static int w_row_differs(const float *a, const float *b)
+{
+    float m = 0.0f;
+    for (int k = 0; k < 4; k++)
+        m = fmaxf(m, fmaxf(fabsf(a[k]), fabsf(b[k])));
+    if (!(m > 0.0f))
+        return 1;
+    for (int k = 0; k < 4; k++)
+        if (!(fabsf(a[k] - b[k]) <= m * INTERP_PROJ_W_TOL))
+            return 1;
+    return 0;
+}
+
+/* the projection pair is not one camera's (finite input): an orthographic / perspective flip, another w row, a focal
+   jump or a turned clip axis. 3DS projections are rotated 90 degrees: the focal of each clip axis is the length of its
+   xy */
 static int proj_cut(const float *p0, const float *p1)
 {
-    return proj_persp(p0) != proj_persp(p1) || focal_jump(len_n(p0, 2), len_n(p1, 2)) ||
-           focal_jump(len_n(p0 + 4, 2), len_n(p1 + 4, 2));
+    return proj_persp(p0) != proj_persp(p1) || w_row_differs(p0 + 12, p1 + 12) ||
+           focal_jump(len_n(p0, 2), len_n(p1, 2)) || focal_jump(len_n(p0 + 4, 2), len_n(p1 + 4, 2)) ||
+           axis_turn(p0, p1) || axis_turn(p0 + 4, p1 + 4);
 }
 
 InterpResult interp_view_cut(const float prev[12], const float curr[12], const float *proj0, const float *proj1,
@@ -448,13 +472,12 @@ InterpResult interp_proj(const float prev[16], const float curr[16], float alpha
         memcpy(out, curr, 16 * sizeof(float));
         return 0;
     }
-    if (alpha == 0.0f) {
-        memcpy(out, prev, 16 * sizeof(float));
-        return 0;
-    }
-    for (int i = 0; i < 16; i++)
-        out[i] = lerpf(prev[i], curr[i], alpha);
-    if (!finite_n(out, 16)) { /* (a convex mix of in-range values stays in range: kept as every evaluator checks) */
+    /* the clip xy rows (focal and lens shift) only: the depth and w rows stay the current ones, which the replay's fog
+       LUT (func_003FBEE8, from the depth coefficients) and polygon offset were made for (review F1) */
+    for (int i = 0; i < 8; i++)
+        out[i] = alpha == 0.0f ? prev[i] : lerpf(prev[i], curr[i], alpha);
+    memcpy(out + 8, curr + 8, 8 * sizeof(float));
+    if (!finite_n(out, 8)) { /* (a convex mix of in-range values stays in range: kept as every evaluator checks) */
         memcpy(out, curr, 16 * sizeof(float));
         return INTERP_CUT_NONFINITE;
     }

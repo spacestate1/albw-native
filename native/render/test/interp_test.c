@@ -1981,6 +1981,86 @@ static void test_proj_ease(void)
     CHECK(interp_proj(p0, q, 0.0f, o) == INTERP_CUT_PROJ && memcmp(o, q, sizeof o) == 0);
 }
 
+/* review F1 (GPT-6.3 Astra): only the focal and lens-shift rows (0 and 1, the clip xy rows) are interpolated. The
+ * depth and w rows stay the current ones: the replay keeps the current frame's fog LUT (func_003FBEE8, built from the
+ * projection's depth coefficients) and polygon offset, both indexed by window depth, so a blended depth row would fog a
+ * point as if it were at another distance */
+static void test_proj_depth_kept(void)
+{
+    float p0[16], p1[16], o[16];
+    /* near 1 -> 2, far 100, the same view angle: only the depth row changes (rows 0 / 1 are near-independent) */
+    mk_proj(p0, 1.0, 100.0, 0.40, 400.0 / 240.0, 0.0);
+    mk_proj(p1, 2.0, 100.0, 0.40, 400.0 / 240.0, 0.0);
+    static const float vid[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    CHECK(interp_view_cut(vid, vid, p0, p1, 0) == 0);
+    CHECK(!INTERP_IS_CUT(interp_proj(p0, p1, 0.5f, o)));
+    CHECK(memcmp(o + 8, p1 + 8, 8 * sizeof(float)) == 0); /* the depth and w rows: the current ones, bit for bit */
+    /* a point 10 units away gets the depth (so the fog) the current LUT was built for */
+    static const double v[3] = {0.5, -0.25, -10.0};
+    double z = 0, w = 0, z1 = 0, w1 = 0;
+    for (int c = 0; c < 4; c++) {
+        double vc = c < 3 ? v[c] : 1.0;
+        z += o[8 + c] * vc;
+        w += o[12 + c] * vc;
+        z1 += p1[8 + c] * vc;
+        w1 += p1[12 + c] * vc;
+    }
+    CHECK_NEAR(z / w, z1 / w1, 1e-7);
+    /* a zoom with a lens shift and a depth change at once: xy halfway, depth current */
+    mk_proj(p0, 1.0, 100.0, 0.40, 400.0 / 240.0, 0.00);
+    mk_proj(p1, 2.0, 100.0, 0.42, 400.0 / 240.0, -0.04);
+    CHECK(interp_proj(p0, p1, 0.5f, o) == 0);
+    for (int k = 0; k < 8; k++) CHECK_NEAR(o[k], 0.5 * ((double)p0[k] + (double)p1[k]), 1e-6);
+    CHECK(memcmp(o + 8, p1 + 8, 8 * sizeof(float)) == 0);
+}
+
+/* review F2 (GPT-6.3 Astra): pairs whose blend is singular or not one camera's are cut, in interp_proj and in
+ * interp_view_cut alike: the clip xy rows negated together (equal focal lengths, a zero midpoint), one row reflected,
+ * the screen axes rotated, and a w row of the opposite sign (p[14] -1 -> +1 with p[15] 0: w 0 at the midpoint) */
+static void test_proj_singular_cut(void)
+{
+    float p0[16], q[16], o[16];
+    mk_proj(p0, 1.0, 3000.0, 0.40, 400.0 / 240.0, -0.02);
+    static const float vid[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    for (int kind = 0; kind < 5; kind++) {
+        memcpy(q, p0, sizeof q);
+        switch (kind) {
+        case 0: /* both xy rows negated (a 180 degree screen rotation) */
+            for (int k = 0; k < 8; k++) q[k] = -q[k];
+            break;
+        case 1: /* row 0 reflected */
+            for (int k = 0; k < 4; k++) q[k] = -q[k];
+            break;
+        case 2: /* row 1 reflected */
+            for (int k = 4; k < 8; k++) q[k] = -q[k];
+            break;
+        case 3: /* the screen axes rotated 90 degrees: (x, y) -> (-y, x) on both rows' xy */
+            for (int r = 0; r < 2; r++) {
+                float x = q[r * 4], y = q[r * 4 + 1];
+                q[r * 4] = -y;
+                q[r * 4 + 1] = x;
+            }
+            break;
+        case 4: /* the opposite w row */
+            q[14] = -q[14];
+            break;
+        }
+        CHECK(interp_proj(p0, q, 0.5f, o) == INTERP_CUT_PROJ && memcmp(o, q, sizeof o) == 0);
+        CHECK(interp_proj(q, p0, 0.5f, o) == INTERP_CUT_PROJ && memcmp(o, p0, sizeof o) == 0);
+        CHECK(interp_view_cut(vid, vid, p0, q, 0) & INTERP_CUT_PROJ);
+    }
+    /* a small turn of the screen axes (a few degrees) is still one camera's: not cut */
+    memcpy(q, p0, sizeof q);
+    double c = cos(0.05), s = sin(0.05);
+    for (int r = 0; r < 2; r++) {
+        float x = q[r * 4], y = q[r * 4 + 1];
+        q[r * 4] = (float)(c * x - s * y);
+        q[r * 4 + 1] = (float)(s * x + c * y);
+    }
+    CHECK(interp_proj(p0, q, 0.5f, o) == 0);
+    CHECK(!(interp_view_cut(vid, vid, p0, q, 0) & INTERP_CUT_PROJ));
+}
+
 /* ---- world-recovered lights ---- */
 
 static void test_light_orbit(void)
@@ -2821,6 +2901,8 @@ int main(void)
     test_hierarchy_ex_plain_equivalence();
     test_view_and_cuts();
     test_proj_ease();
+    test_proj_depth_kept();
+    test_proj_singular_cut();
     test_light_orbit();
     test_light_replay_view();
     test_light_pos_jump_guard();

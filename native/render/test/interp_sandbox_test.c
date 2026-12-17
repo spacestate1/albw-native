@@ -6119,12 +6119,12 @@ static void tc_cam_want(float w[28], const float c1[28], const float v0[12], con
     memcpy(w, c1, 16 * sizeof(float));
     CHECK(interp_view(v0, v1, 0.5f, w + 16) == 0);
 }
-/* ... with ALBW_INTERP_PROJ (default on) a changed, uncut projection is the midpoint of the two, entry by entry (written
-   out here, independently of interp_proj) */
+/* ... with ALBW_INTERP_PROJ (default on) a changed, uncut projection's clip xy rows are the midpoint of the two, entry by
+   entry; its depth and w rows the current ones (written out here, independently of interp_proj) */
 static void tc_cam_want_proj(float w[28], const float c0[28], const float c1[28], const float v0[12], const float v1[12]) {
     if (memcmp(v0, v1, 12 * sizeof(float))) tc_cam_want(w, c1, v0, v1);
     else memcpy(w, c1, 28 * sizeof(float));   /* a still view: the current one */
-    for (int k = 0; k < 16; k++) w[k] = c0[k] + (c1[k] - c0[k]) * 0.5f;
+    for (int k = 0; k < 8; k++) w[k] = c0[k] + (c1[k] - c0[k]) * 0.5f;
 }
 static void tc_xform(const float v[12], const float p[3], float o[3]) {   /* a world point into view space */
     for (int i = 0; i < 3; i++) o[i] = v[i * 4] * p[0] + v[i * 4 + 1] * p[1] + v[i * 4 + 2] * p[2] + v[i * 4 + 3];
@@ -6247,13 +6247,38 @@ static void test_cam_scope(void) {
         c0[6] = 0.00f;   /* the lens shift (offset_y) term */
         c1[6] = -0.08f;
         memcpy(w1, c1, sizeof w1);
-        for (int k = 0; k < 16; k++) w1[k] = c0[k] + (c1[k] - c0[k]) * 0.5f;
+        for (int k = 0; k < 8; k++) w1[k] = c0[k] + (c1[k] - c0[k]) * 0.5f;
         const TStep p[] = {S_NOLIGHT, S_NONRM, S_CAM(c0), S_DRAW, S_DRAW, S_END};
         const TStep c[] = {S_NOLIGHT, S_NONRM, S_CAM(c1), S_DRAW, S_DRAW, S_END};
         const TStep w[] = {S_NOLIGHT, S_NONRM, S_CAM(w1), S_DRAW, S_DRAW, S_END};
         TC_PAIR(p, c, w);
         CHECK(tc_cam_only(g_tc.cam, INTERP_CAM_SAME, 1) && g_tc.cam_proj_diff == 1 && g_tc.cam_proj_lerped == 1);
         CHECK(g_tc.cam_draws_proj_patched == 2 && g_tc.cam_draws_patched == 0 && g_tc.cam_frame_cut == 0);
+    }
+    /* ... a depth-only change (near 1 -> 2: the depth row alone): the current projection, the replay's fog LUT and
+       polygon offset were made for its depth row (review F1) */
+    {
+        float c0[28], c1[28];
+        tc_cam(c0, g_va1, 1.5f);
+        tc_cam(c1, g_va1, 1.5f);
+        c1[11] = -0.4f;
+        const TStep p[] = {S_NOLIGHT, S_NONRM, S_CAM(c0), S_DRAW, S_END};
+        const TStep c[] = {S_NOLIGHT, S_NONRM, S_CAM(c1), S_DRAW, S_END};
+        TC_PAIR(p, c, c);
+        CHECK(tc_cam_only(g_tc.cam, INTERP_CAM_SAME, 1) && g_tc.cam_proj_diff == 1);
+        CHECK(g_tc.cam_proj_lerped == 0 && g_tc.cam_draws_proj_patched == 0);
+    }
+    /* ... a mirrored projection (row 0 negated: equal focal lengths) is no ease: cut, the current frame (review F2) */
+    {
+        float c0[28], c1[28];
+        tc_cam(c0, g_va1, 1.5f);
+        tc_cam(c1, g_va1, 1.5f);
+        c1[0] = -c1[0];
+        const TStep p[] = {S_NOLIGHT, S_NONRM, S_CAM(c0), S_DRAW, S_END};
+        const TStep c[] = {S_NOLIGHT, S_NONRM, S_CAM(c1), S_DRAW, S_END};
+        TC_PAIR(p, c, NULL);
+        CHECK(g_tc.cam_frame_cut == 1 && tc_cam_only(g_tc.cam_main, INTERP_CAM_CUT_PROJ, 1));
+        CHECK(g_tc.cam_proj_lerped == 0 && g_tc.cam_draws_proj_patched == 0);
     }
     /* ... ALBW_INTERP_PROJ=0 (the A/B switch): the current projection, as before */
     {
