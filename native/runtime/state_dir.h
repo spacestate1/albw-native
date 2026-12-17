@@ -15,21 +15,52 @@
 #include <stdlib.h>
 #include <sys/stat.h>
 
-static void ss_state_dir_for(char *out, size_t n, int usa) {
+/* 0, or -1 with errno ENAMETOOLONG when the name does not fit in n: a cut name is never used (a cut
+ * ".../states-usa" is ".../states", the other release's folder; PR #168 review F1) */
+static int ss_state_dir_for(char *out, size_t n, int usa) {
     const char *e = getenv("ALBW_STATE_DIR");
-    if (e && *e) { snprintf(out, n, "%s", e); return; }
-    const char *x = getenv("XDG_DATA_HOME"), *h = getenv("HOME");
-    const char *leaf = usa ? "states-usa" : "states";
-    if (x && *x) snprintf(out, n, "%s/albw-port/%s", x, leaf);
-    else snprintf(out, n, "%s/.local/share/albw-port/%s", h ? h : ".", leaf);
+    int k;
+    if (e && *e) k = snprintf(out, n, "%s", e);
+    else {
+        const char *x = getenv("XDG_DATA_HOME"), *h = getenv("HOME");
+        const char *leaf = usa ? "states-usa" : "states";
+        if (x && *x) k = snprintf(out, n, "%s/albw-port/%s", x, leaf);
+        else k = snprintf(out, n, "%s/.local/share/albw-port/%s", h ? h : ".", leaf);
+    }
+    if (k >= 0 && (size_t)k < n) return 0;
+    if (n) out[0] = 0;
+    errno = ENAMETOOLONG;
+    return -1;
 }
 
-/* mkdir -p: 0 when the folder exists afterwards */
+/* a folder separator: '/', and on Windows '\' too (an ALBW_STATE_DIR typed as C:\...\states) */
+static int ss_dir_sep(char c) {
+#ifdef ALBW_WINDOWS
+    return c == '/' || c == '\\';
+#else
+    return c == '/';
+#endif
+}
+/* mkdir -p: 0 when p is a folder afterwards, else -1 with errno (ENOTDIR: a file is in the way, ENAMETOOLONG,
+ * EACCES, ...). Each parent is tried in turn and its failure ignored: a drive ("C:"), a drive root, a UNC server
+ * or share, or a parent that exists but may not be created all fail there harmlessly, and whatever is really
+ * wrong makes the last step fail. That step is checked: an existing p must be a folder (stat), not a file. */
 static int mkdirs(const char *p) {
     char t[4096];
-    snprintf(t, sizeof t, "%s", p);
+    int k = snprintf(t, sizeof t, "%s", p);
+    if (k < 0 || (size_t)k >= sizeof t) { errno = ENAMETOOLONG; return -1; }
+    if (!t[0]) { errno = ENOENT; return -1; }
     for (char *q = t + 1; *q; q++)
-        if (*q == '/') { *q = 0; mkdir(t, 0755); *q = '/'; }
-    return mkdir(t, 0755) == 0 || errno == EEXIST ? 0 : -1;
+        if (ss_dir_sep(*q) && !ss_dir_sep(q[-1])) { char c = *q; *q = 0; mkdir(t, 0755); *q = c; }
+    if (mkdir(t, 0755) == 0) return 0;
+    int err = errno;
+    struct stat st;
+    if (stat(t, &st) == 0) {
+        if (S_ISDIR(st.st_mode)) return 0;
+        errno = ENOTDIR;
+        return -1;
+    }
+    errno = err;
+    return -1;
 }
 #endif

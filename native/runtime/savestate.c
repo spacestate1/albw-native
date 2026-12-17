@@ -228,20 +228,36 @@ typedef struct {
 } FileHdr;
 
 /* the folder of this run's states (state_dir.h: ALBW_STATE_DIR, else states / states-usa by the ROM's region),
- * named once at the first request or slot lookup (menu, F6 / F7, ALBW_SS_AT): portable mode has set
- * XDG_DATA_HOME by then and the ROM is open. savestate.c's statics are not part of a state (tools/gen_ssmap.py
- * leaves runtime/ out), so a load keeps this run's folder. Named outside do_save's frame (noinline). */
+ * named once at the first slot lookup (qol_clean_tmp at the start, then the menu, F6 / F7, ALBW_SS_AT): portable
+ * mode has set XDG_DATA_HOME by then and the ROM is open. savestate.o's statics are not part of a state
+ * (tools/gen_ssmap.py leaves savestate.o out), so a load keeps this run's folder. Named outside do_save's frame
+ * (noinline). NULL (errno ENAMETOOLONG) when the name does not fit: no state is saved or loaded in this run. */
 int albw_rom_usa(void);   /* sdk/fs.c (weak default 0 in platform/platform.c) */
 static char g_state_dir[3800];
+static int g_state_dir_named;   /* 1 named, -1 the name did not fit (kept for the run too) */
 static __attribute__((noinline)) const char *ss_state_dir(void) {
-    if (!g_state_dir[0]) ss_state_dir_for(g_state_dir, sizeof g_state_dir, albw_rom_usa());
-    return g_state_dir;
+    if (!g_state_dir_named)
+        g_state_dir_named = ss_state_dir_for(g_state_dir, sizeof g_state_dir, albw_rom_usa()) == 0 ? 1 : -1;
+    if (g_state_dir_named > 0) return g_state_dir;
+    errno = ENAMETOOLONG;
+    return NULL;
 }
-static void state_dir(char *out, size_t n) { snprintf(out, n, "%s", ss_state_dir()); }
-static void slot_path(int slot, char *out, size_t n) {
+/* 0, or -1 with errno (ENAMETOOLONG) */
+static int state_dir(char *out, size_t n) {
+    const char *d = ss_state_dir();
+    int k = d ? snprintf(out, n, "%s", d) : -1;
+    if (k >= 0 && (size_t)k < n) return 0;
+    if (n) out[0] = 0;
+    errno = ENAMETOOLONG;
+    return -1;
+}
+static int slot_path(int slot, char *out, size_t n) {
     char d[3800];
-    state_dir(d, sizeof d);
-    snprintf(out, n, "%s/slot%d.state", d, slot + 1);
+    int k = state_dir(d, sizeof d) ? -1 : snprintf(out, n, "%s/slot%d.state", d, slot + 1);
+    if (k >= 0 && (size_t)k < n) return 0;
+    if (n) out[0] = 0;
+    errno = ENAMETOOLONG;
+    return -1;
 }
 /* the bytes are on disk before the rename puts the file in place (a crash then leaves the old state
  * or the new one, never a torn file). noinline: do_save's stack frame stays as it is. 1 = ok */
@@ -275,6 +291,25 @@ static __attribute__((noinline)) FILE *ss_open_tmp(const char *path, char *tmp, 
     tmp[0] = 0;
     errno = EEXIST;
     return NULL;
+}
+/* a save's file: names it, makes its folder and opens the temp file next to it. NULL when one of them fails,
+ * having said why (a name too long, a folder that cannot be made: before any temp file is opened; PR #168 F1, F3).
+ * noinline: do_save's stack frame stays as it is */
+static void note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static __attribute__((noinline)) FILE *ss_save_open(int slot, char *dir, size_t dn, char *path, size_t pn, char *tmp,
+                                                     size_t tn) {
+    tmp[0] = 0;
+    if (state_dir(dir, dn) || slot_path(slot, path, pn)) {
+        note("Save state %d failed: the save-state folder's name is too long (ALBW_STATE_DIR / XDG_DATA_HOME)", slot + 1);
+        return NULL;
+    }
+    if (mkdirs(dir)) {
+        note("Save state %d failed: cannot make the folder %s (%s)", slot + 1, dir, strerror(errno));
+        return NULL;
+    }
+    FILE *f = ss_open_tmp(path, tmp, tn);
+    if (!f) note("Save state %d failed: cannot write %s (%s)", slot + 1, path, strerror(errno));
+    return f;
 }
 /* rename tmp -> path and persist the parent directory entry on POSIX (Windows lx_rename uses
  * MOVEFILE_WRITE_THROUGH); unlinks tmp if rename fails. noinline so do_save's stack frame stays
@@ -937,12 +972,10 @@ static __attribute__((noinline)) void do_save(int slot) {
                  &g_plat_frames ? g_plat_frames : 0, b.n, packed};
     memcpy(h.magic, "ALBWSTA1", 8);
     char path[4200], tmp[4300], dir[3800];
-    state_dir(dir, sizeof dir);
-    mkdirs(dir);
-    slot_path(slot, path, sizeof path);
-    FILE *f = ss_open_tmp(path, tmp, sizeof tmp);
-    int ok = f && fwrite(&h, sizeof h, 1, f) == 1 && fwrite(z, 1, packed, f) == packed && ss_file_sync(f);
-    if (f && fclose(f)) ok = 0;
+    FILE *f = ss_save_open(slot, dir, sizeof dir, path, sizeof path, tmp, sizeof tmp);
+    if (!f) { free(z); free(b.p); return; }   /* (ss_save_open said why) */
+    int ok = fwrite(&h, sizeof h, 1, f) == 1 && fwrite(z, 1, packed, f) == packed && ss_file_sync(f);
+    if (fclose(f)) ok = 0;
     if (ok) ok = ss_commit_tmp(tmp, path);
     else unlink(tmp);
     if (ok) {   /* (ok is not live after this branch: do_save's frame stays as it was) */
@@ -968,7 +1001,7 @@ static void main_restore_tramp(void *p) {
 
 static int read_state(int slot, SsBuf *b, char *why, size_t whylen, int *other_build) {
     char path[4200];
-    slot_path(slot, path, sizeof path);
+    if (slot_path(slot, path, sizeof path)) { snprintf(why, whylen, "the save-state folder's name is too long"); return -1; }
     FILE *f = fopen(path, "rb");
     if (!f) { snprintf(why, whylen, "empty"); return -1; }
     FileHdr h;
@@ -1169,7 +1202,7 @@ void albw_ss_request(int op, int slot) {
 
 int albw_ss_slot_info(int slot, char *buf, size_t n) {
     char path[4200];
-    slot_path(slot, path, sizeof path);
+    if (slot_path(slot, path, sizeof path)) { snprintf(buf, n, "folder name too long"); return 0; }
     FILE *f = fopen(path, "rb");
     FileHdr h;
     if (!f || fread(&h, sizeof h, 1, f) != 1 || memcmp(h.magic, "ALBWSTA1", 8)) {
@@ -1189,10 +1222,7 @@ int albw_ss_slot_info(int slot, char *buf, size_t n) {
 
 int albw_ss_slot_path(int slot, char *buf, size_t n) {
     if (slot < 0 || slot >= SS_SLOTS || !buf || !n) return -1;
-    char d[3800];
-    state_dir(d, sizeof d);
-    int k = snprintf(buf, n, "%s/slot%d.state", d, slot + 1);
-    return k > 0 && (size_t)k < n ? 0 : -1;
+    return slot_path(slot, buf, n);   /* -1: the name does not fit (no cut name) */
 }
 
 const char *albw_ss_note(void) { return g_note; }

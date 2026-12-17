@@ -3,6 +3,7 @@
  * out of entry.c by tools/run_host_tests.sh) moves both, and the folder is made at the first save, not before.
  *   state_dir_test <scratch folder>      (needs portable_dirs_block.inc on the include path) */
 #define _GNU_SOURCE
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -115,6 +116,21 @@ int main(int argc, char **argv) {
     if (mkdirs(got)) { printf("state_dir_test: second save: mkdirs(%s) failed\n", got); fails++; }
     snprintf(p, sizeof p, "%s/fresh/albw-port/states", T);
     if (is_dir(p)) { printf("state_dir_test: an American save made the European folder %s\n", p); fails++; }
+
+    /* a file where the folder should be: refused (ENOTDIR), so a save says so before it opens a temp file (F3) */
+    snprintf(p, sizeof p, "%s/afile", T);
+    f = fopen(p, "wb");
+    if (!f || fclose(f)) { printf("state_dir_test: cannot write %s\n", p); fails++; }
+    errno = 0;
+    int r = mkdirs(p);
+    if (r != -1 || errno != ENOTDIR) { printf("state_dir_test: mkdirs(a file): %d (%s), expected -1 (ENOTDIR)\n", r, strerror(errno)); fails++; }
+    snprintf(p, sizeof p, "%s/afile/states", T);
+    errno = 0;
+    r = mkdirs(p);
+    if (r != -1 || errno != ENOTDIR) { printf("state_dir_test: mkdirs(below a file): %d (%s), expected -1 (ENOTDIR)\n", r, strerror(errno)); fails++; }
+    /* a trailing '/' and doubled ones */
+    snprintf(p, sizeof p, "%s/slash//states/", T);
+    if (mkdirs(p) || !is_dir(p)) { printf("state_dir_test: mkdirs(%s) failed\n", p); fails++; }
 
     if (fails) return 1;
     puts("state_dir_test: ok");

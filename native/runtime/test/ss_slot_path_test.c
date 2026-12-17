@@ -1,15 +1,19 @@
 /* The save-state folder through the game's own lookup: runtime/savestate.c (albw_ss_slot_path, albw_ss_slot_info,
  * read_state) on top of sdk/fs.c's albw_rom_usa, which opens a made-up ROM header. One fresh process per case
  * (fork from a parent that never looks anything up), as at a game start (PR #168 review F5):
+ *   - a folder whose name does not fit is refused, never cut: a cut ".../states-usa" is ".../states" (F1);
  *   - the first lookup names the folder from the ROM's region (states / states-usa), ALBW_STATE_DIR first;
- *   - a later lookup returns the same name, whatever the environment says by then (a load keeps this run's folder);
- *   - no folder is made by a lookup, only by a save.
+ *   - a later lookup returns the same name (or the same refusal), whatever the environment says by then (a load
+ *     keeps this run's folder);
+ *   - no folder is made by a lookup, only by a save (ss_save_open, do_save's first step), which says why it
+ *     cannot save before it opens a temp file: a name too long (F1), a file where the folder should be (F3).
  *   ss_slot_path_test <scratch folder> */
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <ftw.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include "../savestate.c"
@@ -45,11 +49,23 @@ static void make_rom(const char *path, const char *code) {
     if (!f || fwrite(b, 1, sizeof b, f) != sizeof b || fclose(f)) { printf("ss_slot_path_test: cannot write %s\n", path); exit(2); }
 }
 
+/* <len> characters: <T>/long, then "/aaa..." parts (no part over 100 characters), not made */
+static void long_name(char *out, size_t n, size_t len) {
+    size_t k = (size_t)snprintf(out, n, "%s/long", T);
+    while (k < len) {
+        size_t part = len - k > 101 ? 101 : len - k;
+        out[k++] = '/';
+        for (size_t i = 1; i < part; i++) out[k++] = 'a';
+    }
+    out[k] = 0;
+}
+
 /* the case's child: 0 = as expected */
 typedef struct {
     const char *name, *rom;      /* rom: a file in T */
     const char *xdg, *state_dir; /* NULL: unset */
     const char *want;            /* the folder, or NULL: no name (the lookup fails) */
+    const char *save_err;        /* NULL: a save opens its temp file there; else the note it gives instead */
 } Case;
 static int child(const Case *c) {
     char rom[4096], home[4096], path[4300], again[4300], info[200], why[200], p[4400];
@@ -86,15 +102,50 @@ static int child(const Case *c) {
     strcpy(why, "");
     if (read_state(0, &b, why, sizeof why, &other) == 0) { printf("ss_slot_path_test: %s: a load found a state\n", c->name); bad = 1; }
     if (c->want && strcmp(why, "empty")) { printf("ss_slot_path_test: %s: load: %s, expected empty\n", c->name, why); bad = 1; }
+    if (!c->want && !strstr(why, "too long")) { printf("ss_slot_path_test: %s: load: %s, expected the name too long\n", c->name, why); bad = 1; }
     /* nothing was made by a lookup */
-    if (c->want && exists(c->want)) { printf("ss_slot_path_test: %s: %s made before a save\n", c->name, c->want); bad = 1; }
+    int in_way = c->save_err && strstr(c->save_err, "cannot make");   /* the "folder" is a file already */
+    if (c->want && !in_way && exists(c->want)) { printf("ss_slot_path_test: %s: %s made before a save\n", c->name, c->want); bad = 1; }
     snprintf(p, sizeof p, "%s/data/albw-port", T);
     if (exists(p)) { printf("ss_slot_path_test: %s: %s made before a save\n", c->name, p); bad = 1; }
     snprintf(p, sizeof p, "%s/home/.local", T);
     if (exists(p)) { printf("ss_slot_path_test: %s: %s made before a save\n", c->name, p); bad = 1; }
+
+    /* a save: the folder is made and the temp file opened in it, or the note says why not and nothing is made */
+    char dir[3800], spath[4200], tmp[4300];
+    FILE *f = ss_save_open(2, dir, sizeof dir, spath, sizeof spath, tmp, sizeof tmp);
+    if (!c->save_err) {
+        snprintf(p, sizeof p, "%s/slot3.state.tmp.", c->want);
+        if (!f || !is_dir(c->want) || strncmp(tmp, p, strlen(p)) || !exists(tmp)) {
+            printf("ss_slot_path_test: %s: save: %s (temp file %s)\n", c->name, f ? "opened" : albw_ss_note(), tmp);
+            bad = 1;
+        }
+        if (f) { fclose(f); unlink(tmp); }
+    } else {
+        if (f || tmp[0] || !strstr(albw_ss_note(), c->save_err)) {
+            printf("ss_slot_path_test: %s: save: %s, expected \"%s\"\n", c->name, f ? "opened" : albw_ss_note(), c->save_err);
+            bad = 1;
+        }
+        if (f) fclose(f);
+        if (c->want && !in_way && exists(c->want)) { printf("ss_slot_path_test: %s: a failed save made %s\n", c->name, c->want); bad = 1; }
+    }
     return bad;
 }
+static int rm_one(const char *p, const struct stat *st, int flag, struct FTW *ftw) {
+    (void)st; (void)flag; (void)ftw;
+    return remove(p);
+}
+/* what a case may have made (its save): the next case starts with none of it */
+static void clean(void) {
+    static const char *const made[] = {"data", "home/.local", "mine", "long", "moved"};
+    char p[4400];
+    for (size_t i = 0; i < sizeof made / sizeof made[0]; i++) {
+        snprintf(p, sizeof p, "%s/%s", T, made[i]);
+        if (exists(p)) nftw(p, rm_one, 16, FTW_DEPTH | FTW_PHYS);
+    }
+}
 static int run(const Case *c) {
+    clean();
     fflush(stdout);
     pid_t pid = fork();
     if (pid < 0) { perror("fork"); return 1; }
@@ -122,6 +173,20 @@ int main(int argc, char **argv) {
     snprintf(home_states, sizeof home_states, "%s/home/.local/share/albw-port/states", T);
     snprintf(home_usa, sizeof home_usa, "%s/home/.local/share/albw-port/states-usa", T);
     snprintf(mine, sizeof mine, "%s/mine", T);
+    char afile[4200];   /* F3: a file where the folder should be */
+    snprintf(afile, sizeof afile, "%s/afile", T);
+    FILE *af = fopen(afile, "wb");
+    if (!af || fclose(af)) { printf("ss_slot_path_test: cannot write %s\n", afile); return 2; }
+    /* F1: the folder's name holds 3799 characters (savestate.c g_state_dir[3800]); <data>/albw-port/states-usa
+       fits with a <data> of 3778, <data>/albw-port/states with one of 3782 */
+    static char x3778[4200], x3779[4200], x3782[4200], x3783[4200], fit_usa[4300], fit_eu[4300], long_dir[4200];
+    long_name(x3778, sizeof x3778, 3778);
+    long_name(x3779, sizeof x3779, 3779);
+    long_name(x3782, sizeof x3782, 3782);
+    long_name(x3783, sizeof x3783, 3783);
+    long_name(long_dir, sizeof long_dir, 3800);
+    snprintf(fit_usa, sizeof fit_usa, "%s/albw-port/states-usa", x3778);
+    snprintf(fit_eu, sizeof fit_eu, "%s/albw-port/states", x3782);
 
     const Case cases[] = {
         {"European ROM", "eu.cxi", data, NULL, data_states},
@@ -131,6 +196,13 @@ int main(int argc, char **argv) {
         {"American ROM, no XDG_DATA_HOME", "us.cxi", NULL, NULL, home_usa},
         {"American ROM, ALBW_STATE_DIR", "us.cxi", data, mine, mine},
         {"European ROM, ALBW_STATE_DIR", "eu.cxi", data, mine, mine},
+        {"American ROM, longest XDG_DATA_HOME", "us.cxi", x3778, NULL, fit_usa},
+        {"American ROM, XDG_DATA_HOME 1 too long", "us.cxi", x3779, NULL, NULL, "too long"},
+        {"American ROM, XDG_DATA_HOME of 3782", "us.cxi", x3782, NULL, NULL, "too long"},   /* the review's case */
+        {"European ROM, longest XDG_DATA_HOME", "eu.cxi", x3782, NULL, fit_eu},
+        {"European ROM, XDG_DATA_HOME 1 too long", "eu.cxi", x3783, NULL, NULL, "too long"},
+        {"American ROM, ALBW_STATE_DIR too long", "us.cxi", data, long_dir, NULL, "too long"},
+        {"American ROM, ALBW_STATE_DIR is a file", "us.cxi", data, afile, afile, "cannot make the folder"},
     };
     int fails = 0;
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) fails += run(&cases[i]);
