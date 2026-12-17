@@ -11,9 +11,13 @@ The name does not matter (a renamed copy works); the contents must match. A decr
 dump of the American (USA) release works too (English, French or Spanish text). The
 Japanese release does not. Save states are tied to the release they were saved with, so
 each release has its own 10 slots: the European ROM's in the "states" folder, the American
-ROM's in "states-usa" (both in your user folder, below). With both files in the "roms"
-folder, the European one is used: keep only the American file there to play it, or start
-ALBW.exe --rom path\to\usa.3ds.
+ROM's in "states-usa" (both in your user folder, below).
+Which file is played: ALBW.exe --rom path\to\usa.3ds always plays that file. Otherwise the
+file you chose before (step 3 below) is used; without one, ALBW.exe takes, from the "roms"
+folder and next to it, a dump with the European dump's size, else the first dump it finds.
+With both releases there, that is the European one (the first one found, should the two
+files have the same size): to play the American one, use --rom, or keep only the American
+file there (and delete rom_path if it names the European one).
 
 1. Unzip this folder anywhere (keep all files together).
 2. Put your .3ds file in the "roms" folder inside it (or next to ALBW.exe).

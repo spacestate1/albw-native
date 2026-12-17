@@ -41,8 +41,12 @@ the game picks the folder from the ROM it detects. The European ROM's states sta
 folder. `ALBW_STATE_DIR` still overrides both.
 With `./run.sh`, put the American ROM's path in `~/.config/albw-port/rom_path_usa`: it is then played
 by default (`./run.sh --eu` plays the European one from `rom_path`, `./run.sh --usa` the American one).
-With both releases in the Windows `roms\` folder (or next to `ALBW.exe`), the European one is used: keep
-only the American file there, or start `ALBW.exe --rom path\to\usa.3ds`.
+On Windows, `ALBW.exe --rom path\to\usa.3ds` always plays that file. Otherwise a ROM chosen earlier in the
+file dialog (saved in `%USERPROFILE%\.config\albw-port\rom_path`) comes first; without one, `ALBW.exe` looks in
+its `roms\` folder and next to it and takes a verified dump with the European dump's size (748,580,864 bytes),
+else the first verified dump it finds, else an image without a product code. With both releases there, that is
+the European one, unless the American dump has the same size (then the first one found): to play the American
+one, use `--rom`, or keep only the American file there (and delete `rom_path` if it names the European one).
 
 ## Play
 
