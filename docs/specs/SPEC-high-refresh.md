@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Rev 5 (2026-12-17): queue claims corrected after the prototype's GPT review** (5.6's queue caveat, 10.1's `test_sub_steady_queue`). DECIDED rev 4 (2026-12-17): D1-D11 decided by Sean, each the recommended option (section 11); next is Phase 1, the (f) prototype behind `ALBW_SUB_STEADY=1` (Phase 0 optional; (a) only after Phase 0 and its watchdog and detector red tests). Rev 3 (2026-12-17): written against `origin/master` @ `31a52708` (#166 merged). Rev 2: completeness critique (same model family). **Rev 3: cross-family review (GPT-6.3 Astra, high; author Claude Opus 5.5), 19 findings, 18 confirmed and 1 partial on adjudication, the math reproduced in a model**: a capacity watchdog (6.3), a redesigned VRR detector with an insufficient-evidence state (7.3), a cross-tick spacing guard (6.2), the fence renamed GPU-ready (5.1), a state machine for (f) (5.6), latency stated as three quantities (5.1, 5.6), Phase 0 corrected (9.1), acceptance on PresentMon display durations (10.3), and (a) blocked until the watchdog and detector have red tests (9). Decisions D1-D11 were open at rev 3 |
+| Status | **Rev 6 (2026-12-17): (f) playtested and deleted (D8 outcome, 5.6).** The paired 120 Hz playtest found the prototype never reached STEADY and made the run worse; it is not merged. (a) and Phase 0 are unaffected. Rev 5 (2026-12-17): queue claims corrected after the prototype's GPT review** (5.6's queue caveat, 10.1's `test_sub_steady_queue`). DECIDED rev 4 (2026-12-17): D1-D11 decided by Sean, each the recommended option (section 11); next is Phase 1, the (f) prototype behind `ALBW_SUB_STEADY=1` (Phase 0 optional; (a) only after Phase 0 and its watchdog and detector red tests). Rev 3 (2026-12-17): written against `origin/master` @ `31a52708` (#166 merged). Rev 2: completeness critique (same model family). **Rev 3: cross-family review (GPT-6.3 Astra, high; author Claude Opus 5.5), 19 findings, 18 confirmed and 1 partial on adjudication, the math reproduced in a model**: a capacity watchdog (6.3), a redesigned VRR detector with an insufficient-evidence state (7.3), a cross-tick spacing guard (6.2), the fence renamed GPU-ready (5.1), a state machine for (f) (5.6), latency stated as three quantities (5.1, 5.6), Phase 0 corrected (9.1), acceptance on PresentMon display durations (10.3), and (a) blocked until the watchdog and detector have red tests (9). Decisions D1-D11 were open at rev 3 |
 | Base | `origin/master` @ `31a52708` |
 | Related | [SPEC-frame-interpolation.md](SPEC-frame-interpolation.md) sections 7.1, 7.2, 8.4 (the 2:1 schedule, its loss rules, fork F1) and D8 (locked 144 Hz cut); PR #157 (frame_rate 120), #159 (vsync auto one refresh on Windows), #164 (2F.2), #166 (continuous late-present allowance + telemetry) |
 | Decision owner | Sean |
@@ -547,6 +547,18 @@ because it targets what the owner's runs actually lost (10 of 15 schedules in pa
 works today, at no GPU cost. Whether it ships on by default is the playtest's call (D8): the trade is
 evenness against a measured few milliseconds of latency, not a guaranteed win.
 
+**Playtest result (2026-12-17): deleted.** The owner ran the prototype (local branch `feat/pace-slip-tolerance` @ `da61420c`) on and off at a fixed 120 Hz, G-Sync on, without PresentMon. The runs were shorter than 10.3 asks: about 3.7 minutes on and 4.4 minutes off.
+
+| | `ALBW_SUB_STEADY=1` | off |
+|---|---|---|
+| ticks reaching PROVISIONAL / STEADY | 0 / 0 (ARMED 8,658 ticks, 18 refused for no witness) | n/a |
+| canonical returns past the deadline | 1,168 of 12,384 (9.4%) | 176 of 14,710 (1.2%) |
+| mean return age (latency proxy) | 15.7 ms | 13.0 ms |
+| drops to 60 Hz (late in-between presents) | 4 | 1 |
+| frames over 20 ms | 201 | 148 |
+
+The state machine never excused a tick, so it bought nothing, while ARMED's blocking waits on the canonical present (240 of them) coincided with about 8 times more late returns and 2.7 ms more latency. The owner also felt the camera was worse with it on. The planned gate was default-off merge only if PresentMon was clearly positive. These numbers are clearly negative, so the branch was deleted unmerged. The F1 slips stay as they are (D8 (c)), and any further work on them starts from a new design, not from this prototype.
+
 ## 6. Judging and loss rules per option
 
 ### 6.1 Summary
@@ -1036,6 +1048,7 @@ every recommendation on 2026-12-17; each decision's first line records it.
     our loader.
 - **D8: F1 on a fixed 120 Hz cadence.**
   - **Decided (Sean, 2026-12-17): (a), prototype (f) behind `ALBW_SUB_STEADY=1`, red tests first; a paired playtest then decides default on, switch, or delete.**
+  - **Outcome (Sean, 2026-12-17): delete.** The paired playtest was clearly negative (5.6's playtest result); the prototype was not merged, and the slips are accepted as in (c) for now.
   - (a) Build (f) as a prototype behind `ALBW_SUB_STEADY=1`, red tests first, then a paired playtest decides
     default on, switch, or delete (rec.): it targets the losses that dominated the owner's runs, at no GPU
     cost; the price by the model is +8.33 ms of display age on the guest grid but only +1.8 to +5.3 ms from
