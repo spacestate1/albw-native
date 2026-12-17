@@ -14,7 +14,8 @@
 #include "../../runtime/runtime.h"
 #include "../rom_region.c"
 
-int albw_arabic, albw_portuguese;
+int albw_arabic, albw_files_lang;
+uint8_t *region_archive(const uint8_t *f, size_t n, const uint8_t *r, size_t m, size_t *o) { (void)f; (void)n; (void)r; (void)m; (void)o; return NULL; }
 int cfg_language(void) { return 1; }
 size_t arabic_archive_count(void) { return 0; }
 size_t arabic_archive_size(const char *path) { (void)path; return 0; }
@@ -88,18 +89,22 @@ static void usa(void) {
     folders(5, "US", "US_English", 1);
     states("FRAU", (const char *const[]){"FRA1", "FRAA", NULL}, "European");
     states("FRAU", (const char *const[]){"FRPT", NULL}, "Portuguese on");
-    albw_portuguese = 1;                 /* mounted */
+    albw_files_lang = 1;                 /* mounted */
     states("FRPT", (const char *const[]){"FRAU", NULL}, "Portuguese off");
-    states("FRPT", (const char *const[]){"FRA1", "FRAA", NULL}, "European");
+    states("FRPT", (const char *const[]){"FRCU", NULL}, "Chinese on");
+    states("FRPT", (const char *const[]){"FRA1", "FRAA", "FRPE", "FRCE", NULL}, "European");
 }
 static void eur(void) {
     assert(albw_rom_usa() == 0);
     folders(2, "EU", "EU_German", 2);
     folders(1, "EU", "EU_English", 1);
-    states("FRA1", (const char *const[]){"FRAU", "FRPT", NULL}, "American");
+    states("FRA1", (const char *const[]){"FRAU", "FRPT", "FRCU", NULL}, "American");
+    states("FRA1", (const char *const[]){"FRCE", NULL}, "Chinese on");
+    albw_files_lang = 2;
+    states("FRCE", (const char *const[]){"FRA1", NULL}, "Chinese off");
 }
-/* Portuguese chosen without its files, or with the European ROM: back to English */
-static void no_files(void) { albw_portuguese = 1; albw_rom_usa(); assert(!albw_portuguese); }
+/* Portuguese chosen without its files: back to English */
+static void no_files(void) { albw_files_lang = 1; albw_rom_usa(); assert(!albw_files_lang); }
 static void rejected(void) { albw_rom_usa(); }
 
 /* a rejected ROM is forgotten where it was recorded; a good one with the same file name elsewhere is kept */

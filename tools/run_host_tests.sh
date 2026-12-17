@@ -829,7 +829,7 @@ suite_layout() {
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -fno-strict-aliasing -Inative/platform -I"$TMP" \
             native/platform/layout.c native/sdk/test/cfg_language_test.c -o "$TMP/cfg_language_test$m" || return 1
         local lc out
-        for lc in "ar 1" "AR 1" "arabic 1" "Arabic 1" '"ar" 0' "en 0" "french 0" "system 0" "pt 2" "pt-BR 2" "Portuguese 2"; do
+        for lc in "ar 1" "AR 1" "arabic 1" "Arabic 1" '"ar" 0' "en 0" "french 0" "system 0" "pt 2" "pt-BR 2" "Portuguese 2" "zh 3" "zh-CN 3" "Chinese 3"; do
             # shellcheck disable=SC2086
             out=$(env -u ALBW_LANGUAGE ALBW_LAYOUT_CFG="$TMP/cfg_language.cfg" LANG=de_DE.UTF-8 \
                 "$TMP/cfg_language_test$m" $lc 2>&1) || { echo "$out"; return 1; }
@@ -906,6 +906,10 @@ suite_runtime_ss_compile() {
         clang "${cf[@]}" "${SDL_CFLAGS[@]}" -fms-extensions -ffunction-sections -fdata-sections -Wl,--gc-sections \
             native/arabic/state_test.c native/sdk/fs.c native/runtime/pmem.c -o "$TMP/arabic_state_$m" || return 1
         "$TMP/arabic_state_$m" || return 1
+        # translation files made for the other release (sdk/region_sarc.c)
+        clang "${cf[@]}" native/sdk/test/region_sarc_test.c native/sdk/region_sarc.c native/arabic/archive.c native/assets/yaz0.c \
+            -lz -o "$TMP/region_sarc_$m" || return 1
+        "$TMP/region_sarc_$m" || return 1
         # the American ROM: detection, US_ folders, states kept apart from the European ROM's (sdk/rom_region.c)
         clang "${cf[@]}" "${SDL_CFLAGS[@]}" -fms-extensions -ffunction-sections -fdata-sections -Wl,--gc-sections \
             native/sdk/test/rom_usa_test.c native/sdk/fs.c native/runtime/pmem.c -o "$TMP/rom_usa_$m" || return 1
