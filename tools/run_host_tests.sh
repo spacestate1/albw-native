@@ -915,6 +915,11 @@ suite_runtime_ss_compile() {
             native/sdk/test/rom_usa_test.c native/sdk/fs.c native/runtime/pmem.c -o "$TMP/rom_usa_$m" || return 1
         rm -rf "$TMP/rom_usa_dir_$m"; mkdir "$TMP/rom_usa_dir_$m" || return 1
         "$TMP/rom_usa_$m" "$TMP/rom_usa_dir_$m" || return 1
+        # which of the player's translation files are used, and from which folder (files_lang_root, vrom_walk_locked)
+        clang "${cf[@]}" "${SDL_CFLAGS[@]}" -Wno-unused-function -fms-extensions -ffunction-sections -fdata-sections -Wl,--gc-sections \
+            native/sdk/test/files_lang_test.c native/runtime/pmem.c -o "$TMP/files_lang_$m" || return 1
+        rm -rf "$TMP/files_lang_dir_$m"; mkdir "$TMP/files_lang_dir_$m" || return 1
+        "$TMP/files_lang_$m" "$TMP/files_lang_dir_$m" || return 1
         # save files: backups, repair, no reset over existing saves (GitHub #139, sdk/save_guard.h)
         clang "${cf[@]}" "${SDL_CFLAGS[@]}" -DSG_READ_TRIES=2 -Wno-unused-function -fms-extensions -ffunction-sections -fdata-sections -Wl,--gc-sections \
             native/sdk/test/save_guard_test.c native/sdk/fs.c native/runtime/pmem.c -o "$TMP/save_guard_$m" || return 1

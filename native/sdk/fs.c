@@ -539,12 +539,21 @@ static int vrom_try_override_file(VromWalkCtx *ctx, uint8_t *e, const char *rel,
     return vrom_add(ctx, e, rel, host, fsz, NULL);
 }
 
+/* rel is in (or is) a release's folder: 1 = EU, US and the English ones, which a translation replaces, 2 = another
+ * language's (US_French), 0 = neither */
+static int vrom_region_folder(const char *rel) {
+    if (strncmp(rel, "EU", 2) && strncmp(rel, "US", 2)) return 0;
+    if (!rel[2] || rel[2] == '/') return 1;
+    if (rel[2] != '_') return 0;
+    return !strncmp(rel + 3, "English", 7) && (!rel[10] || rel[10] == '/') ? 1 : 2;
+}
+
 /* ctx->host = the override file for ctx->rel; with ctx->convert, EU / EU_English files stand for US / US_English ones
  * and the other way round */
 static int vrom_host_path(VromWalkCtx *ctx) {
     char rel[PATH_MAX];
     memcpy(rel, ctx->rel, sizeof rel);
-    if (ctx->convert && (!strncmp(rel, "EU", 2) || !strncmp(rel, "US", 2)) && (!rel[2] || rel[2] == '/' || rel[2] == '_'))
+    if (ctx->convert && vrom_region_folder(rel))
         memcpy(rel, rel[0] == 'E' ? "US" : "EU", 2);
     int r = snprintf(ctx->host, sizeof ctx->host, "%s%s%s", ctx->root, ctx->root_sep, rel);
     return r < 0 || (size_t)r >= sizeof ctx->host;
@@ -631,8 +640,7 @@ static int vrom_walk_locked(VromWalkCtx *ctx, uint32_t dir, size_t rel_len, int 
                         size_t len = strlen(ctx->rel);
                         if (vrom_host_path(ctx)) {
                             fs_warn("romfs override: skipping '%s' (host path too long)", ctx->rel);
-                        } else if (ctx->convert && (!strncmp(ctx->rel, "EU", 2) || !strncmp(ctx->rel, "US", 2)) &&
-                                   len > 4 && !strcmp(ctx->rel + len - 4, ".szs")) {
+                        } else if (ctx->convert && vrom_region_folder(ctx->rel) && len > 4 && !strcmp(ctx->rel + len - 4, ".szs")) {
                             int cr = convert_file(ctx, e);
                             if (cr) return cr;
                         } else if (vrom_try_override_file(ctx, e, ctx->rel, ctx->host) != 0) {
@@ -669,8 +677,8 @@ static int vrom_walk_locked(VromWalkCtx *ctx, uint32_t dir, size_t rel_len, int 
                         fs_warn("romfs override: skipping directory '%s' (host path too long)", ctx->rel);
                     } else {
                         struct stat dst;
-                        if (!host_ok) {
-                            child_host_ok = 0;
+                        if (!host_ok || (ctx->convert && vrom_region_folder(ctx->rel) == 2)) {
+                            child_host_ok = 0;   /* the other release's French etc.: not part of the translation */
                         } else if (lstat(ctx->host, &dst) != 0) {
                             if (errno != ENOENT && errno != ENOTDIR)
                                 fs_warn("romfs override: skipping unreadable directory '%s' (%s)",
@@ -707,14 +715,15 @@ static const char *files_lang_root(char *root, size_t cap, int *convert) {
                         : snprintf(base, sizeof base, "%s/.local/share/albw-port/%s", home ? home : "", dir);
     if (r < 0 || (size_t)r >= sizeof base) return "the folder's path is too long";
     static const char *const sub[] = {"", "/romfs", "/luma/titles/00040000000EC300/romfs", "/luma/titles/00040000000EC400/romfs"};
-    for (size_t i = 0; i < 2 * (sizeof sub / sizeof *sub); i++) {
-        int usa = i & 1 ? !rom.usa : rom.usa;   /* this ROM's own files first */
+    const size_t n = sizeof sub / sizeof *sub;
+    for (size_t i = 0; i < 2 * n; i++) {
+        int usa = i < n ? rom.usa : !rom.usa;   /* this ROM's own files first, wherever they are */
         char probe[PATH_MAX];
         struct stat st;
-        r = snprintf(probe, sizeof probe, "%s%s/%s_English/LanguageBoot.szs", base, sub[i / 2], usa ? "US" : "EU");
+        r = snprintf(probe, sizeof probe, "%s%s/%s_English/LanguageBoot.szs", base, sub[i % n], usa ? "US" : "EU");
         if (r < 0 || (size_t)r >= sizeof probe || stat(probe, &st) != 0 || !S_ISREG(st.st_mode)) continue;
         *convert = usa != rom.usa;
-        r = snprintf(root, cap, "%s%s", base, sub[i / 2]);
+        r = snprintf(root, cap, "%s%s", base, sub[i % n]);
         return r < 0 || (size_t)r >= cap ? "the folder's path is too long" : NULL;
     }
     fprintf(stderr, "%s: no US_English or EU_English folder with the translation in %s\n", files_langs[albw_files_lang].name, base);
