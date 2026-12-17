@@ -310,8 +310,9 @@ Estimated size: pacing.h about 150-250 lines plus 400-600 lines of sims, platfor
 layout / menu / README about 50. No interp change; GPU cost as today (one replay a tick).
 
 **Latency:** the canonical picture appears at `vblank + D + T/2`, about 8.33 ms + (D − the tick's work)
-after it would at frame_rate 60 on the same VRR panel; the in-between picture shows half the motion at `vblank + D`. That is the same structure as
-fixed 2:1 (frame-interpolation 4.3: about 7.5 ms first, 16 ms full response).
+after it would at frame_rate 60 on the same VRR panel; the in-between picture shows half the motion at
+`vblank + D`. That is the same structure as fixed 2:1 (frame-interpolation 4.3: about 7.5 ms first, 16 ms
+full response).
 
 Risks: VRR may not engage at all for a borderless GL window on NVIDIA's default present method (4.2),
 which Phase 0 settles before any code; on swaps that never wait, the game cannot confirm VRR (4.6); the
@@ -401,10 +402,10 @@ a 25 ms hold per slip, and a loss when they bunch. Frame-interpolation 8.4's can
 in-between picture at the slot after φ on purpose) lands in the same late state; (f) gets there without a
 phase estimate.
 
-Cost: small (pacing.h and the window statistics #166 already keeps; about 50-100 lines plus sims). Risk:
-the naive version of this ("tolerate one refresh") kept a 60 Hz display at 40 ticks a second and failed 36 checks (pacefix
-investigation, frame-interpolation 8.4); the growth and one-vblank guards are what prevent that, and the
-slow-display sims are its red tests. Swaps that never wait give no φ, so (i) does nothing there (they
+Cost: small (pacing.h and the window statistics #166 already keeps; about 50-100 lines plus sims). Risk: the
+naive version of this ("tolerate one refresh") kept a 60 Hz display at 40 ticks a second and failed 36 checks
+(pacefix investigation, frame-interpolation 8.4); the growth and one-vblank guards are what prevent that, and
+the slow-display sims are its red tests. Swaps that never wait give no φ, so (i) does nothing there (they
 showed no F1 slips either).
 
 Verdict: **worth doing, independent of (a)** (it can go first), because it helps every 120 Hz-maximum
