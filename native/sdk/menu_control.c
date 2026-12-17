@@ -431,6 +431,68 @@ void albw_menu_start(PlatInput *p, int context, int on)
     p->held &= ~menu.eaten;
 }
 
+/* The paused menu's page, for the port's own drawing. Not the live overlay of a tutorial. */
+int albw_menu_page(void)
+{
+    uint32_t ui = data_007142C8[0];
+    uint32_t root = ui ? WORD(ui, 0x80) : 0;
+    if (!menu.root || menu.root != root || menu.prompt_ui) return ALBW_PAGE_NONE;
+    int state = BYTE(root, 0x78);
+    return state == ITEMS ? ALBW_PAGE_ITEMS : state == GEAR ? ALBW_PAGE_GEAR : ALBW_PAGE_MAP;
+}
+
+/* Single-screen mode: Y shows the selected item's description; Y, A or B puts it away. */
+static struct {
+    int open;
+    uint32_t keys, eaten;   /* as last held; presses the game must not see */
+} info;
+
+/* Has the player picked a piece of equipment yet? Gear opens with none selected. */
+static int gear_selected(void)
+{
+    uint32_t page = WORD(data_007142C8[0], 0x54);
+    uint32_t body = page ? WORD(page, 0x78) : 0;
+    return body && WORD(body, 0x130) < 26;
+}
+
+/* In Gear, A makes the game show the description (native_page), and a direction selects the first piece. */
+static void show_gear_info(PlatInput *p)
+{
+    info.eaten |= p->held & (KEY_A | KEY_Y);
+    p->held = (p->held & ~info.eaten) | (gear_selected() ? KEY_A : KEY_DRIGHT);
+}
+
+void albw_menu_info_key(PlatInput *p)
+{
+    uint32_t held = p->held & (KEY_A | KEY_B | KEY_Y);
+    uint32_t pressed = held & ~info.keys;
+    int page = albw_menu_page();
+    info.keys = held;
+    info.eaten &= held;
+    if (page != ALBW_PAGE_ITEMS && page != ALBW_PAGE_GEAR) {
+        info.open = 0;
+    } else if (info.open && pressed) {
+        info.open = 0;
+        info.eaten |= pressed;
+    } else if (page == ALBW_PAGE_GEAR && (pressed & (KEY_A | KEY_Y))) {
+        info.open = 1;
+        show_gear_info(p);
+        return;
+    } else if (pressed & KEY_Y) {
+        info.open = 1;
+        info.eaten |= KEY_Y;
+    }
+    p->held &= ~info.eaten;
+}
+
+/* Asked for, and the game has a description up (0051ABE4 shows the window at +0x70, 0051AD10 hides it). */
+int albw_menu_info_open(void)
+{
+    uint32_t ui = data_007142C8[0];
+    uint32_t window = ui ? WORD(ui, 0x70) : 0;
+    return info.open && window && (BYTE(window, 13) || BYTE(window, 14));
+}
+
 static void swallow_keys(PlatInput *p)
 {
     p->held &= ~(DIRS | KEY_A | KEY_B | KEY_X | KEY_Y | KEY_L | KEY_R);

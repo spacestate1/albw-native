@@ -1687,6 +1687,13 @@ __attribute__((weak)) int albw_menu_context(int no_player) {
 
 /* sdk/menu_control.c: a cutscene, dialogue or other event is running, or there is no player. */
 __attribute__((weak)) int albw_menu_event(int context) { return context != MENU_FIELD; }
+__attribute__((weak)) int albw_menu_page(void) { return ALBW_PAGE_NONE; }
+__attribute__((weak)) void albw_menu_info_key(PlatInput *p) { (void)p; }
+__attribute__((weak)) int albw_menu_info_open(void) { return 0; }
+__attribute__((weak)) int albw_strip_has_pouch(void) { return 0; }
+static void pause_view_update(int single_screen);   /* pause_view.c */
+static Target *pause_backdrop(void);
+static void pause_view_draw(GLuint fbo, const Layout *l);
 static int g_not_playing;   /* an event or the game's pause menu; set by plat_poll */
 
 static int at_title(void) {
@@ -3063,8 +3070,10 @@ int plat_poll(void) {
         /* the Pause: Select keeps acting as Start, so it also closes what it opened */
         albw_menu_start(&in, context, ss_active && g_layout_cfg.ss_start && !g_layout_cfg.show_bottom &&
                                       !g_ss_front && !g_menu_open);
+        if (ss_active) albw_menu_info_key(&in);
         g_menu_overlay = albw_menu_input(&in, context);
         plat_qol_rec_menu(g_menu_overlay || albw_strip_active());   /* ALBW_RECORD: not in the recording */
+        pause_view_update(ss_active && g_menu_overlay);
     }
     /* ALBW_RECORD snapshots the finalized game input (including mouse Skip & single-screen taps),
      * and ALBW_REPLAY injects recorded game input at the same boundary (once per game frame). The item
@@ -3139,6 +3148,13 @@ static void shot_maybe(void) {
 
 /* draw the screens of layout l into the current window's default framebuffer */
 static void plat_composite_to(GLuint fbo, const Layout *l) {
+    glUseProgram(blit_prog);
+    glBindVertexArray(blit_vao);
+    glActiveTexture(GL_TEXTURE0);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_SCISSOR_TEST);
+    Target *backdrop = pause_backdrop();   /* single-screen menus: a still of the game behind them */
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     glViewport(0, 0, l->ww, l->wh);
     glDisable(GL_DEPTH_TEST);
@@ -3157,7 +3173,10 @@ static void plat_composite_to(GLuint fbo, const Layout *l) {
         float rect[4];
         layout_rect_ndc(l, i, rect);
         glActiveTexture(GL_TEXTURE0);
-        if (i == SCREEN_TOP && g_present_top) {   /* debug present: the replay's scan-out, same size and rotation */
+        if (i == SCREEN_TOP && backdrop) {
+            glBindTexture(GL_TEXTURE_2D, backdrop->color);
+            target_filter(backdrop, filter);
+        } else if (i == SCREEN_TOP && g_present_top) {   /* debug present: the replay's scan-out, same size and rotation */
             glBindTexture(GL_TEXTURE_2D, g_present_top);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
@@ -3168,6 +3187,7 @@ static void plat_composite_to(GLuint fbo, const Layout *l) {
         glUniform4fv(loc, 1, rect);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     }
+    pause_view_draw(fbo, l);
     title_composite(l); /* single-screen title: "Press A" on the top screen, file list switch */
     menu_update_banner(fbo, l);
     items_composite(fbo, l);   /* single-screen: equipped items in the top screen's corner */
@@ -3786,6 +3806,7 @@ static __attribute__((noinline)) void frame_pace(uint64_t now, uint64_t swap_ret
 #include "ui_layout.c" /* Pure-C layout metrics & MTSDF unpacking */
 #include "ui_draw.c"   /* OpenGL 6-mode SDF/MTSDF widget kit, live preview & OSD */
 #include "menu.c"      /* Pause workspace & Name Entry overlay (pauses inside plat_end_frame) */
+#include "pause_view.c" /* single-screen Items / Gear / map: backdrop, description popup, button help */
 #include "qol_plat.c"  /* quality-of-life features: background, record / replay, report, light */
 #include "perf.c"      /* perf metrics: the summary line, ALBW_FRAME_MS, the total line */
 #ifdef ALBW_ANDROID

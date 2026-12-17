@@ -58,6 +58,9 @@ uint32_t data_007142C8[1], data_00712468[1], data_0070B850[1], data_00712450[1],
 const uint32_t DAT_0029d7d0 = 1234, DAT_001e3220 = 5678;
 int albw_menu_input(PlatInput *, int);
 void albw_menu_start(PlatInput *, int, int);
+int albw_menu_page(void);
+void albw_menu_info_key(PlatInput *);
+int albw_menu_info_open(void);
 extern uint32_t albw_input_reads;
 uint32_t func_002BEEA8(uint32_t, uint32_t, uint32_t, uint32_t);
 uint32_t func_00438C78(uint32_t);
@@ -286,6 +289,72 @@ static void page_turning(void)
     /* Off in the field: L and R belong to the game. */
     assert(next_read(KEY_R,0) == KEY_R && next_read(0,0) == 0);
     W(root,0x140) = W(root,0x130) = W(root,0x158) = 0;
+}
+
+/* One poll with the description key handled first, as plat_poll does. Returns what the game is left with. */
+static uint32_t info_keys(uint32_t keys)
+{
+    PlatInput p = { .held = keys };
+    albw_menu_info_key(&p);
+    return p.held;
+}
+
+/* Y shows the description of the selected item; Y, A or B only puts it away. */
+static void description_popup(void)
+{
+    static _Alignas(4) uint8_t items_tab[112], window[32];
+    uint32_t old_window = W(ui,0x70);
+    W(root,0x140) = PTR(items_tab);
+    W(root,0x158) = PTR(items);
+    W(ui,0x70) = PTR(window);
+
+    assert(albw_menu_page() == ALBW_PAGE_NONE);
+    assert(info_keys(KEY_Y) == KEY_Y && info_keys(0) == 0);   /* in the field Y is the item */
+
+    next_read(KEY_START,1);
+    func_002BEEA8(PTR(root),1,2,3);
+    root[120] = 4; root[156] = 6;
+    next_read(0,1);
+    assert(albw_menu_page() == ALBW_PAGE_ITEMS);
+    assert(info_keys(KEY_A) == KEY_A && info_keys(0) == 0);   /* A still sets the item */
+
+    assert(info_keys(KEY_Y) == 0 && info_keys(KEY_Y) == 0);
+    assert(!albw_menu_info_open());                           /* an empty slot has none */
+    window[13] = window[14] = 3;
+    assert(albw_menu_info_open());
+    info_keys(0);
+    assert(info_keys(KEY_B) == 0 && info_keys(KEY_B) == 0);   /* B closes the popup, not the menu */
+    assert(!albw_menu_info_open());
+    info_keys(0);
+    assert(info_keys(KEY_B) == KEY_B);
+    info_keys(0);
+
+    /* Gear: the first press selects a piece, later ones ask the game for the description. */
+    static _Alignas(4) uint8_t gear_page[128], gear_body[336];
+    uint32_t old_page = W(ui,0x54);
+    W(ui,0x54) = PTR(gear_page);
+    W(gear_page,0x78) = PTR(gear_body);
+    W(gear_body,0x130) = 26;
+    root[120] = 3;
+    assert(info_keys(KEY_Y) == KEY_DRIGHT && info_keys(KEY_Y) == 0);
+    assert(albw_menu_info_open());
+    info_keys(0);
+    assert(info_keys(KEY_Y) == 0 && !albw_menu_info_open());
+    info_keys(0);
+    W(gear_body,0x130) = 2;
+    assert(info_keys(KEY_Y) == KEY_A && info_keys(KEY_Y) == 0);
+    info_keys(0);
+    root[120] = 4;
+    W(ui,0x54) = old_page;
+
+    assert(next_read(KEY_START,1) == KEY_B);
+    root[120] = root[156] = 0;
+    next_read(0,0);
+    assert(albw_menu_page() == ALBW_PAGE_NONE);
+    info_keys(0);
+    assert(!albw_menu_info_open());
+    W(root,0x140) = W(root,0x158) = 0;
+    W(ui,0x70) = old_window;
 }
 
 static void prompts(void)
@@ -816,6 +885,7 @@ int main(void)
     prompts();
     start_items();
     page_turning();
+    description_popup();
     poll(0,1,0,1);
     W(manager,24) = 2;
     poll(0,0,0,0);
