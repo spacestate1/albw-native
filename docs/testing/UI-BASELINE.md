@@ -59,6 +59,16 @@ checked by hand, using the checklist in section 5.
 | R7 | Portrait: no button covers either screen (the circle pad is held to R2 and R3). |
 | R8 | Hidden controls: none are drawn, and Back still opens the Esc menu. |
 
+**Over all cases:**
+
+| Rule | Requirement |
+|---|---|
+| R9 | No control loses touch area. For each control, the test counts the points of a 4 px grid where a finger touching down gets it (the bottom screen first, as on a phone), adds them up over every case, and counts the cases where it gets none. Both must match `area_pin[]` in the test. Less area, or more cases with none, fails as a break: a change took touch area from that control, even where the control was already in a known gap. More area, or fewer cases with none, fails until the pin is raised to the new values. Lowering a pin to make a change pass needs the owner's agreement, as a bigger known gap does. |
+
+R9 is there because R2 and R5 do not look at a control whose centre is already in K1. In the PR #145 review, a
+smaller A B X Y diamond left B with no touch area at all in Picture-in-picture at 1920x1080 and 1280x720, and
+the test passed.
+
 ### 2.3 Known gaps (allowed by the test until fixed)
 | Id | Gap | Findings | Since |
 |---|---|---|---|
@@ -70,6 +80,11 @@ The test fails on any finding outside this list, and when a gap has more finding
 that moves more controls into a gap fails. It also fails when a known gap, or any rule, preset or control it
 lists, stops occurring, or its findings drop below its count (lower the count here and in `known[]`), so the
 list only shrinks.
+
+`known[]` also holds a digest of each gap's findings: the case and the finding, without its numbers. With the
+same count but other findings (a change that fixes some and breaks as many), the test fails. When a fix lowers
+a count, the test prints the new digest to put in `known[]`. Before you put it in, run the test with
+`UI_REACH_LIST=1` before and after the change and diff the two lists: the new list may only lose lines.
 
 ## 3. Esc menu (automated: `ui_menu_check.py`)
 

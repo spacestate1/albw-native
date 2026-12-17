@@ -21,14 +21,23 @@
  *       still takes a finger as the stylus at its centre
  *   R7  portrait (both screens above the controls): no button over either screen (the circle pad: R2 / R3)
  *   R8  controls hidden (Off, Auto with a controller, ALBW_VPAD=0): no controls, and Back still opens the menu
+ * Over all cases:
+ *   R9  no control loses touch area: for each control, the points where a finger touching down gets it (vp_hit
+ *       with the bottom screen first, inside the window, on a 4 px grid), added up over every case, and the number
+ *       of cases where it has none, match area_pin[]. Less area, or more cases with none, is a break (PR #145
+ *       review: a smaller face-button diamond left B with no touch area at all in Picture-in-picture, where R2 was
+ *       already a known gap and R5 did not look). More area, or fewer such cases: raise the pin to the new value.
  *
  * Known gaps (known[] below; docs/testing/UI-BASELINE.md section 2.3) are reported but do not fail the test, so
  * any new break does. A gap covers only the findings that name one of its listed controls (or what took the
  * finger), and only as many as its count: a change that moves more controls into a gap fails. A known gap, or
  * one of its listed rules, modes or controls, that no longer occurs, or a count that drops, fails the test too:
- * take it off the list, or lower the count, when it is fixed.
+ * take it off the list, or lower the count, when it is fixed. Each gap also pins the set of its findings, as a
+ * digest of (case, finding without its numbers), so a change that fixes some findings of a gap and breaks as
+ * many others fails as well.
  *
- * UI_REACH_VERBOSE=1 prints every case. Built like vpad_test.c (run_host_tests.sh). */
+ * UI_REACH_VERBOSE=1 prints every case; UI_REACH_LIST=1 prints each known gap's findings as the digest reads them
+ * (run it before and after a change and diff the two). Built like vpad_test.c (run_host_tests.sh). */
 #include "vpad_shim.inc"
 #include "vpad.c"
 
@@ -40,18 +49,28 @@ static int t_land;
 /* known gaps: rule, orientation (1 landscape, 0 portrait, -1 either), modes (space-separated, NULL = any), size (NULL =
  * any), what (space-separated words, one of which the finding names: the controls or what took the finger;
  * NULL = any), count (the findings it has now: more fails, so a change cannot quietly move more controls into
- * a gap; fewer fails until the count here is lowered), why. Keep in step with UI-BASELINE.md 2.3. */
-static const struct { const char *rules; int land; const char *modes, *size, *what; int count; const char *why; } known[] = {
-    {"R2 R3", 1, "side_by_side large_top pip bottom_only", NULL, "(stylus)", 699,
+ * a gap; fewer fails until the count here is lowered), digest (of the set of its findings, finding_hash: the
+ * same count with other findings fails; the test prints the new digest when the count drops), why. Keep in
+ * step with UI-BASELINE.md 2.3. */
+static const struct {
+    const char *rules;
+    int land;
+    const char *modes, *size, *what;
+    int count;
+    uint64_t digest;
+    const char *why;
+} known[] = {
+    {"R2 R3", 1, "side_by_side large_top pip bottom_only", NULL, "(stylus)", 699, 0x7a892625397e4f19ull,
      "K1: landscape presets that fill the width put controls over the bottom screen, where a finger is the "
      "stylus (Back still opens the menu)"},
-    {"R5", 0, NULL, "fold inner", "SELECT START", 68,
+    {"R5", 0, NULL, "fold inner", "SELECT START", 68, 0x59cd5e564e0cdde4ull,
      "K2: foldable inner screen, portrait: SELECT / START a little short"},
-    {"R4", -1, NULL, NULL, "A", 522,
+    {"R4", -1, NULL, NULL, "A", 522, 0x151ed34dba83f32full,
      "K3: side bars narrower than the face-button diamond (16:9 and wider phones, tablets, single-screen; portrait "
      "with a second display): A is up to 18% of its width past the right edge, and the part inside still presses it"},
 };
 static int known_hits[sizeof known / sizeof known[0]];
+static uint64_t known_sum[sizeof known / sizeof known[0]];   /* finding_hash added up over each gap's findings */
 /* each word of a gap's rules, modes and what must recur on its own, so a partly fixed gap shows: bit i of
  * known_seen[k][0..2] = word i of rules / modes / what matched a finding */
 static unsigned known_seen[sizeof known / sizeof known[0]][3];
@@ -95,10 +114,25 @@ static int known_gap(const char *rule, const char *msg) {
     }
     return -1;
 }
+/* a known finding as the digest reads it: the gap, the case, the rule and the rest of the message without its
+ * numbers (sizes and positions may move a little; which control and what took the finger may not), FNV-1a 64. A
+ * gap's digest is the sum over its findings, so the order the cases run in does not matter. */
+static uint64_t finding_hash(int k, const char *msg) {
+    char t[400];
+    size_t n = (size_t)snprintf(t, sizeof t, "K%d\t%s\t%.*s", k + 1, t_case, (int)strcspn(msg, " "), msg);
+    for (const char *p = msg + strcspn(msg, " "); *p && n + 1 < sizeof t; p++)
+        if (!strchr("0123456789.-", *p)) t[n++] = *p;
+    t[n] = 0;
+    if (getenv("UI_REACH_LIST")) printf("%s\n", t);
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (const char *p = t; *p; p++) h = (h ^ (unsigned char)*p) * 0x100000001b3ull;
+    return h;
+}
 /* FAIL("Rn ...", ...): the rule is the message's first word */
 #define FAIL(...) do { char m_[256]; snprintf(m_, sizeof m_, __VA_ARGS__); char r_[4] = {m_[0], m_[1], 0}; \
         int k_ = known_gap(r_, m_); \
-        if (k_ >= 0) { known_hits[k_]++; if (getenv("UI_REACH_VERBOSE")) printf("known K%d [%s] %s\n", k_ + 1, t_case, m_); } \
+        if (k_ >= 0) { known_hits[k_]++; known_sum[k_] += finding_hash(k_, m_); \
+                       if (getenv("UI_REACH_VERBOSE")) printf("known K%d [%s] %s\n", k_ + 1, t_case, m_); } \
         else { fprintf(stderr, "ui_reach_test: [%s] %s\n", t_case, m_); failures++; } } while (0)
 
 static int find_btn(const char *label) {
@@ -155,6 +189,38 @@ static float reach(int i, float x, float y, float dx, float dy, int stylus) {
     return lo;
 }
 
+/* R9: each control's touch area over every case (expect[]'s controls, then the circle pad), as the points of a
+ * 4 px grid where a finger touching down gets it, and the cases where it has none. area_pin[]: the values now
+ * (UI-BASELINE.md 2.2, R9). Lowering an area, or raising a none count, to make a change pass needs the owner's
+ * agreement, as a bigger known gap does. */
+#define AREA_STEP 4
+#define NCTL (sizeof expect / sizeof expect[0] + 1)
+static const struct { const char *label; long long area; int none; } area_pin[NCTL] = {
+    {"L", 3563754, 12},      {"R", 3744998, 12},     {"A", 2034562, 54},    {"B", 2278354, 73},
+    {"X", 2439261, 54},      {"Y", 2257456, 72},     {"SELECT", 2112413, 12}, {"START", 2096463, 19},
+    {"MENU", 1693944, 48},   {"SCREEN", 216548, 0},  {"circle pad", 8824090, 74},
+};
+static long long area_sum[NCTL];
+static int area_none[NCTL];
+/* the grid points within rx, ry of (cx, cy) where a finger touching down gets i (vp_hit: VP_PAD the pad) */
+static long long touch_points(int i, float cx, float cy, float rx, float ry) {
+    long long n = 0;
+    int x0 = (int)floorf((cx - rx) / AREA_STEP), x1 = (int)ceilf((cx + rx) / AREA_STEP);
+    int y0 = (int)floorf((cy - ry) / AREA_STEP), y1 = (int)ceilf((cy + ry) / AREA_STEP);
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    for (int gy = y0; gy <= y1; gy++)
+        for (int gx = x0; gx <= x1; gx++) {
+            float x = gx * AREA_STEP + AREA_STEP / 2.0f, y = gy * AREA_STEP + AREA_STEP / 2.0f;
+            if (x < t_ww && y < t_wh && vp_hit(x, y, 1) == i) n++;
+        }
+    return n;
+}
+static void add_area(size_t c, long long n) {
+    area_sum[c] += n;
+    if (!n) area_none[c]++;
+}
+
 static int overlaps(float x, float y, float w, float h, const LayoutRect *r) {
     return x < r->x + r->w && r->x < x + w && y < r->y + r->h && r->y < y + h;
 }
@@ -201,7 +267,13 @@ static void check_reach(int want_screen, int want_bottom) {
             for (int s = 0; s < 2; s++)
                 if (g_layout.visible[s] && overlaps(x0, y0, b->w, b->h, &g_layout.r[s]))
                     FAIL("R7 %s covers the %s screen", b->label, s == SCREEN_TOP ? "top" : "bottom");
+        /* R9: all vp_hit can give this control lies within its half-size and forgiving edge (vp_hit's slack) */
+        size_t c = 0;
+        while (c < NCTL - 1 && strcmp(expect[c].label, b->label)) c++;
+        float slack = (b->round ? b->w : fminf(b->w, b->h)) * 0.35f + 1;
+        if (c < NCTL - 1) add_area(c, touch_points(i, b->x, b->y, b->w / 2 + slack, b->h / 2 + slack));
     }
+    if (vp_pr > 0) add_area(NCTL - 1, touch_points(VP_PAD, vp_px, vp_py, vp_pr * 1.35f + 1, vp_pr * 1.35f + 1));
     if (vp_pr > 0) {
         int h = vp_hit(vp_px, vp_py, 1);
         if (h != VP_PAD) FAIL("R3 a finger on the circle pad gets %s", hit_name(h));
@@ -310,6 +382,22 @@ int main(void) {
             }
         }
     }
+    for (size_t c = 0; c < NCTL; c++) {
+        const char *what = area_pin[c].label;
+        if (area_sum[c] < area_pin[c].area || area_none[c] > area_pin[c].none) {
+            fprintf(stderr, "ui_reach_test: R9 %s lost touch area: %lld points over all cases (pinned %lld), none in "
+                            "%d cases (pinned %d): a change took touch area from it\n", what, area_sum[c],
+                    area_pin[c].area, area_none[c], area_pin[c].none);
+            failures++;
+        } else if (area_sum[c] != area_pin[c].area || area_none[c] != area_pin[c].none) {
+            fprintf(stderr, "ui_reach_test: R9 %s gained touch area: %lld points (pinned %lld), none in %d cases "
+                            "(pinned %d): raise its pin in area_pin[]\n", what, area_sum[c],
+                    area_pin[c].area, area_none[c], area_pin[c].none);
+            failures++;
+        } else if (getenv("UI_REACH_VERBOSE")) {
+            printf("ui_reach_test: R9 %s: %lld points, none in %d cases\n", what, area_sum[c], area_none[c]);
+        }
+    }
     for (size_t k = 0; k < sizeof known / sizeof known[0]; k++) {
         static const char *const part[3] = {"rule", "mode", "control"};
         for (int j = 0; j < 3 && known_hits[k]; j++) {
@@ -330,8 +418,16 @@ int main(void) {
                             "into it (UI_REACH_VERBOSE=1 lists them)\n", k + 1, known_hits[k], known[k].count);
             failures++;
         } else if (known_hits[k] < known[k].count) {
-            fprintf(stderr, "ui_reach_test: known gap K%zu shrank: %d findings, %d listed: lower its count in known[] "
-                            "and UI-BASELINE.md 2.3\n", k + 1, known_hits[k], known[k].count);
+            fprintf(stderr, "ui_reach_test: known gap K%zu shrank: %d findings, %d listed: if no finding is new "
+                            "(UI_REACH_LIST=1, before and after), lower its count in known[] and UI-BASELINE.md 2.3 "
+                            "and set its digest to 0x%016llx\n", k + 1, known_hits[k], known[k].count,
+                    (unsigned long long)known_sum[k]);
+            failures++;
+        } else if (known_sum[k] != known[k].digest) {
+            fprintf(stderr, "ui_reach_test: known gap K%zu changed: %d findings as listed, but not the same ones "
+                            "(digest 0x%016llx, listed 0x%016llx): a change fixed some and broke as many others "
+                            "(UI_REACH_LIST=1, before and after, shows which)\n", k + 1, known_hits[k],
+                    (unsigned long long)known_sum[k], (unsigned long long)known[k].digest);
             failures++;
         } else {
             printf("ui_reach_test: known gap K%zu: %d findings (%s)\n", k + 1, known_hits[k], known[k].why);
