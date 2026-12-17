@@ -5,7 +5,8 @@
 #   ./run.sh --link          relink first (after code changes; a few minutes), then run
 #   ./run.sh --gdb           run under gdb (shows where it stops)
 #   ./run.sh --usa | --eu    play the American / European ROM: ALBW_ROM when set, else the one recorded in
-#                            ~/.config/albw-port/rom_path_usa / rom_path; the other region's file is refused.
+#                            ~/.config/albw-port/rom_path_usa / rom_path; the other region's file is refused,
+#                            and the American one needs its product code (CTR-P-BZLE) to get states-usa.
 #                            Default: the American one when its path is in rom_path_usa, else the European one.
 #                            The American one keeps its save states in states-usa: states only load with the ROM
 #                            they were saved with. Saves are shared.
@@ -44,23 +45,31 @@ for a in "$@"; do
     esac
 done
 set -- "${KEEP[@]+"${KEEP[@]}"}"
-# the product code of a ROM (NCCH +0x150; in a .3ds the first partition, from NCSD +0x120); empty when unreadable
+# the product code of a ROM (NCCH +0x150; in a .3ds the first partition, from NCSD +0x120); empty when unreadable.
+# A relative name gets ./ (a name starting with '-' is no option to od), and the little-endian u32 is put together
+# from bytes (od --endian is GNU-only; busybox and BSD od lack it).
 rom_code() {
-    local base=0 p
-    if [[ $(dd if="$1" bs=1 skip=256 count=4 status=none 2>/dev/null) == NCSD ]]; then
-        p=$(od -An -tu4 -j288 -N4 "$1" 2>/dev/null) || p=
-        base=$(( ${p:-0} * 512 ))
+    local f=$1 base=0 b
+    [[ $f == /* ]] || f=./$f
+    if [[ $(dd if="$f" bs=1 skip=256 count=4 status=none 2>/dev/null) == NCSD ]]; then
+        read -r -a b < <(od -An -tu1 -j288 -N4 "$f" 2>/dev/null) || true
+        [[ ${#b[@]} == 4 ]] && base=$(( (b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24) * 512 ))
     fi
-    [[ $(dd if="$1" bs=1 skip=$((base + 256)) count=4 status=none 2>/dev/null) == NCCH ]] || return 0
-    dd if="$1" bs=1 skip=$((base + 336)) count=10 status=none 2>/dev/null | tr -d '\0'
+    [[ $(dd if="$f" bs=1 skip=$((base + 256)) count=4 status=none 2>/dev/null) == NCCH ]] || return 0
+    dd if="$f" bs=1 skip=$((base + 336)) count=10 status=none 2>/dev/null | tr -d '\0'
 }
-# --usa / --eu: not the other region's file (it would run with the wrong save-state folder). Any other code is the
-# game's to judge (it says why in a popup).
+# The American ROM (states-usa) only when its product code says so: the game plays a file without one (a rebuilt
+# image) as the European ROM, so its states belong in the European folder. --eu refuses only the American file; any
+# other code is the game's to judge (it says why in a popup).
 region_check() {
     local code
     code=$(rom_code "$ALBW_ROM")
     if [[ $REGION == usa && $code == CTR-P-BZLP ]]; then
         echo "--usa: '$ALBW_ROM' is the European ROM ($code). Put the American ROM's path in $CFG/rom_path_usa, or use --eu"
+        exit 1
+    elif [[ $REGION == usa && $code != CTR-P-BZLE ]]; then
+        echo "--usa: '$ALBW_ROM' is not the American ROM (product code: ${code:-none}, CTR-P-BZLE expected); the game" \
+             "would play it as the European one. Put its path in $CFG/rom_path and use --eu, or remove $CFG/rom_path_usa"
         exit 1
     elif [[ $REGION == eu && $code == CTR-P-BZLE ]]; then
         echo "--eu: '$ALBW_ROM' is the American ROM ($code). Put the European ROM's path in $CFG/rom_path, or use --usa"
@@ -76,6 +85,15 @@ if [[ "$REGION" == usa ]]; then
     region_check
     export ALBW_STATE_DIR="${ALBW_STATE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/albw-port/states-usa}"
     mkdir -p "$ALBW_STATE_DIR"
+elif [[ "$REGION" == eu ]]; then
+    # checked here, before --qt, like --usa (ALBW_ROM when set, else rom_path)
+    : "${ALBW_ROM:=$(cat "$CFG/rom_path" 2>/dev/null || true)}"
+    if [[ -n "$ALBW_ROM" ]]; then
+        export ALBW_ROM
+        [[ -f "$ALBW_ROM" ]] && region_check
+    else
+        unset ALBW_ROM
+    fi
 fi
 
 if [[ "${1:-}" == "--qt" ]]; then
@@ -85,7 +103,6 @@ if [[ "${1:-}" == "--qt" ]]; then
 fi
 : "${ALBW_ROM:=$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/albw-port/rom_path" 2>/dev/null || echo rom.3ds)}"
 export ALBW_ROM
-[[ $REGION == eu && -f "$ALBW_ROM" ]] && region_check
 # prefer native Wayland when available (the 32-bit SDL needs lib32-libxkbcommon + lib32-libdecor);
 # fall back to X11 otherwise. On NVIDIA, 32-bit EGL on Wayland also needs the 32-bit egl-wayland
 # platform library: without it EGL falls back to Mesa's software rasteriser (llvmpipe, ~25 fps,
