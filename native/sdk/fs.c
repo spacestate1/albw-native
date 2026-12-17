@@ -203,7 +203,7 @@ static void rom_forget(const char *path) {
  * (recomplauncher.json exit_codes). On Android the file is the app's own copy (android.c choose_rom): delete it,
  * or every start loads it again and stops (GitHub issue 24). */
 #define ALBW_EXIT_BAD_ROM 3
-enum { ROM_WHY_OPEN, ROM_WHY_NOT3DS, ROM_WHY_OTHER_GAME, ROM_WHY_JPN, ROM_WHY_ENCRYPTED, ROM_WHY_CUT };
+enum { ROM_WHY_OPEN, ROM_WHY_NOT3DS, ROM_WHY_OTHER_GAME, ROM_WHY_JPN, ROM_WHY_OTHER_RELEASE, ROM_WHY_ENCRYPTED, ROM_WHY_CUT };
 __attribute__((noreturn, format(printf, 3, 4))) static void rom_reject(const char *path, int why, const char *fmt, ...) {
     va_list ap;
     fputs("FATAL: ", stderr);
@@ -217,6 +217,7 @@ __attribute__((noreturn, format(printf, 3, 4))) static void rom_reject(const cha
         [ROM_WHY_NOT3DS] = "This file is not a 3DS game file. It won't work.",
         [ROM_WHY_OTHER_GAME] = "This is a different game, not A Link Between Worlds.",
         [ROM_WHY_JPN] = "This is the Japanese version of the game. It won't work.",
+        [ROM_WHY_OTHER_RELEASE] = "This release of the game (not the European or American one) won't work.",
         [ROM_WHY_ENCRYPTED] = "This game file is still encrypted. It won't work.",
         [ROM_WHY_CUT] = "This game file is incomplete (cut off). It won't work.",
     };
@@ -926,6 +927,10 @@ static void rom_open_locked(void) {
         if (n[0x159] == 'J')
             ROM_FATAL(path, ROM_WHY_JPN, "fs: '%s' is the Japanese release (%.10s): only the European and American ones (CTR-P-BZLP / CTR-P-BZLE) work", path,
                       (const char *)n + 0x150);
+        /* only P and E: any other release (Korean K, ...) has other region folders the game would not find */
+        if (n[0x159] != 'P' && n[0x159] != 'E')
+            ROM_FATAL(path, ROM_WHY_OTHER_RELEASE, "fs: '%s' is another release (%.10s): only the European and American ones (CTR-P-BZLP / CTR-P-BZLE) work",
+                      path, (const char *)n + 0x150);
         usa = n[0x159] == 'E';
     }
 

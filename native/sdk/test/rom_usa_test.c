@@ -135,6 +135,8 @@ int main(int argc, char **argv) {
     run(argv[1], "CTR-P-BZLP", eur, 0);
     run(argv[1], "CTR-P-BZLJ", rejected, 3);
     run(argv[1], "CTR-P-AAAE", rejected, 3);
+    run(argv[1], "CTR-P-BZLK", rejected, 3);      /* only the European and American releases: Korean, */
+    run(argv[1], "CTR-P-BZLX", rejected, 3);      /* or any other letter, is refused, not opened as European */
     char bad[4096];
     snprintf(bad, sizeof bad, "%s/CTR-P-BZLJ.cxi", argv[1]);
     record(argv[1], "rom_path", "/good/CTR-P-BZLJ.cxi");
