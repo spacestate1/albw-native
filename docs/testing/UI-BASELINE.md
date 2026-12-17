@@ -19,9 +19,9 @@ checked by hand, using the checklist in section 5.
 | Bottom menu (single-screen, past the title) | Tab | R3 | SCREEN button (landscape) |
 | Other screen (single-screen: title, a bottom screen shown by hand) | Tab | R3 | SCREEN button (landscape) |
 | Bottom screen itself | mouse on it | game cursor (bottom menu) | finger on it (stylus) |
-| Items menu (single-screen, past the title, outside cutscenes; Esc menu > Screens > Open Items with: Start, the default) | Return (Start); Start or B closes it | Start; Start or B closes it | START; START or B closes it |
+| Items menu (single-screen, Esc menu > Screens > Open Items with: Start, the default; only in the field, where the game's own Items page can open: not at the title, in cutscenes or dialogue, with the item strip open or a finger on the bottom screen) | Return (Start); Start or B closes it | Start; Start or B closes it | START; START or B closes it |
 | Game's Pause menu | Return (Start); single-screen with Open Items with: Start: Select | Start; single-screen with Open Items with: Start: Back/View (Select) | START; single-screen with Open Items with: Start: SELECT |
-| Select | Right Shift, Backspace | Back/View | SELECT (single-screen with Open Items with: Start, Select acts as the game's Start: the field does not use Select) |
+| Select | Right Shift, Backspace | Back/View | SELECT (single-screen with Open Items with: Start, Select acts as the game's Start: the field does not use Select; while the Items menu is open, Select does nothing) |
 | Item strip (single-screen quick items) | E / R (ZL / ZR) | ZL / ZR | none (the 3DS has no ZL/ZR; touch uses the bottom screen) |
 | Single-screen mode on/off | F9 | Esc menu > Screens | Esc menu > Screens |
 | Save / load state | Esc menu > File (and the F-keys) | Esc menu > File | Esc menu > File |
@@ -96,10 +96,10 @@ A default counts only if it binds something: not empty, `none` or `NULL`, and th
 entry wins, as in C. `input_test` loads the defaults through `input_set_config`, which rejects a key or
 button name that does not exist.
 
-## 5. By hand (each release, and with any UI change in the area)
+## 5. By hand (before each release, and where `AGENTS.md` section 10 requires it)
 
-On the Pixel 6 or another phone, without a controller:
-1. **Landscape, two screens:** check every on-screen button responds, and the stylus works on the bottom screen.
+`AGENTS.md` section 10 says which changes need these steps. On the Pixel 6 or another phone, without a controller:
+1. **Landscape, two screens** (Esc menu > Screens > Screen layout: "Default (top above bottom)"): check every on-screen button responds, and the stylus works on the bottom screen.
 2. **Landscape, single-screen:**
    - SCREEN shows the bottom screen at the title, and opens the bottom menu in the field.
    - Tap an item, then return to the game.
