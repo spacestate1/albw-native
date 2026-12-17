@@ -146,6 +146,14 @@ InterpResult interp_rigid(const float prev[12], const float curr[12], float alph
 InterpResult interp_view_cut(const float prev[12], const float curr[12], const float *proj0, const float *proj1,
                              InterpResult latch);
 InterpResult interp_view(const float prev[12], const float curr[12], float alpha, float out[12]);
+/* interp_proj: the 4x4 row-major ProjMtx (c86..c89) at alpha, entry by entry. The game eases a projection's
+ * tan_half_fovy and vertical lens shift offset_y over many ticks (the wall-merge camera, view_projection.c): the
+ * entries are linear in 1 / tan_half_fovy and offset_y, and with the w row unchanged (any two perspectives with
+ * the same w row, or two orthographic ones) the lerped matrix puts every view-space point at the lerp of its two
+ * clip positions, so the picture moves halfway. Cuts as interp_view_cut's projection test (an orthographic /
+ * perspective flip, a focal jump > INTERP_MAX_FOCAL_RATIO on either clip axis) and non-finite input or result
+ * (out == curr); bit-identical: INTERP_SAME (out == curr); alpha <= 0 / >= 1 (NaN as 0): prev / curr exactly. */
+InterpResult interp_proj(const float prev[16], const float curr[16], float alpha, float out[16]);
 void interp_view_eye(const float v[12], float e[3]);
 void interp_view_motion(const float prev[12], const float curr[12], float *eye_dist, float *fwd_deg);
 

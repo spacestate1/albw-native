@@ -19,6 +19,7 @@ __attribute__((weak)) unsigned interp_present_take(void) { return 0; }   /* no r
 __attribute__((weak)) int interp_subframes_enable(int on) { (void)on; return 0; }
 __attribute__((weak)) void interp_subframe_alpha(float a) { (void)a; }
 __attribute__((weak)) void interp_perf_note_present(uint64_t d, uint32_t q, uint32_t m, uint64_t g) { (void)d; (void)q; (void)m; (void)g; }
+__attribute__((weak)) void interp_camtrace_present(int s, uint64_t c, uint64_t r) { (void)s; (void)c; (void)r; }
 /* sdk/gfx.c (ALBW_RENDER_EARLY): no game, no frame interpolation producer */
 __attribute__((weak)) int albw_gfx_render_early_enabled(void) { return 0; }
 __attribute__((weak)) int render_ready(void) { return 0; }
@@ -3688,6 +3689,7 @@ static __attribute__((noinline)) void plat_sub_present(SDL_Window *w) {
     g_sub_a_call = plat_ticks_ns();
     SDL_GL_SwapWindow(w);
     g_sub_a_ret = plat_ticks_ns();
+    interp_camtrace_present(1, g_sub_a_call, g_sub_a_ret);   /* ALBW_INTERP_CAMTRACE (no-op without it) */
     pace_hist_add(&g_swapa_hist, g_sub_a_ret - g_sub_a_call);
     pace_hist_add(&g_swapa_win, g_sub_a_ret - g_sub_a_call);
     plat_swap_note(g_sub_a_ret, 0, 0, 0);
@@ -4003,6 +4005,8 @@ void plat_end_frame(void) {
         SDL_GL_SwapWindow(last);
         swap_ret = plat_ticks_ns();
         perf_present_end(swap_ret);
+        /* ALBW_INTERP_CAMTRACE (no-op without it): the swap's call is stamped on in-between ticks only (g_sub_b_call) */
+        interp_camtrace_present(0, g_sub_tick ? g_sub_b_call : 0, swap_ret);
     }
     if (g_want_render_scale && render_ready()) {   /* the start scale, once the renderer is up */
         if (g_want_render_scale != render_get_scale()) plat_apply_render_scale(g_want_render_scale);

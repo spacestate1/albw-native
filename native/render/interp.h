@@ -103,8 +103,11 @@
  *   by ordinal (another count snaps the whole target: INTERP_CAM_COUNT_CHANGED; a target new in the current frame:
  *   INTERP_CAM_NO_PREV). A pair is cut by interp_view_cut (with both projections; held for the pair; a still view's
  *   projection change is judged on its own, so a view the cut rejects first cannot hide it). A paired, uncut,
- *   changed instance's draws take interp_view(previous, current, alpha) in c90..c92; the projection stays the current
- *   one (counted when it differs). A cut of the main instance is a shot change: the whole replay is the current frame
+ *   changed instance's draws take interp_view(previous, current, alpha) in c90..c92. Its projection (c86..c89; the
+ *   game eases tan_half_fovy and the lens shift offset_y over many ticks: the wall-merge camera) takes
+ *   interp_proj(previous, current, alpha) when it changed and the pair is uncut, a still view's (SAME) too; with
+ *   ALBW_INTERP_PROJ=0 it stays the current one (counted when it differs either way). An effects draw matched to the
+ *   instance takes the same projection. A cut of the main instance is a shot change: the whole replay is the current frame
  *   (no patch at all, model scope included); any other instance's cut only keeps its own draws' camera.
  *   NormMtx (c3..c5): the rotation rows of a camera's view (within 1e-4; a NaN never matches): the draw's own camera,
  *   else another instance (own target, main target, then the rest, in ordinal order; several that interpolate
@@ -468,8 +471,11 @@ typedef struct {
     uint64_t cam[INTERP_CAM_RESULTS];     /* camera instances, by result (once per replay each) */
     uint64_t cam_main[INTERP_CAM_RESULTS];   /* ... the main instance (camera 0 of the target with the most H3D draws) */
     uint64_t cam_frame_cut;               /* replays whose main camera cut: no patch at all (canonical current frame) */
-    uint64_t cam_proj_diff;               /* paired instances whose projection changed (kept current, E3) */
+    uint64_t cam_proj_diff;               /* paired instances whose projection changed (E3) */
+    uint64_t cam_proj_lerped;             /* ... of them, given the interpolated projection (interp_proj; ALBW_INTERP_PROJ,
+                                             default on: uncut LERPED and SAME instances); the rest keep the current one */
     uint64_t cam_draws, cam_draws_patched;   /* H3D draws replayed / given an interpolated view */
+    uint64_t cam_draws_proj_patched;      /* H3D and matched effects draws given the interpolated projection (c86..c89) */
     uint64_t nrm[INTERP_NRM_COUNT];       /* H3D draws by NormMtx class (OWN includes NEAR) */
     uint64_t nrm_patched;                 /* ... given an interpolated NormMtx */
     uint64_t nrm_unmatched_main;          /* ... UNMATCHED (not after another program) on the main camera */
@@ -613,6 +619,14 @@ void interp_producer_present(void);
    It does not re-check generations: a state load or geometry change between the publish and the take leaves the
    canonical screens[] it replaces scanned out from the same earlier state in the same present */
 unsigned interp_present_take(void);
+/* ALBW_INTERP_CAMTRACE=<file> (diagnostic): platform.c calls this right after each primary swap - sub 1 the in-between
+   picture (plat_sub_present), 0 the canonical one - with the swap's call and return times (SDL ns). One line per
+   presented picture: the time, which picture, the current frame's submission id, the alpha, the main camera's result,
+   its eye and forward (-z axis, world), the projection's focal lengths and lens shifts (the xy lengths and column 2 of
+   ProjMtx rows 0 / 1, 3DS-rotated) as that picture drew them, and how long the swap waited (-1: t_call 0, not
+   stamped: the canonical swap of a tick without an in-between picture). A canonical line builds the
+   frame's camera scope when no replay did (the walk's cost, trace runs only). No-op without the variable */
+void interp_camtrace_present(int sub, uint64_t t_call_ns, uint64_t t_ret_ns);
 /* frame_rate 120 (Phase 2: platform.c, pacing.h "locked 120 Hz"): the in-between pictures of the 2:1 schedule, presented
    by plat_end_frame before each tick's canonical picture.
    interp_subframes_enable(1) (any thread before the game starts, else the GL thread between presents) turns frame

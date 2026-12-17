@@ -1894,6 +1894,93 @@ static void test_view_and_cuts(void)
     CHECK(interp_view_cut(id, bad, NULL, NULL, 0) & INTERP_CUT_SHEAR);
 }
 
+/* ---- projection easing (the wall-merge camera) ---- */
+
+/* the 3DS-rotated ProjMtx of a perspective camera as view_projection.c builds it (double precision, independent of
+ * interp_math): the frustum from near / far, tan_half_fovy, aspect and the lens shift offset_y; then the 3DS screen
+ * rotation (clip x = game y, clip y = -game x; the layout of test_view_and_cuts' persp) */
+static void mk_proj(float p[16], double n, double f, double tan_half, double aspect, double offset_y)
+{
+    double h = n * tan_half * 2.0, w = h * aspect, cy = offset_y * h;
+    double l = -w * 0.5, r = w * 0.5, b = cy - h * 0.5, t = cy + h * 0.5;
+    double m[16] = {2 * n / (r - l), 0, (r + l) / (r - l), 0,
+                    0, 2 * n / (t - b), (t + b) / (t - b), 0,
+                    0, 0, -f / (f - n), -f * n / (f - n),
+                    0, 0, -1, 0};
+    for (int c = 0; c < 4; c++) {
+        p[c] = (float)m[4 + c];
+        p[4 + c] = (float)-m[c];
+        p[8 + c] = (float)m[8 + c];
+        p[12 + c] = (float)m[12 + c];
+    }
+}
+/* where a view-space point lands on screen (clip xy / w, double precision) */
+static void proj_screen(const float p[16], const double v[3], double s[2])
+{
+    double c[4];
+    for (int r = 0; r < 4; r++) c[r] = p[r * 4] * v[0] + p[r * 4 + 1] * v[1] + p[r * 4 + 2] * v[2] + p[r * 4 + 3];
+    s[0] = c[0] / c[3];
+    s[1] = c[1] / c[3];
+}
+
+static void test_proj_ease(void)
+{
+    /* one tick of a wall-merge ease: the view angle narrows 5 % and the lens shifts down 4 % of the height */
+    float p0[16], p1[16], o[16], q[16];
+    mk_proj(p0, 1.0, 3000.0, 0.40, 400.0 / 240.0, 0.00);
+    mk_proj(p1, 1.0, 3000.0, 0.42, 400.0 / 240.0, -0.04);
+    static const float vid[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    CHECK(interp_view_cut(vid, vid, p0, p1, 0) == 0); /* the pair is not cut */
+    /* the in-between picture's projection is the midpoint of the two, entry by entry ... */
+    CHECK(interp_proj(p0, p1, 0.5f, o) == 0);
+    for (int k = 0; k < 16; k++) CHECK_NEAR(o[k], 0.5 * ((double)p0[k] + (double)p1[k]), 1e-6);
+    /* ... so every view-space point lands halfway between where the two ticks show it: the vertical shift (clip x of
+       the rotated screen) and the zoom move in two equal steps, not one step per 60 Hz tick */
+    static const double pts[4][3] = {{1, 2, -10}, {-3, 0.5, -25}, {0, -4, -7}, {6, 3, -60}};
+    for (int i = 0; i < 4; i++) {
+        double s0[2], s1[2], s[2];
+        proj_screen(p0, pts[i], s0);
+        proj_screen(p1, pts[i], s1);
+        proj_screen(o, pts[i], s);
+        CHECK(fabs(s1[0] - s0[0]) > 0.01); /* the ease moves the picture vertically */
+        CHECK_NEAR(s[0], 0.5 * (s0[0] + s1[0]), 1e-5);
+        CHECK_NEAR(s[1], 0.5 * (s0[1] + s1[1]), 1e-5);
+    }
+    /* a quarter of the way: a quarter of the step */
+    CHECK(interp_proj(p0, p1, 0.25f, o) == 0);
+    for (int k = 0; k < 16; k++) CHECK_NEAR(o[k], p0[k] + 0.25 * ((double)p1[k] - (double)p0[k]), 1e-6);
+    /* endpoints bit-exact, NaN alpha as 0, out of [0, 1] clamped */
+    CHECK(interp_proj(p0, p1, 0.0f, o) == 0 && memcmp(o, p0, sizeof o) == 0);
+    CHECK(interp_proj(p0, p1, 1.0f, o) == 0 && memcmp(o, p1, sizeof o) == 0);
+    CHECK(interp_proj(p0, p1, NAN, o) == 0 && memcmp(o, p0, sizeof o) == 0);
+    CHECK(interp_proj(p0, p1, 1.5f, o) == 0 && memcmp(o, p1, sizeof o) == 0);
+    /* bit-identical: SAME, curr */
+    CHECK(interp_proj(p1, p1, 0.5f, o) == INTERP_SAME && memcmp(o, p1, sizeof o) == 0);
+    /* the cuts interp_view_cut makes on the projection: never blended across, curr at every alpha */
+    mk_proj(q, 1.0, 3000.0, 0.40 / 1.3, 400.0 / 240.0, 0.0); /* a 30 % zoom (focal jump) */
+    for (int k = 0; k < 3; k++)
+        CHECK(interp_proj(p0, q, 0.5f * (float)k, o) == INTERP_CUT_PROJ && memcmp(o, q, sizeof o) == 0);
+    memcpy(q, p0, sizeof q);
+    q[14] = 0; q[15] = 1; /* perspective -> orthographic */
+    CHECK(interp_proj(p0, q, 0.5f, o) == INTERP_CUT_PROJ && memcmp(o, q, sizeof o) == 0);
+    /* two orthographic projections (a UI / map camera panning) interpolate */
+    float r0[16] = {0, 0.01f, 0, 0.1f, -0.02f, 0, 0, 0, 0, 0, -0.01f, -1, 0, 0, 0, 1}, r1[16];
+    memcpy(r1, r0, sizeof r1);
+    r1[3] = 0.2f;
+    CHECK(interp_proj(r0, r1, 0.5f, o) == 0 && fabsf(o[3] - 0.15f) < 1e-6f);
+    /* non-finite or out-of-range input (also an element the focal / type tests do not read): curr */
+    memcpy(q, p1, sizeof q);
+    q[10] = NAN;
+    CHECK(interp_proj(p0, q, 0.5f, o) == INTERP_CUT_NONFINITE && memcmp(o, q, sizeof o) == 0);
+    CHECK(interp_proj(q, p1, 0.5f, o) == INTERP_CUT_NONFINITE && memcmp(o, p1, sizeof o) == 0);
+    memcpy(q, p1, sizeof q);
+    q[11] = 2e12f;
+    CHECK(interp_proj(p0, q, 0.5f, o) == INTERP_CUT_NONFINITE && memcmp(o, q, sizeof o) == 0);
+    /* the guards do not depend on alpha */
+    mk_proj(q, 1.0, 3000.0, 0.40 / 1.3, 400.0 / 240.0, 0.0);
+    CHECK(interp_proj(p0, q, 0.0f, o) == INTERP_CUT_PROJ && memcmp(o, q, sizeof o) == 0);
+}
+
 /* ---- world-recovered lights ---- */
 
 static void test_light_orbit(void)
@@ -2733,6 +2820,7 @@ int main(void)
     test_hierarchy_mode2_axis_aligned();
     test_hierarchy_ex_plain_equivalence();
     test_view_and_cuts();
+    test_proj_ease();
     test_light_orbit();
     test_light_replay_view();
     test_light_pos_jump_guard();

@@ -15,6 +15,7 @@
 
 #include <SDL3/SDL.h>
 #include <errno.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -78,6 +79,10 @@ static int g_tags = -1;        /* interp_tags_wanted (any thread, __atomic): -1 
 static int g_skin = -1;        /* not ALBW_INTERP_SKIN=0 (any thread, __atomic): -1 not read yet */
 static int g_perf_on = -1;
 static int g_seed_on = 1;
+static int g_proj_on = 1;      /* ALBW_INTERP_PROJ (default on; =0 off): paired cameras' projections interpolated */
+static const char *g_ct_path;  /* ALBW_INTERP_CAMTRACE=<file>: one line per presented picture (interp_camtrace_present) */
+static FILE *g_ct_fp;
+static int g_ct_failed;
 static size_t g_arena_max, g_stage_max;
 static int g_verify_on;            /* ALBW_INTERP_VERIFY (producer probe + readback compare) */
 static const char *g_hash_path;    /* ALBW_INTERP_HASH (canonical display hashes, also without ALBW_INTERP) */
@@ -141,6 +146,11 @@ static void ip_cfg_load(void) {
     }
     e = getenv("ALBW_INTERP_SEED");
     if (e && !strcmp(e, "0")) g_seed_on = 0;
+    e = getenv("ALBW_INTERP_PROJ");
+    g_proj_on = !(e && !strcmp(e, "0"));
+    if (!g_proj_on && on) fprintf(stderr, "interp: ALBW_INTERP_PROJ=0: in-between pictures keep the current projection\n");
+    e = getenv("ALBW_INTERP_CAMTRACE");
+    g_ct_path = e && *e ? e : NULL;
     e = getenv("ALBW_INTERP_ARENA_MB");
     long mb = e ? atol(e) : 0;
     if (mb < 4 || mb > 1024) mb = 64;
@@ -154,6 +164,11 @@ void interp_debug_cfg_reload(void) {   /* as at process start: the next ip_cfg_l
     __atomic_store_n(&g_tags, -1, __ATOMIC_RELEASE);
     __atomic_store_n(&g_skin, -1, __ATOMIC_RELEASE);
     g_seed_on = 1;
+    g_proj_on = 1;
+    if (g_ct_fp) fclose(g_ct_fp);
+    g_ct_fp = NULL;
+    g_ct_failed = 0;
+    g_ct_path = NULL;
 #ifndef ALBW_ANDROID
     g_present_alpha = 0.0f;
 #endif
@@ -2093,6 +2108,8 @@ static __attribute__((noinline)) void ip_cam_pair(Frame *c, const Frame *p) {
 /* one replay's camera scopes: per instance its view at alpha (and eye delta), per light value its override */
 static float (*g_cv)[12];      /* per current instance: the view this replay draws it with (interpolated, else current) */
 static float (*g_cde)[3];      /* ... E(alpha) - E(current) (LERPED), else 0 */
+static float (*g_cp)[16];      /* ... the projection it draws with (interp_proj when g_cpl, else the current one) */
+static uint8_t *g_cpl;         /* ... 1: g_cp is interpolated and differs from the current projection (patched) */
 static uint8_t *g_cr;          /* ... InterpCamResult for this replay (a mid-alpha overflow cuts it here) */
 static uint32_t g_capcv;
 typedef struct { uint8_t fields, res; uint8_t pad[2]; float pos[3], spot[3]; } IpLo;
@@ -2121,6 +2138,8 @@ static __attribute__((noinline)) void ip_cam_eval(const Frame *c, const Frame *p
         g_capcv = c->ncinst;
         g_cv = xrealloc(g_cv, g_capcv * sizeof *g_cv);
         g_cde = xrealloc(g_cde, g_capcv * sizeof *g_cde);
+        g_cp = xrealloc(g_cp, g_capcv * sizeof *g_cp);
+        g_cpl = xrealloc(g_cpl, g_capcv);
         g_cr = xrealloc(g_cr, g_capcv);
     }
     for (uint32_t i = 0; i < c->ncinst; i++) {
@@ -2141,6 +2160,18 @@ static __attribute__((noinline)) void ip_cam_eval(const Frame *c, const Frame *p
         }
         if (res != INTERP_CAM_LERPED) memcpy(g_cv[i], v1, sizeof g_cv[i]);
         g_cr[i] = res;
+        /* the projection (E3): a paired, uncut instance (its view LERPED, or SAME under a projection that changed without
+           cutting) draws with interp_proj's at the same alpha. The pair's cut already judged both projections
+           (ip_cam_pair); a result out of range keeps the current one for this replay */
+        const float *p1 = ip_inst_proj(c, (int32_t)i);
+        memcpy(g_cp[i], p1, sizeof g_cp[i]);
+        g_cpl[i] = 0;
+        if (g_proj_on && (res == INTERP_CAM_LERPED || res == INTERP_CAM_SAME) && c->cpair[i] >= 0) {
+            const float *p0 = ip_inst_proj(p, c->cpair[i]);
+            if (memcmp(p0, p1, sizeof g_cp[i]) && !INTERP_IS_CUT(interp_proj(p0, p1, alpha, g_cp[i])))
+                g_cpl[i] = memcmp(g_cp[i], p1, sizeof g_cp[i]) != 0;
+            if (!g_cpl[i]) memcpy(g_cp[i], p1, sizeof g_cp[i]);
+        }
     }
     g_cam_cut = c->cmain >= 0 && ip_cam_is_cut(g_cr[c->cmain]);
     if (g_caplo < c->nlval) {
@@ -2340,6 +2371,7 @@ static __attribute__((noinline)) void ip_skin_pair(Frame *c, const Frame *p) {
 typedef struct {
     uint32_t model[INTERP_MODEL_COUNT], model_multi;
     uint32_t cam[INTERP_CAM_RESULTS], cam_main[INTERP_CAM_RESULTS], cam_proj_diff, cam_draws, cam_draws_patched;
+    uint32_t cam_proj_lerped, cam_draws_proj_patched;
     uint32_t nrm[INTERP_NRM_COUNT], nrm_patched, nrm_unmatched_main;
     uint32_t eft[INTERP_EFT_COUNT], eft_patched, eft_eye_patched, eft_eye_dev[4];
     uint32_t light[INTERP_LIGHT_COUNT], light_swap, lit_draws, fl_patched, fl_not_main, texgen_cam, vertl;
@@ -2533,6 +2565,10 @@ static __attribute__((noinline)) const InterpPatch *ip_patch_for(const Frame *f,
             t[2] = I;
             rc->cam_draws_patched++;
         }
+        if (g_cpl[I] && ip_span_add(&pt, rc, g_cp[I], IP_REG_CAM, 4)) {   /* its interpolated projection (c86..c89) */
+            t[8] = I;
+            rc->cam_draws_proj_patched++;
+        }
         /* NormMtx: the matched camera's interpolated rotation (whole rows when they were its view bit for bit). A draw
            whose own camera is cut or unpaired is drawn as the current frame (its view, its lights): so is its NormMtx,
            also another camera's */
@@ -2603,6 +2639,12 @@ static __attribute__((noinline)) const InterpPatch *ip_patch_for(const Frame *f,
                 ip_span_add(&pt, rc, g_cv[I], IP_REG_VIEW, 3)) {
                 t[5] = I;
                 rc->eft_patched++;
+            }
+            /* its c86..c89 are camera I's projection bit for bit: camera I's interpolated one (an H3D draw's t[8] is the
+               same patch: equal keys, equal spans) */
+            if (g_cpl[I] && ip_span_add(&pt, rc, g_cp[I], IP_REG_CAM, 4)) {
+                t[8] = I;
+                rc->cam_draws_proj_patched++;
             }
             if (K >= 0) {
                 float dev = 0.0f;
@@ -2755,6 +2797,85 @@ static InterpAdmit ip_admit(const Frame *c, float alpha) {
     return INTERP_ADMIT_PAIRED;
 }
 
+/* ALBW_INTERP_CAMTRACE (interp.h interp_camtrace_present): the main camera an in-between picture drew with, from its
+   replay to its present */
+static struct {
+    int valid;
+    uint32_t sid;
+    float alpha;
+    int res;                  /* InterpCamResult; -1 snapped (the current frame), -2 no camera */
+    int cut;                  /* the main camera cut the whole replay (E13) */
+    float view[12], proj[16];
+} g_ct_sub;
+static void ip_ct_note_replay(const Frame *f, const Frame *pf, float alpha) {
+    g_ct_sub.valid = 1;
+    g_ct_sub.sid = f->submission_id;
+    g_ct_sub.alpha = alpha;
+    g_ct_sub.cut = 0;
+    int32_t m = f->scoped ? f->cmain : -1;
+    if (pf && m >= 0) {
+        g_ct_sub.cut = g_cam_cut;
+        g_ct_sub.res = g_cr[m];
+        memcpy(g_ct_sub.view, g_cam_cut ? ip_inst_view(f, m) : g_cv[m], sizeof g_ct_sub.view);
+        memcpy(g_ct_sub.proj, g_cam_cut ? ip_inst_proj(f, m) : g_cp[m], sizeof g_ct_sub.proj);
+    } else {
+        g_ct_sub.res = pf ? -2 : -1;
+        if (m >= 0) {
+            memcpy(g_ct_sub.view, ip_inst_view(f, m), sizeof g_ct_sub.view);
+            memcpy(g_ct_sub.proj, ip_inst_proj(f, m), sizeof g_ct_sub.proj);
+        } else {
+            memset(g_ct_sub.view, 0, sizeof g_ct_sub.view);
+            memset(g_ct_sub.proj, 0, sizeof g_ct_sub.proj);
+        }
+    }
+}
+static void ip_ct_line(uint64_t t_call, uint64_t t_ret, const char *kind, uint32_t sid, float alpha, const char *res,
+                       const float *v, const float *pj) {
+    float e[3];
+    interp_view_eye(v, e);
+    fprintf(g_ct_fp, "%.6f %s %u %.3f %s %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.3f\n", (double)t_ret * 1e-9, kind,
+            (unsigned)sid, (double)alpha, res, (double)e[0], (double)e[1], (double)e[2], (double)-v[8], (double)-v[9],
+            (double)-v[10], sqrt((double)pj[0] * pj[0] + (double)pj[1] * pj[1]),
+            sqrt((double)pj[4] * pj[4] + (double)pj[5] * pj[5]), (double)pj[2], (double)pj[6],
+            t_call && t_ret >= t_call ? (double)(t_ret - t_call) * 1e-6 : -1.0);
+}
+void interp_camtrace_present(int sub, uint64_t t_call_ns, uint64_t t_ret_ns) {
+    ip_cfg_load();
+    if (!g_ct_path || g_ct_failed) return;
+    if (!g_ct_fp) {
+        g_ct_fp = fopen(g_ct_path, "w");
+        if (!g_ct_fp) {
+            fprintf(stderr, "interp: ALBW_INTERP_CAMTRACE=%s: cannot open it (no camera trace)\n", g_ct_path);
+            g_ct_failed = 1;
+            return;
+        }
+        fprintf(g_ct_fp, "# t_s pic sid alpha cam eye_x eye_y eye_z fwd_x fwd_y fwd_z focal0 focal1 shift0 shift1 swap_ms"
+                         " (ALBW_INTERP_PROJ %s)\n", g_proj_on ? "on" : "0");
+        fprintf(stderr, "interp: camera trace (ALBW_INTERP_CAMTRACE) to %s\n", g_ct_path);
+    }
+    if (sub) {
+        if (!g_ct_sub.valid) return;   /* (a present with no replay behind it: nothing to say) */
+        char rb[24];
+        const char *r = g_ct_sub.res == -1 ? "snap" : g_ct_sub.res == -2 ? "none"
+                      : (snprintf(rb, sizeof rb, "%s%s", CAM_NAME[g_ct_sub.res], g_ct_sub.cut ? "/frame" : ""), rb);
+        ip_ct_line(t_call_ns, t_ret_ns, "sub", g_ct_sub.sid, g_ct_sub.alpha, r, g_ct_sub.view, g_ct_sub.proj);
+        g_ct_sub.valid = 0;
+    } else {
+        Frame *f = g_curr >= 0 ? &g_fr[g_curr] : NULL;
+        if (!f || f->state != FR_SEALED || !f->eligible) {
+            static const float z[16];
+            ip_ct_line(t_call_ns, t_ret_ns, "canon", f ? f->submission_id : 0u, 1.0f, "nocapture", z, z);
+        } else {
+            if (!f->scoped) ip_scope_build(f);
+            int32_t m = f->cmain;
+            static const float z[16];
+            ip_ct_line(t_call_ns, t_ret_ns, "canon", f->submission_id, 1.0f, m >= 0 ? "current" : "none",
+                       m >= 0 ? ip_inst_view(f, m) : z, m >= 0 ? ip_inst_proj(f, m) : z);
+        }
+    }
+    fflush(g_ct_fp);
+}
+
 __attribute__((noinline)) InterpStatus interp_replay_frame(float alpha, int out_w, int out_h, InterpFallback *why) {
     ip_cfg_load();
     uint64_t t0 = ip_now_ns();
@@ -2804,6 +2925,7 @@ __attribute__((noinline)) InterpStatus interp_replay_frame(float alpha, int out_
             if ((int32_t)i == f->cmain) rc.cam_main[g_cr[i]]++;
             if (f->cpair[i] >= 0 && memcmp(ip_inst_proj(pf, f->cpair[i]), ip_inst_proj(f, (int32_t)i), 16 * sizeof(float)))
                 rc.cam_proj_diff++;
+            if (!g_cam_cut) rc.cam_proj_lerped += g_cpl[i];
         }
         if (!g_cam_cut) {   /* a main-camera cut patches nothing (E13): no light result to count */
             for (uint32_t v = 0; v < f->nlval; v++) rc.light[g_lo[v].res]++;
@@ -2928,6 +3050,7 @@ __attribute__((noinline)) InterpStatus interp_replay_frame(float alpha, int out_
     f->replayed_ext_draws = r ? 0 : ext_draws;
     if (r) return ip_replay_fail(r, why);
     g_out_tex = out_w > 0 && out_h > 0 ? render_replay_screen_tex(0) : 0;
+    if (g_ct_path && alpha < 1.0f) ip_ct_note_replay(f, pf, alpha);   /* (alpha 1: VERIFY's compare, never shown) */
     g_perf.replayed++;
     g_perf.draws_replayed += draws;
     g_perf.admit[admit]++;
@@ -2942,6 +3065,8 @@ __attribute__((noinline)) InterpStatus interp_replay_frame(float alpha, int out_
         }
         g_perf.cam_frame_cut += g_cam_cut != 0;
         g_perf.cam_proj_diff += rc.cam_proj_diff;
+        g_perf.cam_proj_lerped += rc.cam_proj_lerped;
+        g_perf.cam_draws_proj_patched += rc.cam_draws_proj_patched;
         g_perf.cam_draws += rc.cam_draws;
         g_perf.cam_draws_patched += rc.cam_draws_patched;
         for (int k = 0; k < INTERP_NRM_COUNT; k++) g_perf.nrm[k] += rc.nrm[k];
@@ -3132,9 +3257,12 @@ void interp_perf_report(FILE *fp) {
     for (int i = 0; i < INTERP_CAM_RESULTS; i++) fprintf(fp, " %s %llu", CAM_NAME[i], (unsigned long long)p->cam[i]);
     fprintf(fp, " | main");
     for (int i = 0; i < INTERP_CAM_RESULTS; i++) fprintf(fp, " %s %llu", CAM_NAME[i], (unsigned long long)p->cam_main[i]);
-    fprintf(fp, " | frame cuts %llu | projection changed %llu | H3D draws %llu view patched %llu texgen %llu vertex-lit %llu\n",
+    fprintf(fp, " | frame cuts %llu | projection changed %llu | H3D draws %llu view patched %llu texgen %llu vertex-lit %llu"
+            " | projection interpolated %llu (%s), draws %llu\n",
             (unsigned long long)p->cam_frame_cut, (unsigned long long)p->cam_proj_diff, (unsigned long long)p->cam_draws,
-            (unsigned long long)p->cam_draws_patched, (unsigned long long)p->texgen_cam, (unsigned long long)p->vertl);
+            (unsigned long long)p->cam_draws_patched, (unsigned long long)p->texgen_cam, (unsigned long long)p->vertl,
+            (unsigned long long)p->cam_proj_lerped, g_proj_on ? "on" : "ALBW_INTERP_PROJ=0",
+            (unsigned long long)p->cam_draws_proj_patched);
     fprintf(fp, "interp-perf: normmtx:");
     for (int i = 0; i < INTERP_NRM_COUNT; i++) fprintf(fp, " %s %llu", NRM_NAME[i], (unsigned long long)p->nrm[i]);
     fprintf(fp, " | patched %llu | unmatched on the main camera %llu | max deviation %.3g\n", (unsigned long long)p->nrm_patched,

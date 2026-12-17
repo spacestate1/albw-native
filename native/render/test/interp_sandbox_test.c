@@ -95,7 +95,8 @@
  *      overlapping writes and other programs own nothing; the replay's uniform cache is keyed by the patch; C after a
  *      patched B is unchanged; tag ops are inert canonically, recorded only while interpolation is on, and pooled once.
  *  31. camera / NormMtx / effects / light scopes (Phase 1, Wave 2E): a paired replay renders exactly the current frame
- *      with interp_view's view for every paired camera instance (per target, by ordinal; the projection current), the
+ *      with interp_view's view for every paired camera instance (per target, by ordinal; the projection interpolated
+ *      when it changed without a cut, the current one under ALBW_INTERP_PROJ=0), the
  *      matched camera's rotation in NormMtx (own / another / near / ambiguous / none), an effects draw's matched view
  *      and camera 0's eye delta, and world-recovered fragment lights (paired by pass, id, ordinal; world-hold for an
  *      unpaired or cut value; verbatim for a bit-identical one); count changes, cuts (a main-camera cut: the current
@@ -6118,6 +6119,13 @@ static void tc_cam_want(float w[28], const float c1[28], const float v0[12], con
     memcpy(w, c1, 16 * sizeof(float));
     CHECK(interp_view(v0, v1, 0.5f, w + 16) == 0);
 }
+/* ... with ALBW_INTERP_PROJ (default on) a changed, uncut projection is the midpoint of the two, entry by entry (written
+   out here, independently of interp_proj) */
+static void tc_cam_want_proj(float w[28], const float c0[28], const float c1[28], const float v0[12], const float v1[12]) {
+    if (memcmp(v0, v1, 12 * sizeof(float))) tc_cam_want(w, c1, v0, v1);
+    else memcpy(w, c1, 28 * sizeof(float));   /* a still view: the current one */
+    for (int k = 0; k < 16; k++) w[k] = c0[k] + (c1[k] - c0[k]) * 0.5f;
+}
 static void tc_xform(const float v[12], const float p[3], float o[3]) {   /* a world point into view space */
     for (int i = 0; i < 3; i++) o[i] = v[i * 4] * p[0] + v[i * 4 + 1] * p[1] + v[i * 4 + 2] * p[2] + v[i * 4 + 3];
 }
@@ -6145,6 +6153,7 @@ static void tc_delta(const InterpPerf *a, const InterpPerf *b) {
     TCDA(eft, INTERP_EFT_COUNT); TCD(eft_patched); TCD(eft_eye_patched); TCDA(eft_eye_dev, 4); TCDA(light, INTERP_LIGHT_COUNT);
     TCD(lit_draws); TCD(fl_patched); TCD(fl_not_main); TCD(texgen_cam); TCD(vertl); TCD(cam_pairs); TCDA(model, INTERP_MODEL_COUNT);
     TCD(light_swap);
+    TCD(cam_proj_lerped); TCD(cam_draws_proj_patched);
     TCD(paired);
 #undef TCD
 #undef TCDA
@@ -6212,10 +6221,45 @@ static void test_cam_scope(void) {
         CHECK(tc_cam_only(g_tc.cam, INTERP_CAM_LERPED, 1) && tc_cam_only(g_tc.cam_main, INTERP_CAM_LERPED, 1));
         CHECK(g_tc.cam_draws == (g_h3d_on ? 3u : 2u) && g_tc.cam_draws_patched == g_tc.cam_draws);
         CHECK(g_tc.cam_frame_cut == 0 && g_tc.cam_proj_diff == 0 && g_tc.cam_pairs == 1);
+        CHECK(g_tc.cam_proj_lerped == 0 && g_tc.cam_draws_proj_patched == 0);
         CHECK(interp_debug_frame_info(0, &fi) && fi.cam_instances == 1 && fi.cam_targets == 1 && fi.cam_main == 0);
     }
-    /* ... a projection change (a zoom) keeps the current projection (E3, counted) */
+    /* ... a projection change (a zoom easing, E3): the in-between picture takes the midpoint projection with the
+       interpolated view (ALBW_INTERP_PROJ, default on), so the zoom moves in two steps a tick, not one */
     {
+        float cz[28], wz[28];
+        tc_cam(cz, g_va1, 1.6f);
+        tc_cam_want_proj(wz, g_ca0, cz, g_va0, g_va1);
+        CHECK(wz[0] != cz[0] && wz[0] != g_ca0[0]);
+        const TStep p[] = {S_NOLIGHT, S_NONRM, S_CAM(g_ca0), S_DRAW, S_END};
+        const TStep c[] = {S_NOLIGHT, S_NONRM, S_CAM(cz), S_DRAW, S_END};
+        const TStep w[] = {S_NOLIGHT, S_NONRM, S_CAM(wz), S_DRAW, S_END};
+        TC_PAIR(p, c, w);
+        CHECK(tc_cam_only(g_tc.cam, INTERP_CAM_LERPED, 1) && g_tc.cam_proj_diff == 1);
+        CHECK(g_tc.cam_proj_lerped == 1 && g_tc.cam_draws_proj_patched == 1 && g_tc.cam_draws_patched == 1);
+    }
+    /* ... a still view under an easing projection (the wall-merge camera lowering its lens shift while Link stands):
+       the view stays, the projection is the midpoint */
+    {
+        float c0[28], c1[28], w1[28];
+        tc_cam(c0, g_va1, 1.5f);
+        tc_cam(c1, g_va1, 1.55f);
+        c0[6] = 0.00f;   /* the lens shift (offset_y) term */
+        c1[6] = -0.08f;
+        memcpy(w1, c1, sizeof w1);
+        for (int k = 0; k < 16; k++) w1[k] = c0[k] + (c1[k] - c0[k]) * 0.5f;
+        const TStep p[] = {S_NOLIGHT, S_NONRM, S_CAM(c0), S_DRAW, S_DRAW, S_END};
+        const TStep c[] = {S_NOLIGHT, S_NONRM, S_CAM(c1), S_DRAW, S_DRAW, S_END};
+        const TStep w[] = {S_NOLIGHT, S_NONRM, S_CAM(w1), S_DRAW, S_DRAW, S_END};
+        TC_PAIR(p, c, w);
+        CHECK(tc_cam_only(g_tc.cam, INTERP_CAM_SAME, 1) && g_tc.cam_proj_diff == 1 && g_tc.cam_proj_lerped == 1);
+        CHECK(g_tc.cam_draws_proj_patched == 2 && g_tc.cam_draws_patched == 0 && g_tc.cam_frame_cut == 0);
+    }
+    /* ... ALBW_INTERP_PROJ=0 (the A/B switch): the current projection, as before */
+    {
+        setenv("ALBW_INTERP_PROJ", "0", 1);
+        interp_debug_cfg_reload();
+        interp_set_enabled(1);
         float cz[28], wz[28];
         tc_cam(cz, g_va1, 1.6f);
         tc_cam_want(wz, cz, g_va0, g_va1);
@@ -6224,6 +6268,62 @@ static void test_cam_scope(void) {
         const TStep w[] = {S_NOLIGHT, S_NONRM, S_CAM(wz), S_DRAW, S_END};
         TC_PAIR(p, c, w);
         CHECK(tc_cam_only(g_tc.cam, INTERP_CAM_LERPED, 1) && g_tc.cam_proj_diff == 1);
+        CHECK(g_tc.cam_proj_lerped == 0 && g_tc.cam_draws_proj_patched == 0);
+        unsetenv("ALBW_INTERP_PROJ");
+        interp_debug_cfg_reload();
+        interp_set_enabled(1);
+    }
+    /* ALBW_INTERP_CAMTRACE: one line per presented picture - the in-between one with the main camera it drew (the
+       interpolated eye and the midpoint projection), then the canonical one */
+    {
+        char path[] = "/tmp/albw_camtrace_XXXXXX";
+        int fd = mkstemp(path);
+        CHECK(fd >= 0);
+        if (fd >= 0) close(fd);
+        setenv("ALBW_INTERP_CAMTRACE", path, 1);
+        interp_debug_cfg_reload();
+        interp_set_enabled(1);
+        float cz[28], wz[28];
+        tc_cam(cz, g_va1, 1.6f);
+        tc_cam_want_proj(wz, g_ca0, cz, g_va0, g_va1);
+        const TStep p[] = {S_NOLIGHT, S_NONRM, S_CAM(g_ca0), S_DRAW, S_END};
+        const TStep c[] = {S_NOLIGHT, S_NONRM, S_CAM(cz), S_DRAW, S_END};
+        const TStep w[] = {S_NOLIGHT, S_NONRM, S_CAM(wz), S_DRAW, S_END};
+        TC_PAIR(p, c, w);
+        interp_camtrace_present(1, 1000000000ull, 1004000000ull);
+        interp_camtrace_present(1, 1005000000ull, 1006000000ull);   /* no replay behind it: no line */
+        interp_camtrace_present(0, 1008000000ull, 1012000000ull);
+        float e0[3], e1[3];
+        interp_view_eye(g_va0, e0);
+        interp_view_eye(g_va1, e1);
+        FILE *fp = fopen(path, "r");
+        CHECK(fp != NULL);
+        char line[512], kind[2][16] = {{0}}, res[2][24] = {{0}};
+        unsigned sid[2] = {0, 0};
+        double t[2], al[2], ex[2], ey[2], ez[2], fx[2], fy[2], fz[2], f0[2], f1[2], s0[2], s1[2], sw[2];
+        int n = 0, hdr = 0;
+        while (fp && fgets(line, sizeof line, fp)) {
+            if (line[0] == '#') { hdr++; continue; }
+            if (n < 2 && sscanf(line, "%lf %15s %u %lf %23s %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf", &t[n], kind[n],
+                                &sid[n], &al[n], res[n], &ex[n], &ey[n], &ez[n], &fx[n], &fy[n], &fz[n], &f0[n], &f1[n],
+                                &s0[n], &s1[n], &sw[n]) == 16)
+                n++;
+            else n = 99;
+        }
+        if (fp) fclose(fp);
+        unlink(path);
+        CHECK(hdr == 1 && n == 2);
+        if (n == 2) {
+            CHECK(!strcmp(kind[0], "sub") && !strcmp(res[0], "lerped") && fabs(al[0] - 0.5) < 1e-6);
+            CHECK(fabs(t[0] - 1.004) < 1e-6 && fabs(sw[0] - 4.0) < 1e-3);
+            CHECK(fabs(ex[0] - 0.5 * (e0[0] + e1[0])) < 1e-4 && fabs(ez[0] - 0.5 * (e0[2] + e1[2])) < 1e-4);
+            CHECK(fabs(f0[0] - 0.5 * (1.5 + 1.6)) < 1e-5 && fabs(f1[0] - 0.5 * (1.5 + 1.6)) < 1e-5);
+            CHECK(!strcmp(kind[1], "canon") && !strcmp(res[1], "current") && al[1] == 1.0 && sid[1] == sid[0]);
+            CHECK(fabs(ex[1] - e1[0]) < 1e-4 && fabs(f0[1] - 1.6) < 1e-5 && fabs(sw[1] - 4.0) < 1e-3);
+        }
+        unsetenv("ALBW_INTERP_CAMTRACE");
+        interp_debug_cfg_reload();
+        interp_set_enabled(1);
     }
     /* a still camera: nothing to patch */
     {
@@ -6310,16 +6410,19 @@ static void test_cam_scope(void) {
                             S_END};
         TC_PAIR(pp, cp, NULL);
         CHECK(g_tc.cam_frame_cut == 1 && tc_cam_only(g_tc.cam_main, INTERP_CAM_CUT_PROJ, 1));
-        /* ... a projection change under the cut ratio with the same view is no cut (a zoom: E3 keeps the current one) */
-        float cz[28];
+        /* ... a projection change under the cut ratio with the same view is no cut (a zoom, E3: the model interpolates
+           and the projection is the midpoint) */
+        float cz[28], wzp[28];
         tc_cam(cz, g_va1, 1.6f);
+        tc_cam_want_proj(wzp, co0, cz, g_va1, g_va1);
         float ah0[12];
         CHECK(interp_rigid(a0, a1, 0.5f, ah0) == 0);
         const TStep cz2[] = {S_NOLIGHT, S_NONRM, {TS_TAG, TA, TRA, TM_REG, NULL}, {TS_VSF, 0, 0, TM_REG, a1}, S_CAM(cz), S_DRAW,
                              S_END};
-        const TStep wz2[] = {S_NOLIGHT, S_NONRM, {TS_VSF, 0, 0, TM_REG, ah0}, S_CAM(cz), S_DRAW, S_END};
+        const TStep wz2[] = {S_NOLIGHT, S_NONRM, {TS_VSF, 0, 0, TM_REG, ah0}, S_CAM(wzp), S_DRAW, S_END};
         TC_PAIR(pp, cz2, wz2);
         CHECK(g_tc.cam_frame_cut == 0 && tc_cam_only(g_tc.cam_main, INTERP_CAM_SAME, 1) && g_tc.cam_proj_diff == 1);
+        CHECK(g_tc.cam_proj_lerped == 1 && g_tc.cam_draws_proj_patched == 1);
         /* the same pair without the cut: the model interpolates */
         const TStep c2[] = {S_NOLIGHT, S_NONRM, {TS_TAG, TA, TRA, TM_REG, NULL}, {TS_VSF, 0, 0, TM_REG, a1}, S_CAM(g_ca1), S_DRAW,
                             S_END};
@@ -6491,6 +6594,23 @@ static void test_eft_scope(void) {
         CHECK(g_tc.eft_eye_dev[0] == 1);
         InterpFrameInfo fi;
         CHECK(interp_debug_frame_info(0, &fi) && fi.cam_eft_draws == 1 && fi.cam_instances == 1);   /* no instance of its own */
+    }
+    /* ... under a zooming camera: the effects draw takes the camera's midpoint projection too (the particles stay on the
+       scene they belong to) */
+    {
+        float cz[28], wz[28], e0[32], e1[32], we[32], wc85[3];
+        tc_cam(cz, g_va1, 1.6f);
+        tc_cam_want_proj(wz, g_ca0, cz, g_va0, g_va1);
+        tc_eft_cam(e0, g_ca0, ea0);
+        tc_eft_cam(e1, cz, ea1);
+        for (int k = 0; k < 3; k++) wc85[k] = ea1[k] + da[k];
+        tc_eft_cam(we, wz, wc85);
+        const TStep p[] = {S_NOLIGHT, S_NONRM, S_EYE0, S_CAM(g_ca0), S_DRAW, S_EFTCAM(e0), S_EFT, S_END};
+        const TStep c[] = {S_NOLIGHT, S_NONRM, S_EYE0, S_CAM(cz), S_DRAW, S_EFTCAM(e1), S_EFT, S_END};
+        const TStep w[] = {S_NOLIGHT, S_NONRM, S_EYE0, S_CAM(wz), S_DRAW, S_EFTCAM(we), S_EFT, S_END};
+        TC_PAIR(p, c, w);
+        CHECK(g_tc.eft[INTERP_EFT_MATCHED] == 1 && g_tc.eft_patched == 1 && g_tc.eft_eye_patched == 1);
+        CHECK(g_tc.cam_proj_lerped == 1 && g_tc.cam_draws_proj_patched == 2);
     }
     /* one ulp, or -0.0 for +0.0, anywhere in c86..c92: not that camera - verbatim */
     {
