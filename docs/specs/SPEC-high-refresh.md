@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | DRAFT rev 3 (2026-12-17): written against `origin/master` @ `31a52708` (#166 merged). Rev 2: completeness critique (same model family). **Rev 3: cross-family review (GPT-6.3 Astra, high; author Claude Opus 5.5), 19 findings, 18 confirmed and 1 partial on adjudication, the math reproduced in a model**: a capacity watchdog (6.3), a redesigned VRR detector with an insufficient-evidence state (7.3), a cross-tick spacing guard (6.2), the fence renamed GPU-ready (5.1), a state machine for (f) (5.6), latency stated as three quantities (5.1, 5.6), Phase 0 corrected (9.1), acceptance on PresentMon display durations (10.3), and (a) blocked until the watchdog and detector have red tests (9). Decisions D1-D11 open (section 11) |
+| Status | DECIDED rev 4 (2026-12-17): D1-D11 decided by Sean, each the recommended option (section 11); next is Phase 1, the (f) prototype behind `ALBW_SUB_STEADY=1` (Phase 0 optional; (a) only after Phase 0 and its watchdog and detector red tests). Rev 3 (2026-12-17): written against `origin/master` @ `31a52708` (#166 merged). Rev 2: completeness critique (same model family). **Rev 3: cross-family review (GPT-6.3 Astra, high; author Claude Opus 5.5), 19 findings, 18 confirmed and 1 partial on adjudication, the math reproduced in a model**: a capacity watchdog (6.3), a redesigned VRR detector with an insufficient-evidence state (7.3), a cross-tick spacing guard (6.2), the fence renamed GPU-ready (5.1), a state machine for (f) (5.6), latency stated as three quantities (5.1, 5.6), Phase 0 corrected (9.1), acceptance on PresentMon display durations (10.3), and (a) blocked until the watchdog and detector have red tests (9). Decisions D1-D11 were open at rev 3 |
 | Base | `origin/master` @ `31a52708` |
 | Related | [SPEC-frame-interpolation.md](SPEC-frame-interpolation.md) sections 7.1, 7.2, 8.4 (the 2:1 schedule, its loss rules, fork F1) and D8 (locked 144 Hz cut); PR #157 (frame_rate 120), #159 (vsync auto one refresh on Windows), #164 (2F.2), #166 (continuous late-present allowance + telemetry) |
 | Decision owner | Sean |
@@ -949,16 +949,19 @@ mode in PresentMon; 10 minutes of play):
 
 Fail on any of these keeps the feature off by default and unadvertised in the README.
 
-## 11. Open decisions (Sean)
+## 11. Decisions (Sean)
 
-Each decision lists the choices and what follows from each. "Rec." marks the recommendation.
+Each decision lists the choices and what follows from each. "Rec." marks the recommendation. Sean approved
+every recommendation on 2026-12-17; each decision's first line records it.
 
 - **D1: run Phase 0 (9.1, corrected) before any VRR code.**
+  - **Decided (Sean, 2026-12-17): (a), run Phase 0 (9.1) before any VRR code.**
   - (a) Yes (rec.): about half an hour of the owner's time with every setting recorded and restored; if VRR
     never engages at interval 1, (a) (about 1000-1800 lines with its sims) is never written.
   - (b) No, build (a) straight away: saves the half hour, risks building a mode that cannot engage on the
     owner's driver.
 - **D2: if VRR engages only with "Prefer layered on DXGI swapchain".**
+  - **Decided (Sean, 2026-12-17): (a), ship (a) with the setting as a program profile for `ALBW.exe` if Phase 0 shows the profile is enough; (c), do not ship (a), if only the global setting works.**
   - (a) Ship (a) and document the setting **as a program profile for `ALBW.exe`** (rec., if Phase 0 shows the
     profile is enough): the feature is opt-in and no other application changes. The setting reportedly
     resets with driver updates (one forum report,
@@ -967,11 +970,13 @@ Each decision lists the choices and what follows from each. "Rec." marks the rec
     other GL / Vulkan app presents. Not recommended: a support burden for a convenience feature.
   - (c) Do not ship (a): 144 Hz owners set the panel to 120 Hz instead. The recommendation if only (b) works.
 - **D3: opt-in UX.**
+  - **Decided (Sean, 2026-12-17): (a), a separate `vrr 0|1` setting and Esc row.**
   - (a) A separate `vrr 0|1` setting and Esc row (rec.): one more row; `frame_rate` keeps meaning "pictures
     a second", and the VRR fact about the setup is stated once.
   - (b) A `frame_rate` value "120 VRR": no new row; but the row then mixes a rate with a display fact, and
     switching panels means re-picking the rate.
 - **D4: swap interval in VRR 2:1.**
+  - **Decided (Sean, 2026-12-17): (a), swap interval 1, only if Phase 0 shows VRR engaging at interval 1; (c), do not build (a), if VRR engages at interval 0 only.**
   - (a) 1 (rec.), **only if Phase 0 shows VRR engaging at interval 1**: by the display model (4.5) a late
     canonical picture within 1 / max of the in-between one waits instead of tearing, and on blocking paths a
     fixed cadence is detectable (7.3). Not an API guarantee.
@@ -980,6 +985,7 @@ Each decision lists the choices and what follows from each. "Rec." marks the rec
   - (c) If VRR engages at interval 0 only: do not build (a) (rec. in that case); (b) would need its own design
     and review.
 - **D5: the latency offset D.**
+  - **Decided (Sean, 2026-12-17): (a), adaptive D with 5.1's numbers; a fixed D stays as the debug override `ALBW_VRR_D_US`.**
   - (a) Adaptive, with 5.1's numbers (rec.): the right-censored p95 of vblank-to-GPU-ready plus 0.5 ms, within
     [1.0 ms, T/2 − 1.0 ms], starting at the cap, up at once on a skip, down at most 0.05 ms a tick; latency
     only as large as the work needs; the most code of the three.
@@ -988,16 +994,19 @@ Each decision lists the choices and what follows from each. "Rec." marks the rec
   - (c) Fixed (for example 6 ms): simplest; too high wastes latency on light scenes, too low skips on heavy
     ones. Useful as the debug override `ALBW_VRR_D_US`.
 - **D6: what the VRR detector does.**
+  - **Decided (Sean, 2026-12-17): (a), fall back on fixed-cadence evidence only; INSUFFICIENT EVIDENCE and NOT CONFIRMED keep running on the user's word and say so once.**
   - (a) Fall back on fixed-cadence evidence only; INSUFFICIENT EVIDENCE and NOT CONFIRMED keep running on the
     user's word and say so once (rec.): a user with VRR off on a blocking path gets 60 Hz pacing and a status
     line instead of a 24 Hz judder; on a path that never waits nothing can be shown, and the log says that.
   - (b) Log only: never wrong about the user's setup, but a wrong opt-in judders until the user notices.
 - **D7: NVAPI VRR detection.**
+  - **Decided (Sean, 2026-12-17): (a), no NVAPI detection now.**
   - (a) Not now (rec.): no NVIDIA-only code path in the 32-bit MinGW loader; the blind spot stays on
     non-blocking paths.
   - (b) Build it: the only real "VRR active" signal on Windows, NVIDIA only; unknown effort, untested from
     our loader.
 - **D8: F1 on a fixed 120 Hz cadence.**
+  - **Decided (Sean, 2026-12-17): (a), prototype (f) behind `ALBW_SUB_STEADY=1`, red tests first; a paired playtest then decides default on, switch, or delete.**
   - (a) Build (f) as a prototype behind `ALBW_SUB_STEADY=1`, red tests first, then a paired playtest decides
     default on, switch, or delete (rec.): it targets the losses that dominated the owner's runs, at no GPU
     cost; the price by the model is +8.33 ms of display age on the guest grid but only +1.8 to +5.3 ms from
@@ -1006,15 +1015,18 @@ Each decision lists the choices and what follows from each. "Rec." marks the rec
   - (b) Build (f) on by default straight away: saves a playtest round; ships a latency trade nobody has felt.
   - (c) Accept the slips and keep measuring: no code, no latency change; about 8 losses per 10 minutes stay.
 - **D9: fixed 144, N:M, RT64-style.**
+  - **Decided (Sean, 2026-12-17): (a), fixed 144, N:M and the RT64-style schedule stay cut; frame-interpolation D8's reason is rewritten from presentation feedback to cost.**
   - (a) Keep them cut, and rewrite frame-interpolation D8's reason from presentation feedback to cost (rec.):
     2.2-2.4 replays a tick, against the low-end niche.
   - (b) Revisit if replay cost at scale 1-2 is measured low and 144 Hz non-VRR users ask.
 - **D10: which panels (a) accepts.**
+  - **Decided (Sean, 2026-12-17): (a), the measured 144 Hz class only (143.5-144.5 Hz) at first, each further class after its own playtest, never below 128 Hz.**
   - (a) The measured 144 Hz class only, 143.5-144.5 Hz, at first; each further class (165, 170, 240) after its
     own playtest; never below 128 Hz (rec.): S is 1.0-1.1 ms at 144, 0.22 ms at 128.
   - (b) Every reported rate of 128 Hz or more (rev 2): covers more panels untested, with almost no skip window
     at the low end.
 - **D11: what the capacity watchdog does after it trips (6.3).**
+  - **Decided (Sean, 2026-12-17): (a), the usual backoff, and after 3 trips in one display session canonical-only until a reset event, with the status `120 Hz (display too slow)`.**
   - (a) The usual backoff, and after 3 trips in one display session canonical-only until a reset event, with
     the status `120 Hz (display too slow)` (rec.): at most three short episodes of 40-ish ticks a second, then
     60 Hz pacing for good.
