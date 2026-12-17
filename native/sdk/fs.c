@@ -768,8 +768,13 @@ static void vrom_init_locked(void) {
     const char *trace = getenv("ALBW_ARABIC_TRACE");
     albw_arabic_trace = trace && *trace && *trace != '0';
     cfg_language();
+    /* the Arabic overlay translates the European archives (EU/, EU_English/): an American ROM has none of them */
+    int usa_arabic = rom.usa && albw_arabic;
+    if (usa_arabic) albw_arabic = 0;
     const char *failure = vrom_mount_locked();
-    if (!albw_arabic) {
+    if (usa_arabic) {
+        fprintf(stderr, "Arabic: not mounted (it needs the European ROM), using English\n");
+    } else if (!albw_arabic) {
         fprintf(stderr, "Arabic: not mounted (not selected)\n");
     } else if (failure) {
         fprintf(stderr, "Arabic: not mounted (%s), using English\n", failure);

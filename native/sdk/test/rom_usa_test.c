@@ -15,7 +15,8 @@
 #include "../rom_region.c"
 
 int albw_arabic;
-int cfg_language(void) { return 1; }
+static int arabic_chosen;                 /* layout.cfg `language ar`: what services.c's cfg_language sets */
+int cfg_language(void) { albw_arabic |= arabic_chosen; return 1; }
 size_t arabic_archive_count(void) { return 0; }
 size_t arabic_archive_size(const char *path) { (void)path; return 0; }
 uint8_t *arabic_archive(const char *path, const uint8_t *src, size_t *size) { (void)path; (void)src; (void)size; return NULL; }
@@ -95,6 +96,29 @@ static void eur(void) {
     states("FRA1", (const char *const[]){"FRAU", NULL}, "American");
 }
 static void rejected(void) { albw_rom_usa(); }
+/* Arabic chosen with the American ROM: its archives are the European ones, so English, said plainly, and no
+ * attempt to build the Arabic overlay from US_ files (which ends in "missing translation inputs") */
+static void usa_arabic(void) {
+    char log[4096], text[4096] = "";
+    snprintf(log, sizeof log, "%s.log", rom_file);
+    int keep = dup(2);
+    assert(keep >= 0 && freopen(log, "w", stderr));
+    arabic_chosen = 1;
+    int usa = albw_rom_usa();
+    fflush(stderr);
+    dup2(keep, 2);
+    FILE *f = fopen(log, "r");
+    assert(f);
+    text[fread(text, 1, sizeof text - 1, f)] = 0;
+    fclose(f);
+    if (usa != 1 || albw_arabic || !strstr(text, "Arabic: not mounted (it needs the European ROM)") || strstr(text, "not mounted (invalid")) {
+        fprintf(stdout, "rom_usa_test: Arabic + USA ROM: usa %d, albw_arabic %d, log:\n%s", usa, albw_arabic, text);
+        fflush(stdout);
+        _exit(1);
+    }
+    folders(1, "US", "US_English", 1);
+    states("FRAU", (const char *const[]){"FRA1", "FRAA", NULL}, "European");
+}
 
 /* a rejected ROM is forgotten where it was recorded; a good one with the same file name elsewhere is kept */
 static void record(const char *dir, const char *name, const char *rom) {
@@ -132,6 +156,7 @@ int main(int argc, char **argv) {
     g = mmap(NULL, sizeof *g, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);   /* 32-bit game addresses */
     assert(g != MAP_FAILED);
     run(argv[1], "CTR-P-BZLE", usa, 0);
+    run(argv[1], "CTR-P-BZLE", usa_arabic, 0);
     run(argv[1], "CTR-P-BZLP", eur, 0);
     run(argv[1], "CTR-P-BZLJ", rejected, 3);
     run(argv[1], "CTR-P-AAAE", rejected, 3);
