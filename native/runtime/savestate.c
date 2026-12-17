@@ -958,6 +958,36 @@ static __attribute__((noinline)) void do_save(int slot) {
     free(b.p);
 }
 
+/* ALBW_SSRESIZE_BLOCK_BEGIN: ss_sizes_check and ss_resize_regions, up to ALBW_SSRESIZE_BLOCK_END, build on their own
+ * (runtime/test/ss_resize_test.c, extracted by tools/run_host_tests.sh) */
+/* a state's memory and VRAM sizes, checked before anything changes. NULL = fine, else why it is refused.
+ * VRAM is 6 MB in every build that has save states: any other size is a damaged state (it was copied short
+ * or cut down, half this session's VRAM). A memory region is resized in whole pages: memory.c commits and
+ * decommits pages and keeps the size it is given, so a size that is not a page multiple (only a hand-made
+ * state has one: do_save writes the committed sizes) would decommit the page under the copy's last bytes
+ * (Windows) or leave the region's size unaligned, failing every later grow (Linux) */
+static const char *ss_sizes_check(const size_t memn[2], size_t vn, size_t vsz) {
+    if (vn != vsz) return "damaged state (VRAM)";
+    for (int i = 0; i < 2; i++)
+        if (memn[i] & 0xFFF) return "damaged state (memory)";
+    return NULL;
+}
+/* grow first, shrink last: growing can fail (over the 64 MiB limit, no memory), shrinking cannot, and it
+   discards this session's pages. A failed grow takes back the ones already grown (new, zero pages), so a
+   refused load leaves both regions as they were (was[]: their sizes before). 0 = done, -1 = refused */
+static int ss_resize_regions(const size_t memn[2], const uint32_t was[2], int (*resize)(int i, uint32_t committed)) {
+    for (int i = 0; i < 2; i++)
+        if (memn[i] > was[i] && resize(i, (uint32_t)memn[i])) {
+            for (int j = 0; j < i; j++)
+                if (memn[j] > was[j]) (void)resize(j, was[j]);
+            return -1;
+        }
+    for (int i = 0; i < 2; i++)
+        if (memn[i] < was[i] && resize(i, (uint32_t)memn[i])) return -1;
+    return 0;
+}
+/* ALBW_SSRESIZE_BLOCK_END */
+
 /* ---- load */
 static SsBuf g_lb;            /* the state being loaded (alive while threads restore from it) */
 static const MainHdr *g_lmh;
@@ -1054,9 +1084,8 @@ static void do_load(int slot) {
     if (!vram || !arena || !h3 || !pool || !flr || !lsd || b->err) FAIL("damaged state");
     uint8_t *vb; size_t vsz;
     albw_gfx_vram(&vb, &vsz);
-    /* VRAM is 6 MB in every build that has save states: any other size is a damaged state, refused here
-       (it was copied short or cut down, half this session's VRAM) */
-    if (vn != vsz) FAIL("damaged state (VRAM)");
+    const char *bad_size = ss_sizes_check(memn, vn, vsz);
+    if (bad_size) FAIL("%s", bad_size);
     if (hn != h3d_ss_state(NULL, 0, 0)) FAIL("damaged state (models)");
     /* the renderer sections' own contents too, while the load can still be refused: their imports run
        after the write-back below, where a bad one could only be fatal (GitHub #119) */
@@ -1066,19 +1095,9 @@ static void do_load(int slot) {
     if (albw_fs_ss_check(b, why, sizeof why) || albw_gfx_ss_check(b, why, sizeof why)) goto fail;
     size_t os_at = b->rd;
     if (albw_os_ss_check(b, why, sizeof why)) goto fail;
-    /* grow first, shrink last: growing can fail (over the 64 MiB limit, no memory), shrinking cannot, and it
-       discards this session's pages. A failed grow takes back the ones already grown (new, zero pages), so a
-       refused load leaves both regions as they were */
     uint32_t was[2];
     for (int i = 0; i < 2; i++) { uint8_t *base; albw_mem_ss_region(i, &base, &was[i]); }
-    for (int i = 0; i < 2; i++)
-        if (memn[i] > was[i] && albw_mem_ss_resize(i, (uint32_t)memn[i])) {
-            for (int j = 0; j < i; j++)
-                if (memn[j] > was[j]) (void)albw_mem_ss_resize(j, was[j]);
-            FAIL("memory resize failed");
-        }
-    for (int i = 0; i < 2; i++)
-        if (memn[i] < was[i] && albw_mem_ss_resize(i, (uint32_t)memn[i])) FAIL("memory resize failed");
+    if (ss_resize_regions(memn, was, albw_mem_ss_resize)) FAIL("memory resize failed");
     /* the freshly booted effect texture blocks, for eft_texture_repair below */
     EftTex *eft[2];
     size_t neft[2];

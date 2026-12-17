@@ -926,6 +926,15 @@ suite_runtime_ss_compile() {
         grep -q 'const void \*ss_get_section' "$TMP/ssbuf/ssbuf_block.inc" || return 1
         clang "${cf[@]}" -Werror -I"$TMP/ssbuf" native/runtime/test/ssbuf_test.c -o "$TMP/ssbuf_test_$m" || return 1
         "$TMP/ssbuf_test_$m" || return 1
+        # load: memory / VRAM sizes refused before anything changes, grow first, a failed grow taken back,
+        # shrink last (savestate.c ALBW_SSRESIZE_BLOCK)
+        sed -n '/ALBW_SSRESIZE_BLOCK_BEGIN/,/ALBW_SSRESIZE_BLOCK_END/p' native/runtime/savestate.c > "$TMP/ssbuf/ss_resize_block.inc" || return 1
+        grep -q 'static int ss_resize_regions' "$TMP/ssbuf/ss_resize_block.inc" || return 1
+        grep -q 'ss_sizes_check(memn, vn, vsz)' native/runtime/savestate.c \
+            && grep -q 'ss_resize_regions(memn, was, albw_mem_ss_resize)' native/runtime/savestate.c \
+            || { echo "savestate.c: do_load must check and resize through ss_sizes_check / ss_resize_regions" >&2; return 1; }
+        clang "${cf[@]}" -Werror -I"$TMP/ssbuf" native/runtime/test/ss_resize_test.c -o "$TMP/ss_resize_test_$m" || return 1
+        "$TMP/ss_resize_test_$m" || return 1
         # the LSID section check (sdk/light.c), run before the game state is replaced (GitHub #119)
         { echo '#include <stdlib.h>'
           sed -n '/ALBW_LIGHT_SIDE_BEGIN/,/ALBW_LIGHT_SIDE_END/p' native/sdk/light.c
