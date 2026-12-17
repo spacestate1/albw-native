@@ -666,13 +666,13 @@ suite_platform_standalone() {
             native/platform/test/update_install_test.c -lz -o "$TMP/update_install_test$m" || return 1
         "$TMP/update_install_test$m" || return 1
         # windows/loader.c pick_rom: a game file found next to ALBW.exe is used only when it is the European or
-        # American release (PR #168 review G6)
+        # American release, or (last) an image without a product code (PR #168 review G6, F3)
         mkdir -p "$TMP/romcode" "$TMP/romcode_$m" || return 1
         sed -n '/ALBW_ROMCODE_BLOCK_BEGIN/,/ALBW_ROMCODE_BLOCK_END/p' windows/loader.c > "$TMP/romcode/rom_code_block.inc" || return 1
         grep -q 'static int rom_is_albw(const char \*path)' "$TMP/romcode/rom_code_block.inc" \
             || { echo "windows/loader.c: ALBW_ROMCODE block with rom_is_albw() not found" >&2; return 1; }
-        grep -q 'if (!rom_is_albw(path))' windows/loader.c \
-            || { echo "windows/loader.c: pick_rom's discovery must skip files rom_is_albw() refuses" >&2; return 1; }
+        grep -q 'int rank = rom_rank(code, ' windows/loader.c \
+            || { echo "windows/loader.c: pick_rom's discovery must order files by rom_rank(rom_is_albw(...))" >&2; return 1; }
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -I"$TMP/romcode" \
             native/platform/test/rom_discovery_test.c -o "$TMP/rom_discovery_test$m" || return 1
         "$TMP/rom_discovery_test$m" "$TMP/romcode_$m" || return 1

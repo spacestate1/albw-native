@@ -2221,9 +2221,11 @@ static void choose_gl(void) {
 /* ------------------------------------------------------------------ 5. start */
 
 /* ALBW_ROMCODE_BLOCK_BEGIN (tools/run_host_tests.sh tests it on the host: stdio and string.h only) */
-/* 1 = a game file the port opens: the European or American A Link Between Worlds by its product code (NCCH +0x150;
-   in a .3ds / .cci the first partition, NCSD +0x120 in 0x200-byte units), as sdk/fs.c checks it. A stray .3ds of
-   another game or release found next to ALBW.exe is not picked (it would be refused at every start). */
+/* Whether a game file is one the port opens, by its product code (NCCH +0x150; in a .3ds / .cci the first partition,
+   NCSD +0x120 in 0x200-byte units), as sdk/fs.c checks it:
+     2 = the European or American A Link Between Worlds (CTR-P-BZLP / CTR-P-BZLE);
+     1 = an NCCH image with no CTR- product code (a rebuilt image): fs.c plays it as the European one;
+     0 = another game or release, or no NCCH: refused at every start, so a stray .3ds next to ALBW.exe is not picked. */
 static int rom_is_albw(const char *path) {
     FILE *f = fopen(path, "rb");
     if (!f) return 0;
@@ -2237,7 +2239,14 @@ static int rom_is_albw(const char *path) {
         ok = ok && !fseek(f, base, SEEK_SET) && fread(h, 1, sizeof h, f) == sizeof h;
     }
     fclose(f);
-    return ok && !memcmp(h + 0x100, "NCCH", 4) && !memcmp(h + 0x150, "CTR-P-BZL", 9) && (h[0x159] == 'P' || h[0x159] == 'E');
+    if (!ok || memcmp(h + 0x100, "NCCH", 4)) return 0;
+    if (memcmp(h + 0x150, "CTR-", 4)) return 1;
+    return !memcmp(h + 0x150, "CTR-P-BZL", 9) && (h[0x159] == 'P' || h[0x159] == 'E') ? 2 : 0;
+}
+/* the discovery order (higher first; the first found among equals): 3 = a verified file with the size of the
+   European dump, 2 = any verified file, 1 = an image without a product code, 0 = never */
+static int rom_rank(int code, int eu_size) {
+    return code == 2 ? 2 + !!eu_size : code == 1;
 }
 /* ALBW_ROMCODE_BLOCK_END */
 
@@ -2249,13 +2258,13 @@ static void pick_rom(void) {
     FILE *f = fopen(cfg, "r");
     if (f) { if (fgets(line, sizeof line, f)) line[strcspn(line, "\r\n")] = 0; fclose(f); }
     if (!*line || _access(line, 4)) {
-        /* no saved choice: a .3ds / .cci file next to ALBW.exe or in its roms folder that is the European or American
-           release (rom_is_albw); the one with the size of the European dump (748,580,864 bytes) first, else the
-           first found */
+        /* no saved choice: a .3ds / .cci file next to ALBW.exe or in its roms folder, in rom_rank order: the
+           European or American release with the size of the European dump (748,580,864 bytes), else the first
+           verified one, else the first image without a product code (a rebuilt one, played as the European) */
         static const char *dirs[] = {"", "roms/"}, *pat[] = {"*.3ds", "*.cci"};
-        char first[MAX_PATH * 2] = "";
-        for (int d = 0; d < 2 && !*line; d++)
-            for (int k = 0; k < 2 && !*line; k++) {
+        int search = !*line, best = 0;   /* a saved choice that cannot be read: no search, the file dialog (as before) */
+        for (int d = 0; search && d < 2 && best < 3; d++)
+            for (int k = 0; k < 2 && best < 3; k++) {
                 char find[MAX_PATH * 2];
                 WIN32_FIND_DATAA fd;
                 snprintf(find, sizeof find, "%s/%s%s", g_exe_dir, dirs[d], pat[k]);
@@ -2265,17 +2274,19 @@ static void pick_rom(void) {
                     if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
                     char path[MAX_PATH * 2];
                     snprintf(path, sizeof path, "%s/%s%s", g_exe_dir, dirs[d], fd.cFileName);
-                    if (!rom_is_albw(path)) {
+                    int code = rom_is_albw(path);
+                    if (!code) {
                         fprintf(stderr, "albw: not using %s: not the European or American A Link Between Worlds\n", path);
                         continue;
                     }
-                    if (fd.nFileSizeHigh == 0 && fd.nFileSizeLow == 748580864u) { snprintf(line, sizeof line, "%s", path); break; }
-                    if (!*first) snprintf(first, sizeof first, "%s", path);
-                } while (FindNextFileA(h, &fd));
+                    if (code == 1)
+                        fprintf(stderr, "albw: %s has no product code (a rebuilt image?): used only when no verified dump is found\n", path);
+                    int rank = rom_rank(code, fd.nFileSizeHigh == 0 && fd.nFileSizeLow == 748580864u);
+                    if (rank > best) { best = rank; snprintf(line, sizeof line, "%s", path); }
+                } while (best < 3 && FindNextFileA(h, &fd));
                 FindClose(h);
             }
-        if (!*line) snprintf(line, sizeof line, "%s", first);
-        if (*line) fprintf(stderr, "albw: using the game file found next to ALBW.exe: %s\n", line);
+        if (search && *line) fprintf(stderr, "albw: using the game file found next to ALBW.exe: %s\n", line);
     }
     if (!*line || _access(line, 4)) {
         OPENFILENAMEA ofn = {sizeof ofn};
