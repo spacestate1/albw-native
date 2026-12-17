@@ -619,14 +619,21 @@ void interp_producer_present(void);
    It does not re-check generations: a state load or geometry change between the publish and the take leaves the
    canonical screens[] it replaces scanned out from the same earlier state in the same present */
 unsigned interp_present_take(void);
-/* ALBW_INTERP_CAMTRACE=<file> (diagnostic): platform.c calls this right after each primary swap - sub 1 the in-between
-   picture (plat_sub_present), 0 the canonical one - with the swap's call and return times (SDL ns). One line per
-   presented picture: the time, which picture, the current frame's submission id, the alpha, the main camera's result,
-   its eye and forward (-z axis, world), the projection's focal lengths and lens shifts (the xy lengths and column 2 of
-   ProjMtx rows 0 / 1, 3DS-rotated) as that picture drew them, and how long the swap waited (-1: t_call 0, not
-   stamped: the canonical swap of a tick without an in-between picture). A canonical line builds the
-   frame's camera scope when no replay did (the walk's cost, trace runs only). No-op without the variable */
-void interp_camtrace_present(int sub, uint64_t t_call_ns, uint64_t t_ret_ns);
+/* ALBW_INTERP_CAMTRACE=<file> (diagnostic): platform.c calls this right after each primary swap - INTERP_CT_SUB the
+   in-between picture (plat_sub_present), INTERP_CT_CANON the canonical one, INTERP_CT_REPLAY a canonical swap whose top
+   screen is the replay (ALBW_INTERP_ALPHA's debug present at frame_rate 60) - with the swap's call and return times (SDL
+   ns). One line per presented picture: the time, which picture (sub / canon / replay), the submission id, the alpha,
+   the main camera's result, its eye and forward (-z axis, world), the projection's focal lengths and lens shifts (the
+   xy lengths and column 2 of ProjMtx rows 0 / 1, 3DS-rotated) as that picture drew them, and how long the swap waited
+   (-1: t_call 0, not stamped: the canonical swap of a tick without an in-between picture). The record travels with the
+   picture: an in-between / replay picture's from the replay interp_present_take handed out, a canonical one's from the
+   top screen interp_producer_screen saw scanned out at this present ("other-top": another frame's top buffer shown,
+   "cleared": the top screen cleared, "nocapture": the frame was not captured, "unavailable": no sealed frame behind the
+   present; zeros). The in-between picture's line is held and written after the canonical swap (no file I/O between
+   the swaps), into a block-buffered file (the exits flush it; a write error stops the trace, logged);
+   ALBW_INTERP_CAMTRACE_MAX=<n> stops after n lines. No-op without the variable */
+enum { INTERP_CT_CANON = 0, INTERP_CT_SUB = 1, INTERP_CT_REPLAY = 2 };
+void interp_camtrace_present(int pic, uint64_t t_call_ns, uint64_t t_ret_ns);
 /* frame_rate 120 (Phase 2: platform.c, pacing.h "locked 120 Hz"): the in-between pictures of the 2:1 schedule, presented
    by plat_end_frame before each tick's canonical picture.
    interp_subframes_enable(1) (any thread before the game starts, else the GL thread between presents) turns frame
@@ -802,6 +809,9 @@ void interp_debug_set_cfg_hook(void (*fn)(void));
 void interp_debug_set_fences(int on);
 /* the ALBW_INTERP* environment read again on the next call, as at process start (a forked child's own environment) */
 void interp_debug_cfg_reload(void);
+/* ALBW_INTERP_CAMTRACE: the last replay handed to this present as if interp_present_take had taken its output (a
+   replay run outside the producer's present) */
+void interp_debug_camtrace_take_last(void);
 /* table slots the paired replays' patch-key lookups have examined so far (the patch-key hash's spread) */
 uint64_t interp_debug_patch_key_probes(void);
 /* called with each kept draw's patch (node index; NULL: verbatim) right before render_replay_draw: tests corrupt it

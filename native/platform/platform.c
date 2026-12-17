@@ -3689,7 +3689,7 @@ static __attribute__((noinline)) void plat_sub_present(SDL_Window *w) {
     g_sub_a_call = plat_ticks_ns();
     SDL_GL_SwapWindow(w);
     g_sub_a_ret = plat_ticks_ns();
-    interp_camtrace_present(1, g_sub_a_call, g_sub_a_ret);   /* ALBW_INTERP_CAMTRACE (no-op without it) */
+    interp_camtrace_present(INTERP_CT_SUB, g_sub_a_call, g_sub_a_ret);   /* ALBW_INTERP_CAMTRACE (held, no I/O; no-op without it) */
     pace_hist_add(&g_swapa_hist, g_sub_a_ret - g_sub_a_call);
     pace_hist_add(&g_swapa_win, g_sub_a_ret - g_sub_a_call);
     plat_swap_note(g_sub_a_ret, 0, 0, 0);
@@ -3992,6 +3992,8 @@ void plat_end_frame(void) {
             } else last = plat_window_of(s);
         }
     }
+    /* ALBW_INTERP_CAMTRACE: the canonical swap shows the replay in the top screen's place (the debug present) */
+    int ct_pic = !g_sub_tick && g_present_top ? INTERP_CT_REPLAY : INTERP_CT_CANON;
     g_present_top = 0;   /* this present's composites are done: never shown again (stale) */
     g_comp_sub = 0;
     /* swap + pacing block the calling thread; when that is a game thread (os.c app-core
@@ -4006,7 +4008,7 @@ void plat_end_frame(void) {
         swap_ret = plat_ticks_ns();
         perf_present_end(swap_ret);
         /* ALBW_INTERP_CAMTRACE (no-op without it): the swap's call is stamped on in-between ticks only (g_sub_b_call) */
-        interp_camtrace_present(0, g_sub_tick ? g_sub_b_call : 0, swap_ret);
+        interp_camtrace_present(ct_pic, g_sub_tick ? g_sub_b_call : 0, swap_ret);
     }
     if (g_want_render_scale && render_ready()) {   /* the start scale, once the renderer is up */
         if (g_want_render_scale != render_get_scale()) plat_apply_render_scale(g_want_render_scale);

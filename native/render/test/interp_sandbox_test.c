@@ -5358,6 +5358,161 @@ static void subframes_child(void) {
     CHECK(interp_enabled() && interp_tags_wanted());
 }
 static void test_subframes(void) { run_child(subframes_child); }
+/* ALBW_INTERP_CAMTRACE through the producer and the presentation (review F3, F4): each presented picture's line is the
+   record that travelled with it - the debug present's replay at frame_rate 60 (alpha 0.5, not the canonical frame's
+   alpha 1), another top buffer shown or a cleared top screen (not the sealed frame's camera), a present with no
+   sealed frame behind it, and frame_rate 120's in-between picture then its canonical one. Nothing is written between
+   the swaps (the in-between line waits for the canonical swap's call); ALBW_INTERP_CAMTRACE_MAX bounds the file; a
+   write error stops the trace with a message */
+typedef struct { char kind[16], res[24]; unsigned sid; double alpha, swap; } CtLine;
+static void ct_dump(const char *path) {   /* a failed check's trace file, for the log */
+    FILE *fp = fopen(path, "r");
+    char line[512];
+    fprintf(stderr, "camera trace %s:\n", path);
+    while (fp && fgets(line, sizeof line, fp)) fprintf(stderr, "  %s", line);
+    if (fp) fclose(fp);
+}
+static int ct_read(const char *path, CtLine *l, int max, int *comments) {
+    FILE *fp = fopen(path, "r");
+    int n = 0;
+    *comments = 0;
+    if (!fp) return -1;
+    char line[512];
+    while (fgets(line, sizeof line, fp)) {
+        if (line[0] == '#') { (*comments)++; continue; }
+        double t, e[3], f[3], q[4];
+        if (n < max && sscanf(line, "%lf %15s %u %lf %23s %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf", &t, l[n].kind, &l[n].sid,
+                              &l[n].alpha, l[n].res, &e[0], &e[1], &e[2], &f[0], &f[1], &f[2], &q[0], &q[1], &q[2], &q[3],
+                              &l[n].swap) == 16)
+            n++;
+        else
+            n = max + 1;
+    }
+    fclose(fp);
+    return n;
+}
+static void ct_env(const char *path, const char *max) {
+    if (path) setenv("ALBW_INTERP_CAMTRACE", path, 1); else unsetenv("ALBW_INTERP_CAMTRACE");
+    if (max) setenv("ALBW_INTERP_CAMTRACE_MAX", max, 1); else unsetenv("ALBW_INTERP_CAMTRACE_MAX");
+    interp_debug_cfg_reload();   /* (closes and flushes the file of the last setting) */
+    interp_set_enabled(1);
+}
+static void camtrace_child(void) {
+    char path[256];
+    const char *tmp = getenv("TMPDIR");
+    snprintf(path, sizeof path, "%s/albw_camtrace_%d.txt", tmp && *tmp ? tmp : "/tmp", (int)getpid());
+    remove(path);
+    CtLine l[16];
+    int nc = 0, n;
+    ct_env(path, NULL);
+    interp_debug_set_producer_modes(0, 0, "");
+    /* frame_rate 60, ALBW_INTERP_ALPHA's debug present (0.5): the canonical swap shows the replay */
+    interp_debug_set_present_alpha(0.5f);
+    prod_frame(0, 1);
+    render_frame_end();
+    (void)interp_present_take();
+    interp_camtrace_present(INTERP_CT_CANON, 0, 1000);
+    uint32_t id2 = prod_frame(0, 1);
+    CHECK(interp_last_admit() == INTERP_ADMIT_PAIRED);
+    CHECK(interp_present_take() != 0);
+    interp_camtrace_present(INTERP_CT_REPLAY, 0, 2000);
+    render_frame_end();
+    interp_debug_set_present_alpha(-1.0f);
+    /* another top buffer shown: not the sealed frame */
+    g_prod_shown_top = g_disp_bot;
+    uint32_t id3 = prod_frame(0, 1);
+    g_prod_shown_top = NULL;
+    CHECK(interp_present_take() == 0);
+    interp_camtrace_present(INTERP_CT_CANON, 0, 3000);
+    render_frame_end();
+    /* the top screen cleared (its display image holds no copy) */
+    uint32_t id4 = interp_producer_begin((uintptr_t)g_disp_top);
+    game_frame(0);
+    g_inject_canon_incomplete = 0;
+    g_injected_incomplete = 0;
+    render_block_copy(g_rtt, g_disp_top, sizeof g_rtt);
+    g_inject_canon_incomplete = -1;
+    (void)mk_glGetError();
+    InterpProducerKick k = prod_kick(1);
+    interp_producer_end(id4, &k);
+    g_scr_may_clear = 1;
+    prod_present();
+    g_scr_may_clear = 0;
+    CHECK(g_scr_scanned[0] == 0);
+    interp_camtrace_present(INTERP_CT_CANON, 0, 4000);
+    render_frame_end();
+    /* a present with no sealed frame behind it */
+    interp_camtrace_present(INTERP_CT_CANON, 0, 5000);
+    /* frame_rate 120: the in-between picture, then the canonical one, both of the sealed frame */
+    CHECK(interp_subframes_enable(1) == 1);
+    interp_subframe_alpha(0.5f);
+    prod_frame(0, 1);
+    render_frame_end();
+    (void)interp_present_take();
+    interp_camtrace_present(INTERP_CT_CANON, 0, 6000);
+    uint32_t id7 = prod_frame(0, 1);
+    CHECK(interp_last_admit() == INTERP_ADMIT_PAIRED && interp_present_take() != 0);
+    interp_camtrace_present(INTERP_CT_SUB, 7000000, 7004000);
+    interp_camtrace_present(INTERP_CT_CANON, 7005000, 7010000);
+    render_frame_end();
+    CHECK(interp_subframes_enable(0) == 1);
+    interp_set_enabled(1);
+    ct_env(NULL, NULL);
+    n = ct_read(path, l, 16, &nc);
+    CHECK(n == 8 && nc == 1);
+    if (n != 8 || nc != 1) ct_dump(path);
+    if (n == 8) {
+        CHECK(!strcmp(l[1].kind, "replay") && l[1].sid == id2 && fabs(l[1].alpha - 0.5) < 1e-6);   /* not "canon" 1.000 */
+        CHECK(!strcmp(l[2].kind, "canon") && l[2].sid == id3 && !strcmp(l[2].res, "other-top"));
+        CHECK(!strcmp(l[3].kind, "canon") && l[3].sid == id4 && !strcmp(l[3].res, "cleared"));
+        CHECK(!strcmp(l[4].kind, "canon") && l[4].sid == 0 && !strcmp(l[4].res, "unavailable"));
+        CHECK(!strcmp(l[6].kind, "sub") && l[6].sid == id7 && fabs(l[6].alpha - 0.5) < 1e-6 && fabs(l[6].swap - 0.004) < 1e-6);
+        CHECK(!strcmp(l[7].kind, "canon") && l[7].sid == id7 && l[7].alpha == 1.0 && fabs(l[7].swap - 0.005) < 1e-6);
+        CHECK(strcmp(l[7].res, "unavailable") && strcmp(l[7].res, "other-top") && strcmp(l[7].res, "cleared"));
+    }
+    remove(path);
+    /* nothing is written between the swaps: an in-between picture's line waits for the canonical swap's call */
+    ct_env(path, NULL);
+    interp_camtrace_present(INTERP_CT_SUB, 1, 2);
+    CHECK(access(path, F_OK) != 0);
+    interp_camtrace_present(INTERP_CT_CANON, 3, 4);
+    ct_env(NULL, NULL);
+    n = ct_read(path, l, 16, &nc);
+    CHECK(n == 2 && !strcmp(l[0].kind, "sub") && !strcmp(l[0].res, "unavailable") && !strcmp(l[1].kind, "canon"));
+    remove(path);
+    /* ALBW_INTERP_CAMTRACE_MAX: n lines, then a closing comment */
+    ct_env(path, "3");
+    for (int i = 0; i < 6; i++) interp_camtrace_present(INTERP_CT_CANON, 0, 1000 + (uint64_t)i);
+    ct_env(NULL, NULL);
+    n = ct_read(path, l, 16, &nc);
+    CHECK(n == 3 && nc == 2);
+    remove(path);
+    /* a write error stops the trace, said once */
+    char err[256];
+    snprintf(err, sizeof err, "%s.err", path);
+    FILE *ef = fopen(err, "w+");
+    CHECK(ef != NULL);
+    if (ef) {
+        fflush(stderr);
+        int save = dup(2);
+        dup2(fileno(ef), 2);
+        ct_env("/dev/full", NULL);
+        for (int i = 0; i < 3000; i++) interp_camtrace_present(INTERP_CT_CANON, 0, 1000 + (uint64_t)i);
+        ct_env(NULL, NULL);
+        fflush(stderr);
+        dup2(save, 2);
+        close(save);
+        rewind(ef);
+        char line[512];
+        int stops = 0;
+        while (fgets(line, sizeof line, ef))
+            if (strstr(line, "ALBW_INTERP_CAMTRACE=/dev/full") && strstr(line, "no more lines")) stops++;
+        CHECK(stops == 1);
+        fclose(ef);
+        remove(err);
+    }
+}
+static void test_camtrace(void) { run_child(camtrace_child); }
 /* 32 (review): ALBW_INTERP_VERIFY without ALBW_INTERP is reported ignored at the first read - and stays off when
    frame_rate 120 turns interpolation on later (the Esc menu), as the ignored ALPHA switches do */
 static void subframes_verify_ignored_child(void) {
@@ -6299,7 +6454,8 @@ static void test_cam_scope(void) {
         interp_set_enabled(1);
     }
     /* ALBW_INTERP_CAMTRACE: one line per presented picture - the in-between one with the main camera it drew (the
-       interpolated eye and the midpoint projection), then the canonical one */
+       interpolated eye and the midpoint projection), then the canonical one (no producer present here: unavailable;
+       the producer's records: camtrace_child) */
     {
         char path[] = "/tmp/albw_camtrace_XXXXXX";
         int fd = mkstemp(path);
@@ -6315,9 +6471,15 @@ static void test_cam_scope(void) {
         const TStep c[] = {S_NOLIGHT, S_NONRM, S_CAM(cz), S_DRAW, S_END};
         const TStep w[] = {S_NOLIGHT, S_NONRM, S_CAM(wz), S_DRAW, S_END};
         TC_PAIR(p, c, w);
-        interp_camtrace_present(1, 1000000000ull, 1004000000ull);
-        interp_camtrace_present(1, 1005000000ull, 1006000000ull);   /* no replay behind it: no line */
-        interp_camtrace_present(0, 1008000000ull, 1012000000ull);
+        InterpFallback cwhy = INTERP_FB_NONE;   /* the pair's alpha 0.5 replay again (TC_PAIR's last one is alpha 1) */
+        CHECK(run_b_at(0.5f, &cwhy) == INTERP_REPLAYED);
+        render_frame_end();
+        interp_debug_camtrace_take_last();   /* (as the producer's present would hand it out) */
+        interp_camtrace_present(INTERP_CT_SUB, 1000000000ull, 1004000000ull);
+        interp_camtrace_present(INTERP_CT_CANON, 1008000000ull, 1012000000ull);
+        unsetenv("ALBW_INTERP_CAMTRACE");   /* (the file is block-buffered: closed, so flushed, before it is read) */
+        interp_debug_cfg_reload();
+        interp_set_enabled(1);
         float e0[3], e1[3];
         interp_view_eye(g_va0, e0);
         interp_view_eye(g_va1, e1);
@@ -6336,6 +6498,7 @@ static void test_cam_scope(void) {
             else n = 99;
         }
         if (fp) fclose(fp);
+        if (!(hdr == 1 && n == 2)) ct_dump(path);
         unlink(path);
         CHECK(hdr == 1 && n == 2);
         if (n == 2) {
@@ -6343,12 +6506,9 @@ static void test_cam_scope(void) {
             CHECK(fabs(t[0] - 1.004) < 1e-6 && fabs(sw[0] - 4.0) < 1e-3);
             CHECK(fabs(ex[0] - 0.5 * (e0[0] + e1[0])) < 1e-4 && fabs(ez[0] - 0.5 * (e0[2] + e1[2])) < 1e-4);
             CHECK(fabs(f0[0] - 0.5 * (1.5 + 1.6)) < 1e-5 && fabs(f1[0] - 0.5 * (1.5 + 1.6)) < 1e-5);
-            CHECK(!strcmp(kind[1], "canon") && !strcmp(res[1], "current") && al[1] == 1.0 && sid[1] == sid[0]);
-            CHECK(fabs(ex[1] - e1[0]) < 1e-4 && fabs(f0[1] - 1.6) < 1e-5 && fabs(sw[1] - 4.0) < 1e-3);
+            CHECK(!strcmp(kind[1], "canon") && !strcmp(res[1], "unavailable") && sid[1] == 0 && ex[1] == 0.0);
+            CHECK(fabs(t[1] - 1.012) < 1e-6 && fabs(sw[1] - 4.0) < 1e-3);
         }
-        unsetenv("ALBW_INTERP_CAMTRACE");
-        interp_debug_cfg_reload();
-        interp_set_enabled(1);
     }
     /* a still camera: nothing to patch */
     {
@@ -9157,6 +9317,7 @@ static int run_suite(void) {
     test_present_failed_copy();
     test_present_alpha_env();
     test_subframes();       /* forks */
+    test_camtrace();        /* forks */
     test_subframes_verify_ignored();   /* forks */
     test_final_canon_read_fallback();
     test_final_pending_unpresented();
