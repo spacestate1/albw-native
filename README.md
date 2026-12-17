@@ -262,13 +262,15 @@ One window shows one screen at a time – handy on a laptop, TV or the Steam Dec
 - **Start** opens the Items menu and pauses the game; **Start** or **B** closes it. **Select** opens the
   game's own pause menu. To have Start open the pause menu instead, set
   `Esc > Screens > Open Items with` to `Tab / right stick`.
+- While Items, the Map or Gear is open, **L** and **R** turn to the next page: Items, Map, Gear. The game is
+  paused on each page and runs for a moment in between.
 - In cutscenes **Start** goes to the game. In the opening, press
   **Start** to reveal Skip, then **Tab** or the **right stick** and **A** to tap it.
   Some demos have just the Skip button and no separate cursor.
 - At the file select the save list (bottom screen) is shown by itself; the game switches back to
   the top screen when you start playing.
-- Your equipped items (X, Y and B) are shown as small round icons in the bottom-right corner of
-  the top screen, next to the A-button prompt. Turn this off with
+- During play, your equipped items (X, Y and B) are shown as small round icons in the bottom-right
+  corner of the top screen, next to the A-button prompt. They are hidden in cutscenes and dialogue. Turn this off with
   `Esc > Screens > Corner X/Y/B HUD items`.
 
 Saves and save states live in `~/.local/share/albw-port/`, settings in `~/.config/albw-port/`
