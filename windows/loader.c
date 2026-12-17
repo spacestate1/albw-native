@@ -2220,6 +2220,27 @@ static void choose_gl(void) {
 
 /* ------------------------------------------------------------------ 5. start */
 
+/* ALBW_ROMCODE_BLOCK_BEGIN (tools/run_host_tests.sh tests it on the host: stdio and string.h only) */
+/* 1 = a game file the port opens: the European or American A Link Between Worlds by its product code (NCCH +0x150;
+   in a .3ds / .cci the first partition, NCSD +0x120 in 0x200-byte units), as sdk/fs.c checks it. A stray .3ds of
+   another game or release found next to ALBW.exe is not picked (it would be refused at every start). */
+static int rom_is_albw(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    unsigned char h[0x200];
+    long base = 0;
+    int ok = fread(h, 1, sizeof h, f) == sizeof h;
+    if (ok && !memcmp(h + 0x100, "NCSD", 4)) {
+        unsigned long media = h[0x120] | (unsigned long)h[0x121] << 8 | (unsigned long)h[0x122] << 16 | (unsigned long)h[0x123] << 24;
+        ok = media < 0x400000ul;   /* under 2 GiB: a long offset */
+        base = (long)(media * 0x200);
+        ok = ok && !fseek(f, base, SEEK_SET) && fread(h, 1, sizeof h, f) == sizeof h;
+    }
+    fclose(f);
+    return ok && !memcmp(h + 0x100, "NCCH", 4) && !memcmp(h + 0x150, "CTR-P-BZL", 9) && (h[0x159] == 'P' || h[0x159] == 'E');
+}
+/* ALBW_ROMCODE_BLOCK_END */
+
 static void pick_rom(void) {
     if (getenv("ALBW_ROM") && *getenv("ALBW_ROM")) return;
     char cfg[MAX_PATH * 2], line[MAX_PATH * 2] = "";
@@ -2228,8 +2249,9 @@ static void pick_rom(void) {
     FILE *f = fopen(cfg, "r");
     if (f) { if (fgets(line, sizeof line, f)) line[strcspn(line, "\r\n")] = 0; fclose(f); }
     if (!*line || _access(line, 4)) {
-        /* no saved choice: a .3ds / .cci file next to ALBW.exe or in its roms folder; the one with the size of the
-           real dump (748,580,864 bytes) first, else the first found */
+        /* no saved choice: a .3ds / .cci file next to ALBW.exe or in its roms folder that is the European or American
+           release (rom_is_albw); the one with the size of the European dump (748,580,864 bytes) first, else the
+           first found */
         static const char *dirs[] = {"", "roms/"}, *pat[] = {"*.3ds", "*.cci"};
         char first[MAX_PATH * 2] = "";
         for (int d = 0; d < 2 && !*line; d++)
@@ -2243,6 +2265,10 @@ static void pick_rom(void) {
                     if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
                     char path[MAX_PATH * 2];
                     snprintf(path, sizeof path, "%s/%s%s", g_exe_dir, dirs[d], fd.cFileName);
+                    if (!rom_is_albw(path)) {
+                        fprintf(stderr, "albw: not using %s: not the European or American A Link Between Worlds\n", path);
+                        continue;
+                    }
                     if (fd.nFileSizeHigh == 0 && fd.nFileSizeLow == 748580864u) { snprintf(line, sizeof line, "%s", path); break; }
                     if (!*first) snprintf(first, sizeof first, "%s", path);
                 } while (FindNextFileA(h, &fd));
