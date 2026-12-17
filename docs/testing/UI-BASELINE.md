@@ -54,8 +54,8 @@ checked by hand, using the checklist in section 5.
 | R2 | A finger on a control's centre gets that control: not a neighbour, and not the bottom screen. The bottom screen wins a touch, so a control drawn over it cannot be pressed. The tap, sent as finger events, gives the input the label promises (START sends Start, MENU opens the menu) and nothing else. |
 | R3 | The circle pad's centre gets the pad. |
 | R4 | Every control lies fully inside the window. |
-| R5 | Each touch area, measured through the hit test across the control's centre (its forgiving edge, the circle pad and nearer buttons included) and inside the window, is at least 4.5% of the window's short side each way. |
-| R6 | A visible bottom screen still takes a finger at its centre. |
+| R5 | Each touch area, measured through the hit test across the control's centre (its forgiving edge, the circle pad, nearer buttons and, where R2 holds, the bottom screen included, as a finger touching down sees them) and inside the window, is at least 4.5% of the window's short side each way. |
+| R6 | The bottom screen is shown where the mode shows it (every two-screen preset but Top only, portrait, the bottom screen up, the bottom menu open; not with the top screen up or a second display), and there it takes a finger at its centre. |
 | R7 | Portrait: no button covers either screen (the circle pad is held to R2 and R3). |
 | R8 | Hidden controls: none are drawn, and Back still opens the Esc menu. |
 

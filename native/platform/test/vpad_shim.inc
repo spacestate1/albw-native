@@ -69,4 +69,3 @@ static void ui_text_halo(float x, float y, float px, UiCol c, const char *s) {
     (void)x; (void)y; (void)c;
     if (t_ntext < 32) snprintf(t_text[t_ntext].s, sizeof t_text[t_ntext].s, "%s", s), t_text[t_ntext++].px = px;
 }
-

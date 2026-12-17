@@ -14,9 +14,11 @@
  *   R3  the circle pad's centre gets the pad
  *   R4  every control lies inside the window
  *   R5  every control is big enough for a thumb: its touch area, measured through vp_hit across its centre
- *       (the forgiving edge, the circle pad and nearer buttons included) and inside the window, at least 4.5% of
- *       the window's short side each way
- *   R6  the bottom screen, when shown, still takes a finger as the stylus at its centre
+ *       (the forgiving edge, the circle pad, nearer buttons and, where R2 holds, the bottom screen included) and
+ *       inside the window, at least 4.5% of the window's short side each way
+ *   R6  the bottom screen is shown where the mode shows it (every two-screen preset but Top only, portrait, the
+ *       bottom screen up, the bottom menu open; not with the top screen up or a second display), and there it
+ *       still takes a finger as the stylus at its centre
  *   R7  portrait (both screens above the controls): no button over either screen (the circle pad: R2 / R3)
  *   R8  controls hidden (Off, Auto with a controller, ALBW_VPAD=0): no controls, and Back still opens the menu
  *
@@ -134,19 +136,20 @@ static void tap(float x, float y, uint32_t *keys, int *menu, int *screen) {
     vpad_event(&e);
 }
 
-/* a finger at (x, y) d pixels along (dx, dy) is inside the window and gets control i */
-static int gets(int i, float x, float y, float dx, float dy, float d) {
+/* a finger at (x, y) d pixels along (dx, dy) is inside the window and gets control i (stylus: as a finger
+ * touching down there, where the bottom screen comes first, vpad_event) */
+static int gets(int i, float x, float y, float dx, float dy, float d, int stylus) {
     x += d * dx, y += d * dy;
-    return x >= 0 && x < t_ww && y >= 0 && y < t_wh && vp_hit(x, y, 0) == i;
+    return x >= 0 && x < t_ww && y >= 0 && y < t_wh && vp_hit(x, y, stylus) == i;
 }
 /* how far from (x, y) a finger still gets control i, going (dx, dy): half-pixel steps, then the edge to 0.01 px */
-static float reach(int i, float x, float y, float dx, float dy) {
+static float reach(int i, float x, float y, float dx, float dy, int stylus) {
     float d = 0;
-    while (d < 4096 && gets(i, x, y, dx, dy, d + 0.5f)) d += 0.5f;
+    while (d < 4096 && gets(i, x, y, dx, dy, d + 0.5f, stylus)) d += 0.5f;
     float lo = d, hi = d + 0.5f;
     while (hi - lo > 0.01f) {
         float mid = (lo + hi) / 2;
-        if (gets(i, x, y, dx, dy, mid)) lo = mid;
+        if (gets(i, x, y, dx, dy, mid, stylus)) lo = mid;
         else hi = mid;
     }
     return lo;
@@ -156,8 +159,9 @@ static int overlaps(float x, float y, float w, float h, const LayoutRect *r) {
     return x < r->x + r->w && r->x < x + w && y < r->y + r->h && r->y < y + h;
 }
 
-/* the checks R1-R7 on the current layout; want_screen: SCREEN must be there (1) or must not (0) */
-static void check_reach(int want_screen) {
+/* the checks R1-R7 on the current layout; want_screen: SCREEN must be there (1) or must not (0); want_bottom: the
+ * bottom screen must be shown in the window (1) or must not (0) */
+static void check_reach(int want_screen, int want_bottom) {
     cases++;
     static const char *const need[] = {"L", "R", "A", "B", "X", "Y", "SELECT", "START", "MENU"};
     for (size_t n = 0; n < sizeof need / sizeof need[0]; n++)
@@ -186,9 +190,11 @@ static void check_reach(int want_screen) {
         if (x0 < -0.5f || y0 < -0.5f || x0 + b->w > t_ww + 0.5f || y0 + b->h > t_wh + 0.5f)
             FAIL("R4 %s is partly outside the window (%.0f,%.0f %.0fx%.0f)", b->label, x0, y0, b->w, b->h);
         /* the touch area through vp_hit itself (its forgiving edge, the circle pad and nearer buttons), across
-         * the centre each way, inside the window */
-        float tw = reach(i, b->x, b->y, -1, 0) + reach(i, b->x, b->y, 1, 0),
-              th = reach(i, b->x, b->y, 0, -1) + reach(i, b->x, b->y, 0, 1);
+         * the centre each way, inside the window; as a finger touches down (the bottom screen first) where the
+         * centre gets the control (else R2 has the finding) */
+        int st = h == i;
+        float tw = reach(i, b->x, b->y, -1, 0, st) + reach(i, b->x, b->y, 1, 0, st),
+              th = reach(i, b->x, b->y, 0, -1, st) + reach(i, b->x, b->y, 0, 1, st);
         if (tw < minpx || th < minpx)
             FAIL("R5 %s is too small: touch area %.1fx%.1f px (at least %.1f)", b->label, tw, th, minpx);
         if (vp_portrait && !t_s2)
@@ -203,6 +209,9 @@ static void check_reach(int want_screen) {
             FAIL("R4 the circle pad is partly outside the window");
         if (2 * vp_pr < 2 * minpx) FAIL("R5 the circle pad is too small (radius %.0f px)", vp_pr);
     }
+    if (!g_layout.visible[SCREEN_BOTTOM] != !want_bottom)
+        FAIL("R6 the bottom screen is %s in a mode that %s it", want_bottom ? "hidden" : "shown",
+             want_bottom ? "shows" : "does not show");
     if (g_layout.visible[SCREEN_BOTTOM]) {
         const LayoutRect *r = &g_layout.r[SCREEN_BOTTOM];
         int h = vp_hit(r->x + r->w / 2, r->y + r->h / 2, 1);
@@ -258,7 +267,7 @@ int main(void) {
                         g_layout_cfg.preset = presets[p];
                         g_layout_cfg.swap = swap;
                         relayout(wide);
-                        check_reach(0);
+                        check_reach(0, !landscape || presets[p] != LAYOUT_TOP_ONLY);   /* portrait: both screens */
                     }
                 /* single-screen: top up, bottom up, the R3 bottom menu open; then with a second display */
                 for (int st = 0; st < 4; st++) {
@@ -274,7 +283,7 @@ int main(void) {
                     t_s2 = st == 3;
                     relayout(wide);
                     /* portrait shows both screens; a second display holds the bottom one */
-                    check_reach(landscape && !t_s2);
+                    check_reach(landscape && !t_s2, !t_s2 && (!landscape || st != 0));
                 }
             }
             /* R8 hidden: Off, Auto with a controller, ALBW_VPAD=0 - no controls, Back opens the menu */
