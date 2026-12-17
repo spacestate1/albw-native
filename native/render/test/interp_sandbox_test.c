@@ -9065,6 +9065,10 @@ static int run_suite(void) {
     setenv("ALBW_INTERP_PERF", "1", 1);
     unsetenv("ALBW_NO_SPEC");
     unsetenv("ALBW_NO_GLSHADOW");
+    /* the projection A/B switch and the camera trace at their defaults (on / none), not the caller's: the camera-scope
+       cases set them where they test them (review F5) */
+    unsetenv("ALBW_INTERP_PROJ");
+    unsetenv("ALBW_INTERP_CAMTRACE");
     init_mock_gl();
     CHECK(render_ready() == 1);
     CHECK(interp_enabled());
