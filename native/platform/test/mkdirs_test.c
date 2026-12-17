@@ -3,6 +3,7 @@
  * a path ran as a command). plat_shot_dir (the same block): the folder's path, refused when it does not fit.
  * Built twice: as is, and with -DALBW_WINDOWS ('\\' separates, a bare drive is skipped; run on the host, so only
  * the cases that mean the same on both). */
+#define _LARGEFILE64_SOURCE   /* stat64: the test's own checks must not depend on the inode numbers of /tmp */
 #include <limits.h>
 #include <errno.h>
 #include <stdio.h>
@@ -12,7 +13,8 @@
 #include <unistd.h>
 
 /* the block's stat(), with one path answering EOVERFLOW: what 32-bit glibc stat does for a 64-bit inode
-   number (XFS inode64), although the folder is there */
+   number (XFS inode64), although the folder is there. Every other path goes through stat64 (only st_mode is
+   used), so a /tmp with 64-bit inode numbers does not fail the -m32 build for the wrong reason */
 static const char *g_overflow_path;
 /* the path of the block's last stat: the final check must see no trailing separator (MSVCRT's _stat64, which
    the Windows loader's stat calls, answers ENOENT for "C:/dir/" although the folder is there) */
@@ -20,7 +22,11 @@ static char g_stat_path[700];
 static int test_stat(const char *p, struct stat *st) {
     snprintf(g_stat_path, sizeof g_stat_path, "%s", p);
     if (g_overflow_path && !strcmp(p, g_overflow_path)) { errno = EOVERFLOW; return -1; }
-    return stat(p, st);
+    struct stat64 s64;
+    if (stat64(p, &s64) != 0) return -1;
+    memset(st, 0, sizeof *st);
+    st->st_mode = s64.st_mode;
+    return 0;
 }
 #define stat(p, s) test_stat(p, s)
 #include "mkdirs_block.inc"
@@ -29,7 +35,7 @@ static int test_stat(const char *p, struct stat *st) {
 static int failures;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "mkdirs_test: %s:%d: %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
 
-static int is_dir(const char *p) { struct stat st; return stat(p, &st) == 0 && S_ISDIR(st.st_mode); }
+static int is_dir(const char *p) { struct stat64 st; return stat64(p, &st) == 0 && S_ISDIR(st.st_mode); }
 
 int main(void) {
     char base[] = "/tmp/albw_mkdirs_XXXXXX";
@@ -95,8 +101,8 @@ int main(void) {
     /* the umask decides the mode, as with mkdir -p (a shared group folder stays group-writable) */
     mode_t um = umask(002);
     snprintf(p, sizeof p, "%s/m/n", base);
-    struct stat st;
-    CHECK(plat_mkdirs(p) == 0 && stat(p, &st) == 0 && (st.st_mode & 0777) == 0775);
+    struct stat64 st;
+    CHECK(plat_mkdirs(p) == 0 && stat64(p, &st) == 0 && (st.st_mode & 0777) == 0775);
     umask(um);
     /* a folder that 32-bit stat cannot describe (EOVERFLOW) is still there: not an error */
     snprintf(p, sizeof p, "%s/big/ino", base);
