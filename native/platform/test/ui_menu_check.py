@@ -26,6 +26,7 @@ REQUIRED = [
     ("UI_SEC_SCREENS", "MI_SCREEN2", "android"),
     ("UI_SEC_CONTROLS", "MI_VOLUME", "desktop android"),
     ("UI_SEC_CONTROLS", "MI_CONTROLS", "desktop android"),
+    ("UI_SEC_CONTROLS", "MI_BIND_DEV", "desktop android"),     # Reset bindings resets this device only
     ("UI_SEC_CONTROLS", "MI_BIND_RESET", "desktop android"),   # the way out of a bad binding
     ("UI_SEC_SUPPORT", "MI_UPD_CHECK", "desktop android"),
     ("UI_SEC_SUPPORT", "MI_REPORT", "desktop android"),
@@ -77,8 +78,9 @@ def sections(src, android):
         if not all(e["active"] for e in stack):
             continue
         c = re.match(r"case (UI_SEC_\w+):", s)
-        if c:
-            sec = c.group(1); out.setdefault(sec, {}); depth = 0; pending = after = False; dead = False; continue
+        if c:   # a new section; code on the label's own line belongs to it
+            sec = c.group(1); out.setdefault(sec, {}); depth = 0; pending = after = False; dead = False
+            s = s[c.end():].strip()
         if sec is None or not s:
             continue
         # statements: split at ';' outside parentheses (a for header keeps its own)
@@ -91,6 +93,8 @@ def sections(src, android):
         if cur.strip():
             stmts.append(cur)
         for st in stmts:
+            lead = len(st.strip()) - len(st.strip().lstrip("}"))   # '}' before the statement: its block ends first
+            depth = max(depth - lead, 0)
             t = st.strip().lstrip("{}").strip()
             control = re.match(r"(if|else|for|while)\b", t)
             cond = bool(control) or pending or after or depth > 0 or any(e["cond"] for e in stack)
@@ -112,7 +116,7 @@ def sections(src, android):
                 pass              # the condition goes on over another line
             else:
                 pending = False
-            depth += st.count("{") - st.count("}")
+            depth += st.count("{") - (st.count("}") - lead)
             if depth < 0:
                 depth = 0
     return out
@@ -120,11 +124,22 @@ def sections(src, android):
 
 def bound(table, act):
     """The default for act in a KEYS / PAD table body binds at least one input (input.c in_parse_bind: an empty
-    string, "none" or NULL binds nothing, and empty alternatives are skipped)."""
+    string, "none" or NULL binds nothing, and empty alternatives, or ones with only '&', are skipped)."""
     b = re.findall(r"\[" + act + r'\]\s*=\s*(?:"([^"]*)"|NULL|0)', table)
     if not b or b[-1].strip().lower() == "none":   # C: the last initializer of an element wins
         return False
-    return any(alt.strip() for alt in b[-1].split(","))
+    return any(any(e.strip() for e in alt.split("&")) for alt in b[-1].split(","))
+
+
+def defaults_table(src, table):
+    """The body of input.c's default KEYS or PAD table without its comments, or None if it is not found or has a
+    preprocessor line."""
+    t = re.search(r"static const char \*const " + table + r"\[IN_ACTION_COUNT\] = \{(.*?)\};", src, re.S)
+    if not t:
+        return None
+    body = re.sub(r"/\*.*?\*/", " ", t.group(1), flags=re.S)   # comments are not defaults
+    body = re.sub(r"//[^\n]*", "", body)
+    return None if re.search(r"(?m)^\s*#", body) else body   # #if: which defaults are compiled is unknown here
 
 
 def self_test():
@@ -161,6 +176,11 @@ def self_test():
         ("after a break", "        ADD(MI_B);\n        break;\n        ADD(MI_A);\n", False, "MI_A", None),
         ("after a return", "        return n;\n        ADD(MI_A);\n", False, "MI_A", None),
         ("next case after a break", "        break;\n    case UI_SEC_X:\n        ADD(MI_A);\n", False, "MI_A", False),
+        ("code after a case label", "        break;\n    case UI_SEC_X: if (g_x) break;\n        ADD(MI_A);\n", False, "MI_A",
+         True),
+        ("item after a case label", "        break;\n    case UI_SEC_X: ADD(MI_A);\n", False, "MI_A", False),
+        ("braced if closed mid-line", "        if (g_x) { ADD(MI_A); } ADD(MI_B);\n", False, "MI_B", False),
+        ("braced if closed mid-line, inside", "        if (g_x) { ADD(MI_A); } ADD(MI_B);\n", False, "MI_A", True),
     ]
     bad = 0
     for name, text, android, item, want in cases:
@@ -175,6 +195,20 @@ def self_test():
         if bound(table, act) != want:
             print(f"ui_menu_check self-test: binding {act} gave {bound(table, act)}, want {want}", file=sys.stderr)
             bad += 1
+    # the defaults as input.c in_parse_bind reads them: comments are not code, an alternative of only '&' binds
+    # nothing, and a preprocessor line in the table means the check cannot tell which defaults are compiled
+    body = defaults_table('static const char *const KEYS[IN_ACTION_COUNT] = {\n'
+                          '    [IN_A] = "X", // was [IN_A] = NULL\n    /* [IN_B] = "Z", */ [IN_L] = "&", [IN_R] = " & , W",\n'
+                          '    [IN_X] = "Q", /* [IN_X] = NULL */\n};\n', "KEYS")
+    for act, want in (("IN_A", True), ("IN_B", False), ("IN_L", False), ("IN_R", True), ("IN_X", True)):
+        if body is None or bound(body, act) != want:
+            print(f"ui_menu_check self-test: binding {act} (comments, '&') gave "
+                  f"{None if body is None else bound(body, act)}, want {want}", file=sys.stderr)
+            bad += 1
+    if defaults_table('static const char *const PAD[IN_ACTION_COUNT] = {\n#if 0\n    [IN_A] = "a",\n#endif\n};\n',
+                      "PAD") is not None:
+        print("ui_menu_check self-test: a defaults table with a preprocessor line was accepted", file=sys.stderr)
+        bad += 1
     return bad
 
 
@@ -195,11 +229,11 @@ def main():
                 bad.append(f"{plat}: Esc menu {sec} adds {item} only under a condition (a player may not find it)")
     inp = open("native/platform/input.c", encoding="utf-8").read()
     for table, col in (("KEYS", 1), ("PAD", 2)):
-        t = re.search(r"static const char \*const " + table + r"\[IN_ACTION_COUNT\] = \{(.*?)\};", inp, re.S)
-        if not t:
-            bad.append(f"input.c: default {table} table not found"); continue
+        t = defaults_table(inp, table)
+        if t is None:
+            bad.append(f"input.c: default {table} table not found, or it has a preprocessor line"); continue
         for act, kb, pad in BINDINGS:
-            if (kb if col == 1 else pad) and not bound(t.group(1), act):
+            if (kb if col == 1 else pad) and not bound(t, act):
                 bad.append(f"input.c: {act} has no default {'keyboard key' if col == 1 else 'controller button'}")
     for b in bad:
         print("ui_menu_check:", b, file=sys.stderr)

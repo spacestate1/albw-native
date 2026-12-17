@@ -83,7 +83,7 @@ these forms before it reads `menu.c`.
 | File | Resume, Save state, Load state, Game language, Reset game, Quit |
 | Display | Resolution, Widescreen, Brightness, UI scale |
 | Screens | Single-screen, Layout preset; Android: On-screen controls, Second screen |
-| Controls | Volume, Controls, Reset bindings |
+| Controls | Volume, Target device (Keyboard / Controller: the device Reset bindings acts on), Reload input.cfg, Reset bindings |
 | Support | Check for updates, Bug report, Version |
 
 ## 4. Default bindings (automated: `ui_menu_check.py`)
