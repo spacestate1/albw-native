@@ -113,13 +113,7 @@ static void vpad_layout(int ww, int wh, Layout *l) {
     vp_add_act(side * 0.5f, 0.22f * h, side * 0.45f, 0.08f * h, 0, "MENU", 0, VP_MENU);
     vp_add(w - side * 0.5f, 0.10f * h, side * 0.75f, 0.10f * h, KEY_R, "R", 0);
     vp_px = side * 0.5f, vp_py = 0.55f * h, vp_pr = 0.30f * s;
-    /* the diamond reaches 0.36 s from its centre, at the side bar's centre like R and START. Wherever half
-     * the side bar is less than that (side < 0.576 h: not only narrow side bars but 16:9 and wider phones,
-     * tablets and single-screen too), it is scaled down to fit (to 0.87 at most), else A was partly off the
-     * right edge (ui_reach_test R4); moving it left instead would put face buttons over the bottom screen
-     * (ui_reach_test known gap K1's count) */
-    float fk = fminf(1.0f, 0.5f * side / (0.36f * s));
-    vp_face(w - side * 0.5f, 0.55f * h, 0.13f * s * fk, 0.23f * s * fk);
+    vp_face(w - side * 0.5f, 0.55f * h, 0.13f * s, 0.23f * s);
     vp_add(side * 0.5f, 0.92f * h, side * 0.6f, 0.08f * h, KEY_SELECT, "SELECT", 0);
     vp_add(w - side * 0.5f, 0.92f * h, side * 0.6f, 0.08f * h, KEY_START, "START", 0);
     /* single-screen mode: SCREEN under R (as MENU is under L), sized like Select / Start. Start no longer

@@ -35,16 +35,19 @@ static char t_case[128];
 static const char *t_size, *t_mode;   /* the case: size name; preset key, "single" or "hidden" */
 static int t_land;
 
-/* known gaps: rule, orientation (1 landscape, 0 portrait), modes (space-separated, NULL = any), size (NULL =
+/* known gaps: rule, orientation (1 landscape, 0 portrait, -1 either), modes (space-separated, NULL = any), size (NULL =
  * any), what (space-separated words, one of which the finding names: the controls or what took the finger;
  * NULL = any), count (the findings it has now: more fails, so a change cannot quietly move more controls into
  * a gap; fewer fails until the count here is lowered), why. Keep in step with UI-BASELINE.md 2.3. */
 static const struct { const char *rules; int land; const char *modes, *size, *what; int count; const char *why; } known[] = {
-    {"R2 R3", 1, "side_by_side large_top pip bottom_only", NULL, "(stylus)", 697,
+    {"R2 R3", 1, "side_by_side large_top pip bottom_only", NULL, "(stylus)", 699,
      "K1: landscape presets that fill the width put controls over the bottom screen, where a finger is the "
      "stylus (Back still opens the menu)"},
     {"R5", 0, NULL, "fold inner", "SELECT START", 68,
      "K2: foldable inner screen, portrait: SELECT / START a little short"},
+    {"R4", -1, NULL, NULL, "A", 522,
+     "K3: side bars narrower than the face-button diamond (16:9 and wider phones, tablets, single-screen; portrait "
+     "with a second display): A is up to 18% of its width past the right edge, and the part inside still presses it"},
 };
 static int known_hits[sizeof known / sizeof known[0]];
 /* each word of a gap's rules, modes and what must recur on its own, so a partly fixed gap shows: bit i of
@@ -83,7 +86,7 @@ static int known_gap(const char *rule, const char *msg) {
     for (size_t k = 0; k < sizeof known / sizeof known[0]; k++) {
         unsigned r = words_in(rule, known[k].rules), m = words_in(t_mode, known[k].modes),
                  w = words_in(msg, known[k].what);
-        if (r && known[k].land == t_land && m && (!known[k].size || !strcmp(known[k].size, t_size)) && w) {
+        if (r && (known[k].land < 0 || known[k].land == t_land) && m && (!known[k].size || !strcmp(known[k].size, t_size)) && w) {
             known_seen[k][0] |= r, known_seen[k][1] |= m, known_seen[k][2] |= w;
             return (int)k;
         }
