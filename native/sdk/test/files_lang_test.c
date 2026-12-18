@@ -1,5 +1,6 @@
 /* Translation files the player supplies (sdk/fs.c): which folder is used, and which files of the other release are
- * converted. A made-up RomFS; region_archive is a stand-in that refuses files starting with "BAD". No ROM needed.
+ * converted or checked. A made-up RomFS; region_archive and region_archive_check are stand-ins that refuse files starting
+ * with "BAD". No ROM needed.
  *   files_lang_test <scratch folder> */
 #define _GNU_SOURCE
 #include <SDL3/SDL.h>
@@ -23,6 +24,13 @@ uint8_t *region_archive(const uint8_t *f, size_t n, const uint8_t *r, size_t m, 
     memcpy(p, f, n);
     *o = n;
     return p;
+}
+
+/* stand-in for the SARC check: files starting with "BAD" are damaged */
+static int checked;
+const char *region_archive_check(const uint8_t *f, size_t n) {
+    checked++;
+    return n >= 3 && !memcmp(f, "BAD", 3) ? "damaged" : NULL;
 }
 
 static void put(uint8_t *p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i)); }
@@ -79,7 +87,7 @@ static void unmount(void) {
     vrom_free_extents(vrom.extents, vrom.n_extents);
     free(vrom.meta);
     memset(&vrom, 0, sizeof vrom);
-    converted = 0;
+    converted = checked = 0;
 }
 static void start(const char *scratch, const char *name) {
     unmount();
@@ -110,7 +118,13 @@ int main(int argc, char **argv) {
         assert(!files_lang_root(root, sizeof root, &convert) && !convert && strstr(root, luma[usa]));
         put_file("", other_en, "BAD");
         assert(!files_lang_root(root, sizeof root, &convert) && !convert && strstr(root, luma[usa]));
-        assert(!vrom_mount_locked() && vrom.n_extents == 2 && !converted);
+        assert(!vrom_mount_locked() && vrom.n_extents == 2 && !converted && checked == 2);
+
+        /* this ROM's own files are checked too: a damaged one (a bad download) refuses the whole translation, as a
+         * converted one does, rather than the game reading past it */
+        unmount();
+        put_file(luma[usa], own_en, "BAD");
+        assert(vrom_mount_locked() && !vrom.active);
 
         /* only the other release's: its region and English folders, and its French one is left alone */
         snprintf(name, sizeof name, "other%d", usa);
@@ -164,7 +178,10 @@ int main(int argc, char **argv) {
         assert(files_lang_root(root, sizeof root, &convert));
         put_file("", own_en, "text");
         assert(!files_lang_root(root, sizeof root, &convert) && !convert);
-        assert(!vrom_mount_locked() && vrom.n_extents == 1 && !converted);
+        assert(!vrom_mount_locked() && vrom.n_extents == 1 && !converted && checked == 1);
+        unmount();
+        put_font("", own, "");   /* an empty archive that is not required: refused too, not passed to the game */
+        assert(vrom_mount_locked() && !vrom.active);
         albw_files_lang = FILES_LANG_CHINESE;
 
         snprintf(name, sizeof name, "none%d", usa);

@@ -1,5 +1,6 @@
 /* A translated archive made for the other release gets this release's file hashes (sdk/region_sarc.c). Made-up archives,
- * no ROM needed. With arguments: region_sarc_test FILE ROM_FILE converts real ones (exit 1 = no fit). */
+ * no ROM needed. With arguments: region_sarc_test FILE ROM_FILE converts real ones (exit 1 = no fit), region_sarc_test FILE
+ * checks one (exit 1 = damaged). */
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,14 +13,17 @@ static void put32(uint8_t *p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = (
 static uint32_t get32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 static int cmp(const void *a, const void *b) { uint32_t x = get32(a), y = get32(b); return x < y ? -1 : x > y; }
 
-/* every file's data is one word: seed + its index in names */
-static uint8_t *make(const char *const *names, int n, uint32_t seed, size_t *size) {
-    uint8_t d[1024] = {0};
+/* A SARC as the game's own: header (version 0x100, the size), SFAT, an empty SFNT block, then every file's data, one
+ * word: seed + its index in names. Returns the decoded size; d holds 1024 bytes. */
+static size_t raw(const char *const *names, int n, uint32_t seed, uint8_t *d) {
+    memset(d, 0, 1024);
     memcpy(d, "SARC\x14\0\xFF\xFE", 8);
+    d[0x11] = 1;   /* version 0x100 */
     memcpy(d + 0x14, "SFAT\x0C", 5);
     d[0x1A] = (uint8_t)n;
     put32(d + 0x1C, 101);
-    uint32_t data = 0x20 + 16 * (uint32_t)n;
+    uint32_t sfnt = 0x20 + 16 * (uint32_t)n, data = sfnt + 8;
+    memcpy(d + sfnt, "SFNT\x08", 5);
     put32(d + 12, data);
     for (int i = 0; i < n; i++) {
         uint8_t *e = d + 0x20 + 16 * i;
@@ -29,7 +33,12 @@ static uint8_t *make(const char *const *names, int n, uint32_t seed, size_t *siz
         put32(d + data + 4 * i, seed + (uint32_t)i);
     }
     qsort(d + 0x20, (size_t)n, 16, cmp);
-    return yaz0_encode(d, data + 4 * (uint32_t)n, size);
+    put32(d + 8, data + 4 * (uint32_t)n);
+    return data + 4 * (uint32_t)n;
+}
+static uint8_t *make(const char *const *names, int n, uint32_t seed, size_t *size) {
+    uint8_t d[1024];
+    return yaz0_encode(d, (uint32_t)raw(names, n, seed, d), size);
 }
 static uint32_t find(const uint8_t *d, const char *name) {
     for (int i = 0; i < d[0x1A]; i++) {
@@ -51,6 +60,12 @@ static uint8_t *slurp(const char *p, size_t *n) {
 
 int main(int argc, char **argv) {
     size_t a, b, n = 0, m;
+    if (argc == 2) {   /* region_sarc_test FILE: is a real translated archive one the game can read */
+        uint8_t *x = slurp(argv[1], &a);
+        const char *why = region_archive_check(x, a);
+        if (why) fprintf(stderr, "%s: %s\n", argv[1], why);
+        return !!why;
+    }
     if (argc == 3) {
         uint8_t *x = slurp(argv[1], &a), *y = slurp(argv[2], &b), *o = region_archive(x, a, y, b, &n);
         if (!o) return 1;
@@ -77,6 +92,65 @@ int main(int argc, char **argv) {
     assert(!region_archive(x, a / 2, y, b, &n));  /* cut off */
     assert(!region_archive((const uint8_t *)"nothing", 7, y, b, &n));
     free(x); free(y); free(z);
+
+    /* damaged archives (a bad download, a broken tool): the game reads entry offsets without checking them, so they
+     * are refused here, on both paths: converted (region_archive) and used as they are (region_archive_check) */
+    uint8_t d[1024];
+    size_t dn = raw(eu, 4, 1, d);
+    assert(!sarc_check(d, dn));
+    y = make(us, 4, 5, &b);
+    x = make(eu, 4, 1, &a);
+    assert(!region_archive_check(x, a));
+    assert(region_archive_check(x, 0));                               /* an empty file */
+    assert(region_archive_check(x, a - 1));                           /* the Yaz0 stream cut off */
+    assert(region_archive_check(d, dn));                              /* not Yaz0-packed */
+    free(x);
+    static const struct { const char *what; uint32_t at, value; int u16; } damage[] = {
+        {"an entry ends past the data", 0x20 + 16 * 3 + 12, 0x1000, 0},
+        {"an entry starts after its end", 0x20 + 8, 0x100, 0},
+        {"the data offset past the end", 12, 0x1000, 0},
+        {"the data offset inside SFAT", 12, 0x20, 0},
+        {"no SFNT block", 0x20 + 16 * 4, 0, 0},
+        {"the size field is not the size", 8, 0x200, 0},
+        {"version 0", 0x10, 0, 1},
+        {"header size", 4, 0x10, 1},
+        {"SFAT header size", 0x18, 0x10, 1},
+        {"more files than the archive holds", 0x1A, 200, 1},
+        {"hashes out of order", 0x20, 0xFFFFFFFFu, 0},
+        {"a name in an empty name table", 0x20 + 4, 0x01000000u, 0},
+    };
+    for (size_t i = 0; i < sizeof damage / sizeof *damage; i++) {
+        uint8_t c[1024];
+        memcpy(c, d, sizeof c);
+        if (damage[i].u16) { c[damage[i].at] = (uint8_t)damage[i].value; c[damage[i].at + 1] = (uint8_t)(damage[i].value >> 8); }
+        else put32(c + damage[i].at, damage[i].value);
+        if (!sarc_check(c, dn)) { fprintf(stderr, "region_sarc_test: sarc_check accepts %s\n", damage[i].what); return 1; }
+        x = yaz0_encode(c, (uint32_t)dn, &a);
+        if (!region_archive_check(x, a)) { fprintf(stderr, "region_sarc_test: region_archive_check accepts %s\n", damage[i].what); return 1; }
+        if (region_archive(x, a, y, b, &n)) { fprintf(stderr, "region_sarc_test: region_archive converts %s\n", damage[i].what); return 1; }
+        free(x);
+    }
+    assert(sarc_check(d, dn - 1) && sarc_check(d, 0x27));            /* cut off */
+    /* with a 16-byte name table: a name inside it is fine, one past it or a collision index that steps back before the
+     * first entry is not */
+    uint32_t data = get32(d + 12);
+    memmove(d + data + 16, d + data, dn - data);
+    memset(d + data, 'a', 15); d[data + 15] = 0;
+    put32(d + 12, data + 16);
+    put32(d + 8, (uint32_t)(dn += 16));
+    assert(!sarc_check(d, dn));
+    put32(d + 0x20 + 4, 0x01000000u);
+    assert(!sarc_check(d, dn));
+    put32(d + 0x20 + 4, 0x01000004u);
+    assert(sarc_check(d, dn));
+    put32(d + 0x20 + 4, 0x02000000u);
+    assert(sarc_check(d, dn));
+    put32(d + 0x20 + 4, 0);
+    put32(d + 0x30, get32(d + 0x20));                                  /* two files with one hash ... */
+    assert(sarc_check(d, dn));
+    put32(d + 0x20 + 4, 0x01000000u); put32(d + 0x30 + 4, 0x02000000u); /* ... are fine when named */
+    assert(!sarc_check(d, dn));
+    free(y);
     puts("region_sarc_test: ok");
     return 0;
 }

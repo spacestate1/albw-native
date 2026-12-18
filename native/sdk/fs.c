@@ -588,6 +588,29 @@ static int convert_file(VromWalkCtx *ctx, uint8_t *e) {
     return 0;
 }
 
+/* An archive of a region folder in a files-language folder made for this release: the game trusts its offsets, so a
+ * damaged one (a bad download) is refused here, and with it the whole translation. 0 = added or no such file, -2 =
+ * reported, -1 = out of memory. */
+static int check_file(VromWalkCtx *ctx, uint8_t *e) {
+    struct stat st;
+    if (stat(ctx->host, &st) != 0) return 0;
+    uint8_t *file = NULL;
+    const char *why = st.st_size == 0 ? "the file is empty" : "not a regular file of at most 32 MB";
+    int fd = open(ctx->host, O_RDONLY | O_CLOEXEC);
+    if (fd >= 0 && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= 32 << 20) {
+        why = "unreadable";
+        if ((file = malloc((size_t)st.st_size)) && !read_exact(fd, file, (size_t)st.st_size, 0))
+            why = region_archive_check(file, (size_t)st.st_size);
+    }
+    if (fd >= 0) close(fd);
+    free(file);   /* read from the file as it is used, like the romfs override folder's: no copy kept in memory */
+    if (why) {
+        fs_warn("translation: '%s' is damaged (%s)", ctx->host, why);
+        return -2;
+    }
+    return vrom_add(ctx, e, ctx->rel, ctx->host, (uint64_t)st.st_size, NULL);
+}
+
 /* Arabic owns only the translated paths. Build all of them from the same
  * verified EU image, even if no loose-file directory exists. */
 static int translate_file(VromWalkCtx *ctx, uint8_t *e, size_t n) {
@@ -643,6 +666,10 @@ static int vrom_walk_locked(VromWalkCtx *ctx, uint32_t dir, size_t rel_len, int 
                             fs_warn("romfs override: skipping '%s' (host path too long)", ctx->rel);
                         } else if (ctx->convert && vrom_region_folder(ctx->rel) && len > 4 && !strcmp(ctx->rel + len - 4, ".szs")) {
                             int cr = convert_file(ctx, e);
+                            if (cr) return cr;
+                        } else if (albw_files_lang && vrom_region_folder(ctx->rel) == 1 && len > 4 &&
+                                   !strcmp(ctx->rel + len - 4, ".szs")) {
+                            int cr = check_file(ctx, e);
                             if (cr) return cr;
                         } else if (vrom_try_override_file(ctx, e, ctx->rel, ctx->host) != 0) {
                             ctx->rel[rel_len] = 0;
