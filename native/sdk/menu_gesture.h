@@ -1,0 +1,12 @@
+#pragma once
+#include <stdint.h>
+
+/* Single-screen mode's description popup (menu_control.c): the keys and the contact the player holds, and those the
+ * game must not see until let go. The player's hands, not game state: menu_gesture.c is kept out of save states
+ * (tools/gen_ssmap.py), so a load keeps a held key or contact the popup's until let go, and a key or contact the
+ * saved popup held cannot take a press made after the save. */
+typedef struct {
+    uint32_t keys, eaten;   /* as last held; presses the game must not see (KEY_TOUCH: the contact too) */
+} AlbwMenuHands;
+
+extern AlbwMenuHands albw_menu_hands;

@@ -15,6 +15,10 @@ if [[ $1 == 32 ]]; then
     objcopy --redefine-sym _ZN3Cls1fEi=switch_gate "$tmp/gate.o"
     extra=(-Idecomp/include -Wno-unused-parameter "$tmp/gate.o" "$d"/004/func_{00467900,0046776C}.c)
 fi
-clang "${flags[@]}" -std=gnu11 -no-pie native/sdk/{menu_control,hits}.c \
+# menu_control.o's statics in one section (ss_menu_control): the test saves and restores them as a save state does
+clang "${flags[@]}" -std=gnu11 -fno-zero-initialized-in-bss -c native/sdk/menu_control.c -o "$tmp/menu_control.o"
+if nm "$tmp/menu_control.o" | grep -qE ' [bBcC] '; then echo "menu_control.o: statics outside .data" >&2; exit 1; fi
+objcopy --rename-section .data=ss_menu_control "$tmp/menu_control.o"
+clang "${flags[@]}" -std=gnu11 -no-pie "$tmp/menu_control.o" native/sdk/{menu_gesture,hits}.c \
     native/sdk/test/menu_control_test.c "$tmp/stick.o" "${extra[@]}" -lm -o "$tmp/test"
 "$tmp/test"

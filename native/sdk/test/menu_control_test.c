@@ -692,6 +692,60 @@ static void gear_info_moved_on(void)
     rv_teardown();
 }
 
+/* A save state: menu_control.o's statics are saved and restored with the game (tools/gen_ssmap.py saves every
+ * sdk object but the host-side ones). menu_control_test.sh gathers them in one section. */
+extern char __start_ss_menu_control[], __stop_ss_menu_control[];
+static char ss_state[4096];
+static void ss_save(void)
+{
+    size_t n = __stop_ss_menu_control - __start_ss_menu_control;
+    assert(n && n <= sizeof ss_state);
+    memcpy(ss_state, __start_ss_menu_control, n);
+}
+static void ss_load(void)
+{
+    memcpy(__start_ss_menu_control, ss_state, __stop_ss_menu_control - __start_ss_menu_control);
+}
+
+/* A load (F7) while the popup holds a key or a contact the player has not let go: still the popup's until let go,
+ * whatever the loaded state had. The other way round, one the saved state's popup held does not take a fresh
+ * press after the load (#173 review round 2, N3). */
+static void info_load(void)
+{
+    rv_setup();
+    rv_open_items();
+    rv_window[13] = rv_window[14] = 3;                  /* the selected item's description */
+    ss_read(0,0,1,1);
+    ss_save();                                          /* Items, no popup, nothing held */
+    assert(ss_read(KEY_Y,0,1,1) == 0 && albw_menu_info_open());
+    ss_read(0,0,1,1);
+    assert(ss_read(0,1,1,1) == 0 && !input.touch && !albw_menu_info_open());   /* a click puts it away */
+    ss_load();                                          /* the button still held */
+    assert(ss_read(0,1,1,1) == 0 && !input.touch);
+    assert(ss_read(0,1,1,1) == 0 && !input.touch);
+    assert(ss_read(0,0,1,1) == 0);                      /* let go */
+    assert(ss_read(0,1,1,1) == KEY_TOUCH && input.touch);   /* the next is the page's */
+    ss_read(0,0,1,1);
+    /* Y held across the load: not a new press in the loaded state (no popup), and not the game's */
+    assert(ss_read(KEY_Y,0,1,1) == 0 && albw_menu_info_open());
+    ss_load();
+    assert(ss_read(KEY_Y,0,1,1) == 0 && !albw_menu_info_open());
+    assert(ss_read(0,0,1,1) == 0);
+    /* saved while the popup held a contact, loaded while a fresh one is on the page: that one stays the page's */
+    assert(ss_read(KEY_Y,0,1,1) == 0 && albw_menu_info_open());
+    ss_read(0,0,1,1);
+    assert(ss_read(0,1,1,1) == 0 && !input.touch && !albw_menu_info_open());
+    ss_save();
+    ss_read(0,0,1,1);                                   /* let go */
+    assert(ss_read(0,1,1,1) == KEY_TOUCH && input.touch);   /* a new contact, the page's */
+    ss_load();
+    assert(ss_read(0,1,1,1) == KEY_TOUCH && input.touch);
+    assert(ss_read(0,0,1,1) == 0);
+    rv_window[13] = rv_window[14] = 0;
+    rv_close();
+    rv_teardown();
+}
+
 /* L or R on Items while a contact is held: the closing Bs wait for it to be let go, and all 8 can pass. The page
  * turn is then given up with them; a later close by the game (or a tab) must not turn the page after all
  * (#173 review F6). */
@@ -1299,6 +1353,7 @@ int main(void)
     gear_unowned_info();
     info_mode_switch();
     info_touch();
+    info_load();
     gear_info_keys();
     gear_info_moved_on();
     closing_spent(KEY_L);
