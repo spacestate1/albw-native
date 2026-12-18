@@ -619,6 +619,27 @@ static void info_touch(void)
     rv_teardown();
 }
 
+/* Gear: B pressed with Y (or A) is the request's too, as before the contact joined the popup's keys: only the key
+ * sent for the player reaches the game, never a B that would close the page under it (#173 review round 2, N4). */
+static void gear_info_keys(void)
+{
+    rv_setup();
+    rv_open_items();
+    root[120] = 3;
+    W(rv_gear_body,0x130) = 2;
+    rv_window[13] = rv_window[14] = 3;
+    assert(ss_read(KEY_Y|KEY_B,0,1,1) == KEY_A);
+    assert(ss_read(KEY_Y|KEY_B,0,1,1) == 0);
+    ss_read(0,0,1,1);
+    assert(albw_menu_info_open());
+    assert(ss_read(KEY_B,0,1,1) == 0 && !albw_menu_info_open());
+    ss_read(0,0,1,1);
+    rv_window[13] = rv_window[14] = 0;
+    root[120] = 4;
+    rv_close();
+    rv_teardown();
+}
+
 /* L or R on Items while a contact is held: the closing Bs wait for it to be let go, and all 8 can pass. The page
  * turn is then given up with them; a later close by the game (or a tab) must not turn the page after all
  * (#173 review F6). */
@@ -1226,6 +1247,7 @@ int main(void)
     gear_unowned_info();
     info_mode_switch();
     info_touch();
+    gear_info_keys();
     closing_spent(KEY_L);
     closing_spent(KEY_R);
     page_cycle();

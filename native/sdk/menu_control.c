@@ -502,7 +502,7 @@ void albw_menu_info_key(PlatInput *p, int on)
         info.open = 0;
         info.eaten |= pressed;
     } else if (page == ALBW_PAGE_GEAR && (pressed & (KEY_A | KEY_Y))) {
-        show_gear_info(pressed & (KEY_A | KEY_Y));
+        show_gear_info(pressed & ~KEY_TOUCH);   /* a B with it too; a contact stays the page's (no popup yet) */
     } else if (pressed & KEY_Y) {
         info.open = description_up();   /* an empty slot has none */
         info.eaten |= KEY_Y;
