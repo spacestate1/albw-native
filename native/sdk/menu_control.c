@@ -443,10 +443,10 @@ int albw_menu_page(void)
     return state == ITEMS ? ALBW_PAGE_ITEMS : state == GEAR ? ALBW_PAGE_GEAR : ALBW_PAGE_MAP;
 }
 
-/* Single-screen mode: Y shows the selected item's description; Y, A or B puts it away. */
+/* Single-screen mode: Y shows the selected item's description; Y, A, B or a new touch puts it away. */
 static struct {
     int open;
-    uint32_t keys, eaten;   /* as last held; presses the game must not see */
+    uint32_t keys, eaten;   /* as last held; presses the game must not see (KEY_TOUCH: the contact too) */
     uint32_t send;          /* a key pressed for the player, until the game has read it */
     uint32_t send_read;     /* albw_input_reads when it was pressed */
     int check;              /* Gear: open only if the game shows a description for that key */
@@ -485,10 +485,12 @@ static void show_gear_info(uint32_t pressed)
 }
 
 /* on: single-screen mode. Runs on every poll (not in a replay), so that off closes the popup, and a key the popup
- * took stays its own until let go. */
+ * took stays its own until let go. A contact (mouse, or the stylus finger on Android) is a key here: the popup
+ * covers most of the page, so a touch while it is up must not reach the page under it. A new one puts it away;
+ * one already held when it comes up leaves it up. Either is the popup's until let go. */
 void albw_menu_info_key(PlatInput *p, int on)
 {
-    uint32_t held = p->held & (KEY_A | KEY_B | KEY_Y);
+    uint32_t held = p->held & (KEY_A | KEY_B | KEY_Y | KEY_TOUCH);
     uint32_t pressed = held & ~info.keys;
     int page = on ? albw_menu_page() : ALBW_PAGE_NONE;
     info.keys = held;
@@ -499,14 +501,16 @@ void albw_menu_info_key(PlatInput *p, int on)
         info.open = 0;
         info.eaten |= pressed;
     } else if (page == ALBW_PAGE_GEAR && (pressed & (KEY_A | KEY_Y))) {
-        show_gear_info(pressed);
+        show_gear_info(pressed & (KEY_A | KEY_Y));
     } else if (pressed & KEY_Y) {
         info.open = description_up();   /* an empty slot has none */
         info.eaten |= KEY_Y;
     } else if (pressed) {
         info.open = 0;
     }
+    if (albw_menu_info_open()) info.eaten |= held & KEY_TOUCH;
     p->held &= ~info.eaten;
+    if (info.eaten & KEY_TOUCH) p->touch = 0;
     if (info.send_read != albw_input_reads) info.send = 0;
     /* A piece not found yet has no description (00463E98 hides it): no popup then, nor for a later one. */
     if (info.check && !info.send) {
