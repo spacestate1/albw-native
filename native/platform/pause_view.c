@@ -25,6 +25,13 @@ static void pause_view_update(int menu_open) {
     if (!menu_open) g_backdrop_ready = 0;   /* kept while a message hides it */
 }
 
+/* A save state was loaded (plat_ss_reset_ui): the next composite runs before the next poll, so the page polled
+ * before the load must not be drawn over the loaded game. */
+static void pause_view_reset(void) {
+    memset(&g_pause, 0, sizeof g_pause);
+    g_backdrop_ready = 0;
+}
+
 static void backdrop_resize(int w, int h) {
     if (g_backdrop.w == w && g_backdrop.h == h) return;
     if (g_backdrop.fbo) {
@@ -53,6 +60,9 @@ static void backdrop_take(void) {
  * framebuffer, viewport and uniforms. */
 static __attribute__((noinline)) Target *pause_backdrop(void) {
     if (!g_pause.page) return NULL;
+    /* After a load the top screen holds the old scene or present_now's fill colour until the loaded game shows a
+     * frame: no still of that (qol_plat.c: no slot picture either). */
+    if (!g_backdrop_ready && !albw_gfx_screens_shown()) return NULL;
     if (!g_backdrop_ready) backdrop_take();
     return &g_backdrop;
 }

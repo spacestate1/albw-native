@@ -818,6 +818,10 @@ EOF
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -I"$TMP" \
             native/platform/test/ss_flip_test.c -o "$TMP/ss_flip_test$m" || return 1
         "$TMP/ss_flip_test$m" || return 1
+        # single-screen Items / Gear / map (pause_view.c, #173): the still behind the menu, X help, save-state load
+        clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror \
+            native/platform/test/pause_view_test.c -o "$TMP/pause_view_test$m" || return 1
+        "$TMP/pause_view_test$m" || return 1
         # Android on-screen controls: the SCREEN button of single-screen landscape (PR #133 A3), run through
         # the real vpad.c layout / hit / event code, layout.c and ss_screen_flips (no SDL needed)
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -Wno-unused-function -Inative/platform -I"$TMP" \
