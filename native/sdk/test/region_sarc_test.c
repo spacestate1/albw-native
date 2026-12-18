@@ -36,6 +36,20 @@ static size_t raw(const char *const *names, int n, uint32_t seed, uint8_t *d) {
     put32(d + 8, data + 4 * (uint32_t)n);
     return data + 4 * (uint32_t)n;
 }
+/* a 16-byte name table ("aaa...a\0") between SFNT and the data, for named entries; returns the new size */
+static size_t add_names(uint8_t *d, size_t dn) {
+    uint32_t data = get32(d + 12);
+    memmove(d + data + 16, d + data, dn - data);
+    memset(d + data, 'a', 15);
+    d[data + 15] = 0;
+    put32(d + 12, data + 16);
+    put32(d + 8, (uint32_t)(dn + 16));
+    return dn + 16;
+}
+static uint8_t *entry(uint8_t *d, const char *name) {
+    for (int i = 0; i < d[0x1A]; i++) if (get32(d + 0x20 + 16 * i) == hash(name)) return d + 0x20 + 16 * i;
+    return NULL;
+}
 static uint8_t *make(const char *const *names, int n, uint32_t seed, size_t *size) {
     uint8_t d[1024];
     return yaz0_encode(d, (uint32_t)raw(names, n, seed, d), size);
@@ -133,11 +147,7 @@ int main(int argc, char **argv) {
     assert(sarc_check(d, dn - 1) && sarc_check(d, 0x27));            /* cut off */
     /* with a 16-byte name table: a name inside it is fine, one past it or a collision index that steps back before the
      * first entry is not */
-    uint32_t data = get32(d + 12);
-    memmove(d + data + 16, d + data, dn - data);
-    memset(d + data, 'a', 15); d[data + 15] = 0;
-    put32(d + 12, data + 16);
-    put32(d + 8, (uint32_t)(dn += 16));
+    dn = add_names(d, dn);
     assert(!sarc_check(d, dn));
     put32(d + 0x20 + 4, 0x01000000u);
     assert(!sarc_check(d, dn));
@@ -150,6 +160,25 @@ int main(int argc, char **argv) {
     assert(sarc_check(d, dn));
     put32(d + 0x20 + 4, 0x01000000u); put32(d + 0x30 + 4, 0x02000000u); /* ... are fine when named */
     assert(!sarc_check(d, dn));
+
+    /* a named file whose path starts with the folder name: the game compares that name, which still says EU/ after
+     * the hash says US/, so its lookup would fail. Refused (the translation falls back to English). A named file the
+     * conversion leaves alone is fine. */
+    for (int dir = 0; dir < 2; dir++) {
+        const char *const *from = dir ? us : eu, *const *to = dir ? eu : us;
+        uint8_t *z2 = make(to, 4, 5, &m);
+        dn = add_names(d, raw(from, 4, 1, d));
+        put32(entry(d, from[3]) + 4, 0x01000000u);   /* World/Common.byaml */
+        x = yaz0_encode(d, (uint32_t)dn, &a);
+        uint8_t *o = region_archive(x, a, z2, m, &n);
+        assert(o);
+        free(o); free(x);
+        put32(entry(d, from[1]) + 4, 0x01000000u);   /* EU_English/Message/Npc.msbt */
+        x = yaz0_encode(d, (uint32_t)dn, &a);
+        assert(!sarc_check(d, dn));
+        if (region_archive(x, a, z2, m, &n)) { fprintf(stderr, "region_sarc_test: region_archive converts a named %s file\n", dir ? "US/" : "EU/"); return 1; }
+        free(x); free(z2);
+    }
     free(y);
     puts("region_sarc_test: ok");
     return 0;

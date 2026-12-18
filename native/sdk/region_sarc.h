@@ -5,7 +5,8 @@
 
 /* The archives of the EU/ and US/ folders hold the same files, stored by the hash of their path, which begins with the
  * folder name. file: a translated .szs of one release; rom: the same archive from the player's ROM of the other one.
- * Returns file with the hashes rom uses (malloc, Yaz0), or NULL when a name has no counterpart in rom. */
+ * Returns file with the hashes rom uses (malloc, Yaz0), or NULL when a name has no counterpart in rom, a file whose
+ * hash changes is named (SFNT), or file is damaged (sarc_check). */
 uint8_t *region_archive(const uint8_t *file, size_t n, const uint8_t *rom, size_t rom_n, size_t *out_n);
 
 /* NULL = d (n bytes, decoded) is a SARC the game can read, else what is wrong: the header, SFAT and SFNT blocks are

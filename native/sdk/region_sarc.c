@@ -4,7 +4,8 @@
  * entries { u32 hash, u32 name, u32 start, u32 end } in ascending hash order (the game searches by halves).
  * hash = fold of h * multiplier + character, so changing "EU" to "US" at the start of an n-character path adds
  * ('U'-'E') * m^(n-1) + ('S'-'U') * m^(n-2). The paths are not stored, only their hashes: the length is the one whose
- * result exists in the other release's archive. */
+ * result exists in the other release's archive. Named files (SFNT) are refused: the game compares a named file's stored
+ * path too, and that would still begin with the other folder name. Neither supported translation names its files. */
 #include "region_sarc.h"
 #include "../assets/yaz0.h"
 #include <stdlib.h>
@@ -67,6 +68,7 @@ static int convert(uint8_t *d, size_t n, const uint8_t *ref, size_t ref_n) {
         uint8_t *e = d + 0x20 + 16 * i;
         uint32_t h = get32(e), found = h, power = 1;
         if (has_hash(ref, refs, h)) continue;   /* a path without the folder name: the same in both */
+        if (get32(e + 4)) return -1;   /* named: the game also compares the stored name, which keeps the old folder */
         int hits = 0;
         for (int len = 2; len <= MAX_PATH_CHARS; len++, power *= mul) {   /* power = mul^(len-2) */
             uint32_t delta = power * mul * ('U' - 'E') - power * ('U' - 'S');
