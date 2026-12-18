@@ -223,6 +223,32 @@ int main(int argc, char **argv) {
     assert(sarc_check(d, dn));
     put32(d + 0x20 + 4, 0x01000000u); put32(d + 0x30 + 4, 0x02000000u); /* ... are fine when named */
     assert(!sarc_check(d, dn));
+    /* ... with their one-based places among the files of that hash: the game's lookup (003FDB08) steps back from the
+     * file its search found by that index and compares names forward from there, so any other index skips a file or
+     * starts in another hash's files. A name runs to its NUL, which must come before the data (003FDC34 copies it). */
+    uint32_t names = get32(d + 12) - 16;
+    static const struct { const char *what; uint32_t first, second, third; int nul; } named[] = {
+        {"one-based collision indices", 0x01000000u, 0x02000000u, 0x01000003u, 1},
+        {"two files of one hash, both index 1", 0x01000000u, 0x01000000u, 0, 0},
+        {"two files of one hash, the second index 0", 0x01000000u, 0x00000001u, 0, 0},
+        {"a file of its own hash, index 0", 0x01000000u, 0x02000000u, 0x00000001u, 0},
+        {"a file of its own hash, index 2", 0x01000000u, 0x02000000u, 0x02000000u, 0},
+        {"a name with no NUL before the data", 0x01000000u, 0x02000000u, 0x01000003u, -1},
+    };
+    wrong = 0;
+    for (size_t i = 0; i < sizeof named / sizeof *named; i++) {
+        put32(d + 0x20 + 4, named[i].first); put32(d + 0x30 + 4, named[i].second); put32(d + 0x40 + 4, named[i].third);
+        d[names + 15] = named[i].nul < 0 ? 'a' : 0;
+        x = yaz0_encode(d, (uint32_t)dn, &a);
+        if ((sarc_check(d, dn) == NULL) != (named[i].nul > 0) || (region_archive_check(x, a) == NULL) != (named[i].nul > 0)) {
+            fprintf(stderr, "region_sarc_test: %s %s\n", named[i].nul > 0 ? "refuses" : "accepts", named[i].what);
+            wrong++;
+        }
+        free(x);
+    }
+    if (wrong) return 1;
+    put32(d + 0x40 + 4, 0);
+    d[names + 15] = 0;
 
     /* a named file whose path starts with the folder name: the game compares that name, which still says EU/ after
      * the hash says US/, so its lookup would fail. Refused (the translation falls back to English). A named file the

@@ -27,8 +27,9 @@ static uint32_t sarc_files(const uint8_t *d, size_t n) {
 static uint32_t get16(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8; }
 
 /* the layout of the game's own archives (every SARC in the ROM passes): SFNT { "SFNT", u16 8, u16 0 } follows SFAT, then
- * the names, then the files' data from the header's data offset. An entry's name field is 0, or (collision index << 24)
- * | name offset / 4: the game steps back by the index from the entry its search found and compares names. */
+ * the names (each ending in a NUL), then the files' data from the header's data offset. An entry's name field is 0, or
+ * (collision index << 24) | name offset / 4, the index being the entry's one-based place among the entries with its hash:
+ * the game steps back by the index from the entry its search found and compares names. */
 const char *sarc_check(const uint8_t *d, size_t n) {
     if (n < 0x28 || memcmp(d, "SARC", 4) || get16(d + 4) != 0x14 || d[6] != 0xFF || d[7] != 0xFE) return "not a SARC archive";
     if (get32(d + 8) != n) return "its size field is not its size";
@@ -39,11 +40,16 @@ const char *sarc_check(const uint8_t *d, size_t n) {
     size_t sfnt = 0x20 + 16 * (size_t)count, data = get32(d + 12);
     if (sfnt + 8 > n || memcmp(d + sfnt, "SFNT", 4) || get16(d + sfnt + 4) != 8) return "no SFNT block";
     if (data < sfnt + 8 || data > n) return "its data offset is outside the archive";
-    for (uint32_t i = 0; i < count; i++) {
+    for (uint32_t i = 0, group = 0; i < count; i++) {
         const uint8_t *e = d + 0x20 + 16 * i;
         uint32_t name = get32(e + 4), start = get32(e + 8), end = get32(e + 12);
         if (start > end || end > n - data) return "a file's data lies outside the archive";
-        if (name && ((size_t)(name & 0xFFFFFF) * 4 >= data - sfnt - 8 || name >> 24 > i + 1)) return "a file's name lies outside the archive";
+        if (i && get32(e) != get32(e - 16)) group = i;   /* the first file with this hash */
+        size_t at = sfnt + 8 + (size_t)(name & 0xFFFFFF) * 4;
+        if (name && (at >= data || !memchr(d + at, 0, data - at))) return "a file's name lies outside the archive";
+        /* the game steps back from the file its search found by this index, then compares names forward: it must be the
+         * file's one-based place among the files with its hash */
+        if (name && name >> 24 != i - group + 1) return "a file's name has the wrong collision index";
         /* equal hashes only for named files (the game tells them apart by name) */
         if (i && (get32(e) < get32(e - 16) || (get32(e) == get32(e - 16) && (!name || !get32(e - 12)))))
             return "its files are out of order";
