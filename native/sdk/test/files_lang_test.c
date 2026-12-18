@@ -32,7 +32,8 @@ static uint32_t name16(uint8_t *p, const char *s) {
     return 2 * n;
 }
 
-/* level 3: the root with three folders, each holding LanguageBoot.szs (4 bytes) */
+/* level 3: the root with three folders: EU (or US) holding RegionBoot.szs, EU_English and EU_French each holding
+ * LanguageBoot.szs (4 bytes each) */
 static void make_romfs(const char *dir, const char *region) {
     static uint8_t b[0x1000];
     enum { DM = 0x40, FM = 0x200, DATA = 0x400 };
@@ -49,7 +50,7 @@ static void make_romfs(const char *dir, const char *region) {
         put(d + at + 4, i < 2 ? at + 0x38 : ~0u); put(d + at + 8, ~0u); put(d + at + 12, fat); put(d + at + 16, ~0u);
         put(d + at + 20, name16(d + at + 24, name));
         put(f + fat, at); put(f + fat + 4, ~0u); put(f + fat + 8, 16 * i); put(f + fat + 16, 4); put(f + fat + 24, ~0u);
-        put(f + fat + 28, name16(f + fat + 32, "LanguageBoot.szs"));
+        put(f + fat + 28, name16(f + fat + 32, i ? "LanguageBoot.szs" : "RegionBoot.szs"));
     }
     snprintf(p, sizeof p, "%s/romfs.bin", dir);
     FILE *o = fopen(p, "wb");
@@ -63,14 +64,17 @@ static void make_romfs(const char *dir, const char *region) {
 }
 
 static char base[PATH_MAX / 2];
-static void put_file(const char *sub, const char *folder, const char *text) {
+/* a file of the selected translation: <its folder><sub>/<folder>/<file>; "" = an empty file */
+static void put_in(const char *sub, const char *folder, const char *file, const char *text) {
     char p[PATH_MAX];
-    snprintf(p, sizeof p, "%s/albw-port/chinese%s/%s/LanguageBoot.szs", base, sub, folder);
+    snprintf(p, sizeof p, "%s/albw-port/%s%s/%s/%s", base, files_langs[albw_files_lang].dir, sub, folder, file);
     for (char *c = p + strlen(base) + 1; *c; c++)
         if (*c == '/') { *c = 0; mkdir(p, 0755); *c = '/'; }
     FILE *f = fopen(p, "w");
     assert(f && fputs(text, f) >= 0 && !fclose(f));
 }
+static void put_file(const char *sub, const char *folder, const char *text) { put_in(sub, folder, "LanguageBoot.szs", text); }
+static void put_font(const char *sub, const char *folder, const char *text) { put_in(sub, folder, "RegionBoot.szs", text); }
 static void unmount(void) {
     vrom_free_extents(vrom.extents, vrom.n_extents);
     free(vrom.meta);
@@ -100,17 +104,18 @@ int main(int argc, char **argv) {
         snprintf(name, sizeof name, "both%d", usa);
         start(argv[1], name);
         put_file(luma[!usa], other_en, "BAD");
+        put_font(luma[usa], own, "font");
         put_file(luma[usa], own_en, "text");
         convert = -1;
         assert(!files_lang_root(root, sizeof root, &convert) && !convert && strstr(root, luma[usa]));
         put_file("", other_en, "BAD");
         assert(!files_lang_root(root, sizeof root, &convert) && !convert && strstr(root, luma[usa]));
-        assert(!vrom_mount_locked() && vrom.n_extents == 1 && !converted);
+        assert(!vrom_mount_locked() && vrom.n_extents == 2 && !converted);
 
         /* only the other release's: its region and English folders, and its French one is left alone */
         snprintf(name, sizeof name, "other%d", usa);
         start(argv[1], name);
-        put_file("/romfs", other, "font");
+        put_font("/romfs", other, "font");
         put_file("/romfs", other_en, "text");
         put_file("/romfs", other_fr, "BAD");
         assert(!files_lang_root(root, sizeof root, &convert) && convert == 1);
@@ -118,8 +123,49 @@ int main(int argc, char **argv) {
 
         /* a translated file that does not fit: no half translation */
         unmount();
-        put_file("/romfs", other, "BAD");
+        put_font("/romfs", other, "BAD");
         assert(vrom_mount_locked() && !vrom.active);
+
+        /* Chinese without its font (RegionBoot.szs): the text would show over the stock font, which has no Chinese
+         * letters. Not used, and the reason names the missing file. */
+        snprintf(name, sizeof name, "nofont%d", usa);
+        start(argv[1], name);
+        put_file(luma[usa], own_en, "text");
+        const char *why = files_lang_root(root, sizeof root, &convert);
+        assert(why && strstr(why, "RegionBoot.szs"));
+        assert(vrom_mount_locked() && !vrom.active);
+
+        /* a complete install of the other release wins over an incomplete one of this ROM's */
+        snprintf(name, sizeof name, "pick%d", usa);
+        start(argv[1], name);
+        put_file(luma[usa], own_en, "text");
+        put_font("/romfs", other, "font");
+        put_file("/romfs", other_en, "text");
+        convert = -1;
+        assert(!files_lang_root(root, sizeof root, &convert) && convert == 1 && strstr(root, "/romfs") && !strstr(root, "luma"));
+
+        /* an empty LanguageBoot.szs (a failed copy or download) is not a translation */
+        snprintf(name, sizeof name, "empty%d", usa);
+        start(argv[1], name);
+        put_font("", own, "font");
+        put_file("", own_en, "");
+        why = files_lang_root(root, sizeof root, &convert);
+        assert(why && strstr(why, "LanguageBoot.szs"));
+        put_file("", own_en, "text");
+        put_font("", own, "");   /* and an empty font */
+        why = files_lang_root(root, sizeof root, &convert);
+        assert(why && strstr(why, "RegionBoot.szs"));
+
+        /* Portuguese keeps the stock font (it has every Portuguese letter): LanguageBoot.szs alone is complete */
+        albw_files_lang = FILES_LANG_PORTUGUESE;
+        snprintf(name, sizeof name, "pt%d", usa);
+        start(argv[1], name);
+        put_file("", own_en, "");
+        assert(files_lang_root(root, sizeof root, &convert));
+        put_file("", own_en, "text");
+        assert(!files_lang_root(root, sizeof root, &convert) && !convert);
+        assert(!vrom_mount_locked() && vrom.n_extents == 1 && !converted);
+        albw_files_lang = FILES_LANG_CHINESE;
 
         snprintf(name, sizeof name, "none%d", usa);
         start(argv[1], name);

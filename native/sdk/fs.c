@@ -703,10 +703,14 @@ static int vrom_walk_locked(VromWalkCtx *ctx, uint32_t dir, size_t rel_len, int 
 
 /* Translations the player supplies as files (they are not part of the port): they replace the English ones. They go in
  * $XDG_DATA_HOME/albw-port/<dir>: the folder with US_English / EU_English in it, or the download's "romfs" or "luma"
- * folder as it is. Either release's files work with either ROM (*convert). NULL = found (root set), else why not. */
-static const struct { const char *name, *dir; } files_langs[FILES_LANG_COUNT] = {
-    [FILES_LANG_PORTUGUESE] = {"Portuguese", "portuguese"},   /* JumpManClub Brasil, made for the USA ROM */
-    [FILES_LANG_CHINESE] = {"Chinese", "chinese"},            /* 3DS Hanhuaba & ACG Hanhuazu, for the EU ROM */
+ * folder as it is. Either release's files work with either ROM (*convert). A folder is used only when it holds every
+ * file in need[] (after "EU" or "US"), each a non-empty regular file: a partial copy falls back to English rather than
+ * mixing (Chinese text over the stock font, which has no Chinese letters). NULL = found (root set), else why not. */
+static const struct { const char *name, *dir, *need[2]; } files_langs[FILES_LANG_COUNT] = {
+    /* JumpManClub Brasil, made for the USA ROM; the stock font has every Portuguese letter */
+    [FILES_LANG_PORTUGUESE] = {"Portuguese", "portuguese", {"_English/LanguageBoot.szs"}},
+    /* 3DS Hanhuaba & ACG Hanhuazu, for the EU ROM; RegionBoot.szs holds its font */
+    [FILES_LANG_CHINESE] = {"Chinese", "chinese", {"_English/LanguageBoot.szs", "/RegionBoot.szs"}},
 };
 static const char *files_lang_root(char *root, size_t cap, int *convert) {
     const char *dir = files_langs[albw_files_lang].dir;
@@ -716,17 +720,35 @@ static const char *files_lang_root(char *root, size_t cap, int *convert) {
                         : snprintf(base, sizeof base, "%s/.local/share/albw-port/%s", home ? home : "", dir);
     if (r < 0 || (size_t)r >= sizeof base) return "the folder's path is too long";
     static const char *const sub[] = {"", "/romfs", "/luma/titles/00040000000EC300/romfs", "/luma/titles/00040000000EC400/romfs"};
+    static char why[96];
+    why[0] = 0;
     const size_t n = sizeof sub / sizeof *sub;
     for (size_t i = 0; i < 2 * n; i++) {
         int usa = i < n ? rom.usa : !rom.usa;   /* this ROM's own files first, wherever they are */
+        const char *region = usa ? "US" : "EU";
         char probe[PATH_MAX];
         struct stat st;
-        r = snprintf(probe, sizeof probe, "%s%s/%s_English/LanguageBoot.szs", base, sub[i % n], usa ? "US" : "EU");
-        if (r < 0 || (size_t)r >= sizeof probe || stat(probe, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        r = snprintf(probe, sizeof probe, "%s%s/%s_English", base, sub[i % n], region);
+        if (r < 0 || (size_t)r >= sizeof probe || stat(probe, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+        const char *missing = NULL;
+        for (size_t k = 0; k < sizeof files_langs[0].need / sizeof *files_langs[0].need && !missing; k++) {
+            const char *need = files_langs[albw_files_lang].need[k];
+            if (!need) break;
+            r = snprintf(probe, sizeof probe, "%s%s/%s%s", base, sub[i % n], region, need);
+            if (r < 0 || (size_t)r >= sizeof probe || stat(probe, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0)
+                missing = need;
+        }
+        if (missing) {
+            fprintf(stderr, "%s: not using %s%s: %s%s is missing or empty\n", files_langs[albw_files_lang].name, base,
+                    sub[i % n], region, missing);
+            if (!why[0]) snprintf(why, sizeof why, "%s%s is missing or empty", region, missing);
+            continue;
+        }
         *convert = usa != rom.usa;
         r = snprintf(root, cap, "%s%s", base, sub[i % n]);
         return r < 0 || (size_t)r >= cap ? "the folder's path is too long" : NULL;
     }
+    if (why[0]) return why;
     fprintf(stderr, "%s: no US_English or EU_English folder with the translation in %s\n", files_langs[albw_files_lang].name, base);
     return "translation files not found";
 }
