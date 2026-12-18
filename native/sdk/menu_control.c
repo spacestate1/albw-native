@@ -479,7 +479,8 @@ static uint32_t gear_slot(void)
     return body ? WORD(body, 0x130) : 26;
 }
 
-/* In Gear, A makes the game show the description (native_page), and a direction selects the first piece. */
+/* In Gear, A makes the game show the description (native_page), and a direction selects the first piece. The keys
+ * pressed with it, and a contact, are the request's until let go. */
 static void show_gear_info(uint32_t pressed)
 {
     info.open = info.check = 1;
@@ -491,8 +492,10 @@ static void show_gear_info(uint32_t pressed)
 
 /* on: single-screen mode. Runs on every poll (not in a replay), so that off closes the popup, and a key the popup
  * took stays its own until let go. A contact (mouse, or the stylus finger on Android) is a key here: the popup
- * covers most of the page, so a touch while it is up must not reach the page under it. A new one puts it away;
- * one already held when it comes up leaves it up. Either is the popup's until let go. */
+ * covers most of the page, so a touch while it is up must not reach the page under it. A new one puts it away, and
+ * is the popup's until let go. Y does not bring it up over a contact the game has read: that one is on whatever it
+ * touched (002BFF00 holds the button pressed, 8), and taken away there it would be a release on it, a tap (0x10).
+ * One the game has not read yet, pressed with Y or in the same frame, is the popup's: Y wins. */
 void albw_menu_info_key(PlatInput *p, int on)
 {
     uint32_t held = p->held & (KEY_A | KEY_B | KEY_Y | KEY_TOUCH);
@@ -500,8 +503,8 @@ void albw_menu_info_key(PlatInput *p, int on)
     int page = on ? albw_menu_page() : ALBW_PAGE_NONE;
     albw_menu_hands.keys = held;
     albw_menu_hands.eaten &= held;
-    uint32_t was = albw_menu_hands.eaten;
     if (pressed & KEY_TOUCH) albw_menu_hands.touch_read = albw_input_reads;
+    int read = (held & ~albw_menu_hands.eaten & KEY_TOUCH) && albw_menu_hands.touch_read != albw_input_reads;
     if (info.send_read != albw_input_reads) info.send = 0;
     /* Gear: the popup is for the piece asked about, once the game has read the key. One not found yet has no
      * description (00463E98 hides it): no popup then. Nor for a description that comes up later, or for a piece the
@@ -520,34 +523,17 @@ void albw_menu_info_key(PlatInput *p, int on)
         info.open = 0;
         albw_menu_hands.eaten |= pressed;
     } else if (page == ALBW_PAGE_GEAR && (pressed & (KEY_A | KEY_Y))) {
-        show_gear_info(pressed & ~KEY_TOUCH);   /* a B with it too; a contact stays the page's (no popup yet) */
+        if (read) albw_menu_hands.eaten |= pressed;   /* nothing asked for; the keys are still not the game's */
+        else show_gear_info(pressed);
     } else if (pressed & KEY_Y) {
-        info.open = description_up();   /* an empty slot has none */
+        info.open = !read && description_up();   /* an empty slot has none */
         albw_menu_hands.eaten |= KEY_Y;
     } else if (pressed) {
         info.open = 0;
     }
     if (albw_menu_info_open()) albw_menu_hands.eaten |= held & KEY_TOUCH;
-    /* A contact the game has read is on whatever it touched (002BFF00 marks a button pressed, 8): taken away there,
-     * it would be a release on it, a tap (0x10). Move it off for one read first, as a stylus cancels a press (the
-     * game sets 0x20 and drops it), even if let go meanwhile; as albw_menu_input cancels an A press. */
-    if ((albw_menu_hands.eaten & ~was & KEY_TOUCH) && !(pressed & KEY_TOUCH) &&
-        albw_menu_hands.touch_read != albw_input_reads) {
-        albw_menu_hands.cancel = 1;
-        albw_menu_hands.cancel_read = albw_input_reads;
-        albw_menu_hands.cancel_x = p->touch_x < 160 ? 319 : 0;
-        albw_menu_hands.cancel_y = p->touch_y < 120 ? 239 : 0;
-    }
     p->held &= ~albw_menu_hands.eaten;
     if (albw_menu_hands.eaten & KEY_TOUCH) p->touch = 0;
-    if (albw_menu_hands.cancel && albw_menu_hands.cancel_read == albw_input_reads) {
-        p->touch = 1;
-        p->touch_x = albw_menu_hands.cancel_x;
-        p->touch_y = albw_menu_hands.cancel_y;
-        p->held |= KEY_TOUCH;
-    } else {
-        albw_menu_hands.cancel = 0;
-    }
     p->held |= info.send;
 }
 

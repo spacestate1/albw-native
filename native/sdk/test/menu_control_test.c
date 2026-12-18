@@ -89,9 +89,18 @@ uint32_t func_002BEEA8__decomp(uint32_t r, uint32_t b, uint32_t c, uint32_t d)
     return b + c + d;
 }
 uint32_t func_00438C78__decomp(uint32_t p) { return p; }
+/* buttons with the rectangle the game gives them (rh_*, below): x0, y0, x1, y1 on the bottom screen */
+enum { RH_CAP = 3 };
+static _Alignas(4) uint8_t rh_pane[RH_CAP][128];
+static float rh_rect[RH_CAP][4];
 int func_004077E4(uint32_t p, float *pt)
 {
     uint8_t *q = (uint8_t *)(uintptr_t)p;
+    for (int i = 0; i < RH_CAP; ++i) {
+        if (q != rh_pane[i]) continue;
+        float x = pt[0] + 160, y = 120 - pt[1];   /* 00166720's point: x - 160, 120 - y */
+        return x >= rh_rect[i][0] && x <= rh_rect[i][2] && y >= rh_rect[i][1] && y <= rh_rect[i][3];
+    }
     return pt[0] >= F(q,84)-12 && pt[0] <= F(q,84)+12 &&
            pt[1] >= F(q,100)-10 && pt[1] <= F(q,100)+10;
 }
@@ -557,19 +566,22 @@ static void info_touch(void)
     assert(ss_poll(0,0,1,1) == 0);
     assert(ss_read(0,0,1,1) == 0);
 
-    /* A contact held when the popup comes up: it stays up, and the contact is swallowed from then on, once the game
-     * has read it off what it touched (one read: info_touch_cancel) */
+    /* A contact the game has read, then Y: no popup over it (taking it away there would be a release on what it
+     * touched: info_touch_read), and Y is not the game's either. The contact stays the page's. */
     assert(ss_read(0,1,1,1) == KEY_TOUCH && input.touch);   /* on the page, no popup */
-    assert(ss_read(KEY_Y,1,1,1) == KEY_TOUCH && input.touch_x == 319 && albw_menu_info_open());
+    assert(ss_read(KEY_Y,1,1,1) == KEY_TOUCH && input.touch_x == 17 && !albw_menu_info_open());
     ss_x = 200, ss_y = 150;
-    assert(ss_read(0,1,1,1) == 0 && !input.touch && albw_menu_info_open());
+    assert(ss_read(KEY_Y,1,1,1) == KEY_TOUCH && input.touch_x == 200 && !albw_menu_info_open());
     ss_x = 17, ss_y = 19;
-    assert(ss_read(0,0,1,1) == 0 && albw_menu_info_open());   /* let go: still up */
-    assert(ss_read(0,1,1,1) == 0 && !input.touch && !albw_menu_info_open());   /* a new touch closes it */
+    assert(ss_read(KEY_Y,0,1,1) == 0 && !albw_menu_info_open());   /* let go; Y still held: still not the game's */
     ss_read(0,0,1,1);
-    /* ... and if Y closes the popup while that contact is held, it stays swallowed until let go */
-    assert(ss_read(0,1,1,1) == KEY_TOUCH);
-    assert(ss_read(KEY_Y,1,1,1) == KEY_TOUCH && input.touch_x == 319 && albw_menu_info_open());
+    assert(ss_read(KEY_Y,0,1,1) == 0 && albw_menu_info_open());    /* Y again: the popup */
+    ss_read(0,0,1,1);
+    assert(ss_read(KEY_B,0,1,1) == 0 && !albw_menu_info_open());
+    ss_read(0,0,1,1);
+    /* Y and a new contact in the same poll: Y wins, and the contact is the popup's until let go, even once Y has
+     * closed it */
+    assert(ss_read(KEY_Y,1,1,1) == 0 && !input.touch && albw_menu_info_open());
     ss_read(0,1,1,1);
     assert(ss_read(KEY_Y,1,1,1) == 0 && !input.touch && !albw_menu_info_open());
     assert(ss_read(0,1,1,1) == 0 && !input.touch);
@@ -598,14 +610,17 @@ static void info_touch(void)
     assert(ss_read(KEY_B,0,1,1) == KEY_B);              /* no popup: B is the menu's */
     ss_read(0,0,1,1);
 
-    /* Gear: Y with a touch on a piece not found yet: no popup, so the contact stays the page's */
+    /* Gear: Y with a new touch on a piece not found yet: Y wins (whether a description comes is not known yet), so the
+     * contact is the popup's until let go, though none comes up */
     rv_window[13] = rv_window[14] = 0;
     root[120] = 3;
     W(rv_gear_body,0x130) = 2;
-    assert(ss_read(KEY_Y,1,1,1) == (KEY_A | KEY_TOUCH) && input.touch);
-    assert(ss_read(KEY_Y,1,1,1) == KEY_TOUCH && input.touch);
-    for (int i = 0; i < 4; ++i) assert(ss_read(0,1,1,1) == KEY_TOUCH && input.touch);
+    assert(ss_read(KEY_Y,1,1,1) == KEY_A && !input.touch);
+    assert(ss_read(KEY_Y,1,1,1) == 0 && !input.touch);
+    for (int i = 0; i < 4; ++i) assert(ss_read(0,1,1,1) == 0 && !input.touch);
     assert(!albw_menu_info_open());
+    ss_read(0,0,1,1);
+    assert(ss_read(0,1,1,1) == KEY_TOUCH && input.touch);   /* the next is the page's */
     ss_read(0,0,1,1);
     /* one that has a description: the popup, and a tap puts it away */
     rv_window[13] = rv_window[14] = 3;
@@ -736,78 +751,129 @@ unsigned func_002BFF00(int *hit, int touching, int pressed, float *pt)
     return (*flags & 8) >> 3;
 }
 #endif
-static _Alignas(4) uint8_t hb_owner[32], hb_pane[128];
-static int hb[8], hb_touch, hb_taps;
-static void hb_setup(int x, int y)
+/* Buttons as the game has them, in the touch page's list (hits.c): a hit box is +0 owner, +4 pane, +8 count, +0x16
+ * flags, +24 its list node. rh_read is the game's read of the last poll: every box through 002BFF00 in list order, as
+ * 00166720 does (its point is x - 160, 120 - y; touching; a new contact), the first box that holds a press ending
+ * the walk. Taps (0x10) and dropped presses (0x20) are counted. */
+static _Alignas(4) uint8_t rh_box[RH_CAP][32], rh_owner[32];
+static int rh_n, rh_touch, rh_taps, rh_drops;
+static uint32_t rh_first, rh_offset;
+/* single-screen Items / Gear: Close, the bar along the bottom; an item (the one R3-1 slides onto) */
+static const float RH_CLOSE[4] = {0, 212, 320, 246}, RH_ITEM[4] = {136, 76, 184, 124};
+static void rh_setup(int n, const float *const rect[])
 {
-    memset(hb, 0, sizeof hb);
-    hb_touch = hb_taps = 0;
-    OPEN(hb_owner);
-    hb[0] = PTR(hb_owner);
-    hb[1] = PTR(hb_pane);
-    F(hb_pane,84) = x;
-    F(hb_pane,100) = y;
-    ((uint8_t *)hb)[0x16] = 0x40;
+    memset(rh_box, 0, sizeof rh_box);
+    OPEN(rh_owner);
+    rh_n = n;
+    rh_touch = input.touch != 0;
+    rh_taps = rh_drops = 0;
+    rh_first = W(root,92), rh_offset = W(root,100);
+    W(root,92) = PTR(rh_box[0]) + 24;
+    W(root,100) = 24;
+    for (int i = 0; i < n; ++i) {
+        W(rh_box[i],0) = PTR(rh_owner);
+        W(rh_box[i],4) = PTR(rh_pane[i]);
+        W(rh_box[i],28) = i == n - 1 ? PTR(root) + 88 : PTR(rh_box[i + 1]) + 24;
+        rh_box[i][0x16] = 0x40;
+        memcpy(rh_rect[i], rect[i], sizeof rh_rect[i]);
+    }
 }
-static int hb_pressed(void) { return ((uint8_t *)hb)[0x16] & 8; }
-/* ss_read, the game's read of the last poll going through the hit handler first */
-static uint32_t hb_read(uint32_t keys, int touch)
+static void rh_teardown(void)
 {
-    float pt[2] = {input.touch_x, input.touch_y};
+    W(root,92) = rh_first, W(root,100) = rh_offset;
+    rh_n = 0;
+}
+static int rh_pressed(int i) { return rh_box[i][0x16] & 8; }
+static uint32_t rh_read(uint32_t keys, int touch)
+{
+    float pt[2] = {input.touch_x - 160.0f, 120.0f - input.touch_y};
     int touching = input.touch != 0;
-    func_002BFF00(hb, touching, touching && !hb_touch, pt);
-    hb_touch = touching;
-    if (((uint8_t *)hb)[0x16] & 0x10) ++hb_taps;
+    for (int i = 0; i < rh_n; ++i) {
+        unsigned held = func_002BFF00((int *)rh_box[i], touching, touching && !rh_touch, pt);
+        rh_taps += (rh_box[i][0x16] & 0x10) != 0;
+        rh_drops += (rh_box[i][0x16] & 0x20) != 0;
+        if (held) break;
+    }
+    rh_touch = touching;
     return ss_read(keys, touch, 1, 1);
 }
 
-/* A finger (or the mouse button) held on an item the game has read it on, then Y: the popup takes the contact, and
- * taking it away there would be a release on the item, a tap. It is moved off the item for one read first, as a
- * stylus cancels a press, even when let go before that read; one the game has not read yet just goes. The same
- * when Gear's description comes up under a held finger (#173 review round 2, N1). */
-static void info_touch_cancel(void)
+/* Y while a contact the game has read is held (a finger, the stylus or the mouse button on the bottom screen): the
+ * game holds the button under it pressed, and the popup taking that contact away would be a release on it, a tap.
+ * So no popup then, and Y is not the game's either; the contact stays the page's, under the game's own rules. A
+ * contact the game has not read yet, pressed with Y or in the same frame: Y wins, and the contact is the popup's until
+ * let go, never seen by the game (#173 review round 3, R3-1: Close held, then moved onto an item in the poll the popup
+ * came up; any spot chosen to take it off Close for a read can be on Close, the bar along the whole bottom). */
+static void info_touch_read(void)
 {
+    const float *rects[] = {RH_CLOSE, RH_ITEM};
     rv_setup();
     rv_open_items();
     rv_window[13] = rv_window[14] = 3;                  /* the selected item's description */
-    for (int early = 0; early < 2; ++early) {           /* let go after the game's next read, then before it */
-        hb_setup(ss_x, ss_y);
-        assert(hb_read(0,1) == KEY_TOUCH);
-        hb_read(0,1);
-        assert(hb_pressed());                           /* pressed on the item */
-        assert(hb_read(KEY_Y,1) == KEY_TOUCH && input.touch && albw_menu_info_open());
-        assert(input.touch_x == 319 && input.touch_y == 239);   /* off it */
-        if (early) assert(ss_poll(0,0,1,1) == KEY_TOUCH && input.touch_x == 319);
-        else assert(hb_read(0,1) == 0 && !input.touch && !hb_pressed());   /* dropped */
-        for (int i = 0; i < 3; ++i) assert(hb_read(0,0) == 0);
-        assert(!hb_taps && !hb_pressed() && albw_menu_info_open());
-        assert(hb_read(KEY_B,0) == 0 && !albw_menu_info_open());
-        hb_read(0,0);
-    }
-    /* pressed and taken before the game read it: the game never sees it */
-    hb_setup(ss_x, ss_y);
-    assert(hb_read(0,1) == KEY_TOUCH);
+    rh_setup(2, rects);
+    ss_x = 160, ss_y = 226;                             /* on Close */
+    assert(rh_read(0,1) == KEY_TOUCH);
+    rh_read(0,1);
+    assert(rh_pressed(0));                              /* the game holds Close pressed */
+    ss_x = 160, ss_y = 100;                             /* moved onto the item, in the poll Y comes */
+    uint32_t got = rh_read(KEY_Y,1);
+    int x = input.touch_x, y = input.touch_y, up = albw_menu_info_open();
+    for (int i = 0; i < 3; ++i) rh_read(KEY_Y,1);
+    rh_read(0,0);                                       /* let go there */
+    rh_read(0,0);
+    assert(!rh_taps);                                   /* Close never acts, nor the item */
+    assert(got == KEY_TOUCH && x == 160 && y == 100 && !up);
+    assert(rh_drops == 1 && !rh_pressed(0) && !rh_pressed(1) && !albw_menu_info_open());
+    /* held on Close and let go there: the player's own tap on Close, as without the popup */
+    ss_x = 160, ss_y = 226;
+    rh_read(0,1);
+    rh_read(0,1);
+    assert(rh_read(KEY_Y,1) == KEY_TOUCH && !albw_menu_info_open());
+    rh_read(0,0);
+    rh_read(0,0);
+    assert(rh_taps == 1 && !albw_menu_info_open());
+    rh_taps = 0;
+    /* Y and a contact in the same poll: Y wins; the game never sees the contact */
+    assert(rh_read(KEY_Y,1) == 0 && !input.touch && albw_menu_info_open());
+    for (int i = 0; i < 3; ++i) assert(rh_read(0,1) == 0 && !input.touch);
+    assert(rh_read(0,0) == 0 && albw_menu_info_open());    /* let go: still up */
+    rh_read(0,0);
+    assert(rh_read(KEY_B,0) == 0 && !albw_menu_info_open());
+    rh_read(0,0);
+    /* pressed in the frame's first poll, Y in its second, before the game has read it: Y wins too */
+    assert(ss_poll(0,1,1,1) == KEY_TOUCH);
     assert(ss_poll(KEY_Y,1,1,1) == 0 && !input.touch && albw_menu_info_open());
-    for (int i = 0; i < 3; ++i) assert(hb_read(0,1) == 0 && !input.touch);
-    assert(hb_read(0,0) == 0 && !hb_touch && !hb_taps);
-    assert(hb_read(KEY_B,0) == 0 && !albw_menu_info_open());
-    hb_read(0,0);
-    /* Gear: Y on a piece with a finger held on it; its description comes up under the finger */
+    for (int i = 0; i < 3; ++i) assert(rh_read(0,1) == 0 && !input.touch);
+    rh_read(0,0);
+    assert(rh_read(KEY_B,0) == 0 && !albw_menu_info_open());
+    rh_read(0,0);
+    assert(!rh_taps && !rh_pressed(0) && !rh_touch);
+    /* Gear, a piece found (its description): Y (or A) over a contact the game has read asks for nothing */
     root[120] = 3;
     W(rv_gear_body,0x130) = 2;
+    rh_read(0,1);
+    rh_read(0,1);
+    assert(rh_pressed(0));
+    assert(rh_read(KEY_Y,1) == KEY_TOUCH && input.touch_x == 160 && input.touch_y == 226);   /* no A sent */
+    assert(rh_read(KEY_A|KEY_Y,1) == KEY_TOUCH && !albw_menu_info_open());
+    ss_x = 160, ss_y = 100;                             /* slid off Close */
+    rh_read(0,1);
+    rh_read(0,0);
+    rh_read(0,0);
+    assert(!rh_taps && !rh_pressed(0) && !albw_menu_info_open());
+    /* Gear: Y and a contact in the same poll: the request, and the contact the popup's; its description comes up */
     rv_window[13] = rv_window[14] = 0;
-    hb_setup(ss_x, ss_y);
-    hb_read(0,1);
-    hb_read(0,1);
-    assert(hb_pressed());
-    assert(hb_read(KEY_Y,1) == (KEY_A | KEY_TOUCH) && input.touch && input.touch_x == ss_x);   /* no popup yet */
+    ss_x = 160, ss_y = 226;
+    assert(rh_read(KEY_Y,1) == KEY_A && !input.touch);
     rv_window[13] = rv_window[14] = 3;                  /* the game describes it */
-    assert(hb_read(0,1) == KEY_TOUCH && input.touch_x == 319 && albw_menu_info_open());
-    for (int i = 0; i < 3; ++i) hb_read(0,1);
-    for (int i = 0; i < 2; ++i) assert(hb_read(0,0) == 0);
-    assert(!hb_taps && !hb_pressed() && albw_menu_info_open());
-    assert(hb_read(KEY_B,0) == 0 && !albw_menu_info_open());
-    hb_read(0,0);
+    assert(rh_read(0,1) == 0 && !input.touch && albw_menu_info_open());
+    rh_read(0,1);
+    rh_read(0,0);
+    assert(!rh_taps && !rh_pressed(0) && albw_menu_info_open());
+    assert(rh_read(KEY_B,0) == 0 && !albw_menu_info_open());
+    rh_read(0,0);
+    ss_x = 17, ss_y = 19;
+    rh_teardown();
     rv_window[13] = rv_window[14] = 0;
     root[120] = 4;
     rv_close();
@@ -1475,7 +1541,7 @@ int main(void)
     gear_unowned_info();
     info_mode_switch();
     info_touch();
-    info_touch_cancel();
+    info_touch_read();
     info_load();
     gear_info_keys();
     gear_info_moved_on();
