@@ -35,6 +35,7 @@ const char *sarc_check(const uint8_t *d, size_t n) {
     if (get16(d + 0x10) != 0x100) return "unknown SARC version";
     if (memcmp(d + 0x14, "SFAT", 4) || get16(d + 0x18) != 0xC) return "no SFAT block";
     uint32_t count = get16(d + 0x1A);
+    if (!count || count >= 0x4000) return "it has no files or too many";   /* the game's readers: 0 < count < 0x4000 */
     size_t sfnt = 0x20 + 16 * (size_t)count, data = get32(d + 12);
     if (sfnt + 8 > n || memcmp(d + sfnt, "SFNT", 4) || get16(d + sfnt + 4) != 8) return "no SFNT block";
     if (data < sfnt + 8 || data > n) return "its data offset is outside the archive";

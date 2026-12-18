@@ -62,6 +62,24 @@ static uint32_t find(const uint8_t *d, const char *name) {
     }
     return 0;
 }
+/* a SARC of count files, nameless and empty (hashes 0, 1, ...); malloc'd, *dn its size */
+static uint8_t *many(uint32_t count, size_t *dn) {
+    size_t sfnt = 0x20 + 16 * (size_t)count;
+    uint8_t *d = calloc(1, sfnt + 8);
+    assert(d);
+    memcpy(d, "SARC\x14\0\xFF\xFE", 8);
+    put32(d + 8, (uint32_t)(sfnt + 8));
+    put32(d + 12, (uint32_t)(sfnt + 8));
+    d[0x11] = 1;
+    memcpy(d + 0x14, "SFAT\x0C", 5);
+    d[0x1A] = (uint8_t)count;
+    d[0x1B] = (uint8_t)(count >> 8);
+    put32(d + 0x1C, 101);
+    for (uint32_t i = 0; i < count; i++) put32(d + 0x20 + 16 * i, i);
+    memcpy(d + sfnt, "SFNT\x08", 5);
+    *dn = sfnt + 8;
+    return d;
+}
 /* a Yaz0 stream for dn bytes of output: lits literal bytes of d, then one back-reference ref (2 or 3 bytes) */
 static uint8_t *yaz0_tail(const uint8_t *d, size_t dn, size_t lits, const uint8_t *ref, size_t ref_n, size_t *size) {
     uint8_t *s = calloc(1, 16 + lits + lits / 8 + 8), *p = s + 16, *group = NULL;
@@ -177,6 +195,19 @@ int main(int argc, char **argv) {
         free(x);
     }
     assert(sarc_check(d, dn - 1) && sarc_check(d, 0x27));            /* cut off */
+    /* the game reads an archive only when 0 < count < 0x4000 (003FD9B4, 00493408): other counts are refused here */
+    static const struct { uint32_t count; int ok; } counts[] = {{1, 1}, {0x3FFF, 1}, {0, 0}, {0x4000, 0}};
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof counts / sizeof *counts; i++) {
+        uint8_t *c = many(counts[i].count, &m);
+        x = yaz0_encode(c, (uint32_t)m, &a);
+        if ((sarc_check(c, m) == NULL) != counts[i].ok || (region_archive_check(x, a) == NULL) != counts[i].ok) {
+            fprintf(stderr, "region_sarc_test: %s %u files\n", counts[i].ok ? "refuses" : "accepts", counts[i].count);
+            wrong++;
+        }
+        free(x); free(c);
+    }
+    if (wrong) return 1;
     /* with a 16-byte name table: a name inside it is fine, one past it or a collision index that steps back before the
      * first entry is not */
     dn = add_names(d, dn);
