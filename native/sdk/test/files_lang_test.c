@@ -47,8 +47,9 @@ static uint32_t name16(uint8_t *p, const char *s) {
     return 2 * n;
 }
 
-/* level 3: the root with three folders: EU (or US) holding RegionBoot.szs, EU_English and EU_French each holding
- * LanguageBoot.szs (4 bytes each) */
+/* level 3: the root with three folders: EU (or US) holding RegionBoot.szs (rom_font), EU_English and EU_French each
+ * holding LanguageBoot.szs (4 bytes each) */
+static const char *rom_font = "RegionBoot.szs";
 static void make_romfs(const char *dir, const char *region) {
     static uint8_t b[0x1000];
     enum { DM = 0x40, FM = 0x200, DATA = 0x400 };
@@ -65,7 +66,7 @@ static void make_romfs(const char *dir, const char *region) {
         put(d + at + 4, i < 2 ? at + 0x38 : ~0u); put(d + at + 8, ~0u); put(d + at + 12, fat); put(d + at + 16, ~0u);
         put(d + at + 20, name16(d + at + 24, name));
         put(f + fat, at); put(f + fat + 4, ~0u); put(f + fat + 8, 16 * i); put(f + fat + 16, 4); put(f + fat + 24, ~0u);
-        put(f + fat + 28, name16(f + fat + 32, i ? "LanguageBoot.szs" : "RegionBoot.szs"));
+        put(f + fat + 28, name16(f + fat + 32, i ? "LanguageBoot.szs" : rom_font));
     }
     snprintf(p, sizeof p, "%s/romfs.bin", dir);
     FILE *o = fopen(p, "wb");
@@ -297,7 +298,8 @@ int main(int argc, char **argv) {
         assert(real && fputs("text", real) >= 0 && !fclose(real));
         put_font("", own, "font");
         link_in("", own_en, "LanguageBoot.szs", target);
-        assert(!files_lang_root(root, sizeof root, &convert) && !convert);
+        why = files_lang_root(root, sizeof root, &convert);   /* not a usable folder: the walk would not read the link */
+        assert(why && strstr(why, "LanguageBoot.szs"));
         why = vrom_mount_locked();
         assert(why && strstr(why, "LanguageBoot.szs") && !vrom.active);
         unmount();
@@ -308,6 +310,59 @@ int main(int argc, char **argv) {
         unmount();
         put_font("", own, "font");   /* the same files as regular ones mount */
         assert(!vrom_mount_locked() && vrom.n_extents == 2 && checked == 2);
+
+        /* a symbolic link in place of this ROM's region folder: the walk does not follow linked folders (lstat), so
+         * RegionBoot.szs in it would never be mounted, and the Chinese text would show over the stock font. The folder
+         * is not used, and the reason names the file. */
+        snprintf(name, sizeof name, "dirlink%d", usa);
+        start(argv[1], name);
+        char real_dir[PATH_MAX], linked[PATH_MAX];
+        snprintf(real_dir, sizeof real_dir, "%s/real", base);
+        mkdir(real_dir, 0755);
+        snprintf(target, sizeof target, "%s/RegionBoot.szs", real_dir);
+        real = fopen(target, "w");
+        assert(real && fputs("font", real) >= 0 && !fclose(real));
+        put_file("", own_en, "text");
+        snprintf(linked, sizeof linked, "%s/albw-port/%s/%s", base, files_langs[albw_files_lang].dir, own);
+        assert(!symlink(real_dir, linked));
+        why = files_lang_root(root, sizeof root, &convert);
+        assert(why && strstr(why, "RegionBoot.szs"));
+        why = vrom_mount_locked();
+        assert(why && strstr(why, "RegionBoot.szs") && !vrom.active);
+
+        /* ... nor does it hide a complete copy of the other release's files: that one is used (a linked file, too) */
+        snprintf(name, sizeof name, "alt%d", usa);
+        start(argv[1], name);
+        put_file(luma[usa], own_en, "text");
+        snprintf(linked, sizeof linked, "%s/albw-port/%s%s/%s", base, files_langs[albw_files_lang].dir, luma[usa], own);
+        assert(!symlink(real_dir, linked));
+        put_font("/romfs", other, "font");
+        put_file("/romfs", other_en, "text");
+        convert = -1;
+        assert(!files_lang_root(root, sizeof root, &convert) && convert == 1 && strstr(root, "/romfs") && !strstr(root, "luma"));
+        assert(!vrom_mount_locked() && vrom.n_extents == 2 && converted == 2);
+        unmount();
+        assert(!unlink(linked));
+        put_font(luma[usa], own, "font");
+        link_in(luma[usa], own_en, "LanguageBoot.szs", target);
+        convert = -1;
+        assert(!files_lang_root(root, sizeof root, &convert) && convert == 1 && strstr(root, "/romfs") && !strstr(root, "luma"));
+        assert(!vrom_mount_locked() && vrom.n_extents == 2 && converted == 2);
+
+        /* a required file that the walk did not mount after all (here: this ROM has no file of that name; or it went
+         * away between the folder's choice and the walk): refused rather than mounted without it */
+        snprintf(name, sizeof name, "unreg%d", usa);
+        start(argv[1], name);
+        rom_font = "RegionBoot.bin";
+        make_romfs(argv[1], own);
+        put_font("", own, "font");
+        put_file("", own_en, "text");
+        assert(!files_lang_root(root, sizeof root, &convert) && !convert);
+        why = vrom_mount_locked();
+        assert(why && strstr(why, "RegionBoot.szs") && !vrom.active);
+        unmount();
+        rom_font = "RegionBoot.szs";
+        make_romfs(argv[1], own);
 
         /* only the other release's: its region and English folders, and its French one is left alone */
         snprintf(name, sizeof name, "other%d", usa);

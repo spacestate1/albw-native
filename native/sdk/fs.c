@@ -419,6 +419,7 @@ typedef struct {
     size_t translated;
     uint64_t files;         /* fingerprint of the translation files mounted (vrom_files_mix), for save states */
     int convert;            /* the folder holds the other release's files (region_sarc.h) */
+    unsigned need_seen;     /* bit k: the translation's required file files_langs[].need[k] was mounted */
     char rel[PATH_MAX];
     char host[PATH_MAX];
     char name[512];
@@ -618,6 +619,8 @@ static int vrom_host_path(VromWalkCtx *ctx) {
     return r < 0 || (size_t)r >= sizeof ctx->host;
 }
 
+static void vrom_need_mark(VromWalkCtx *ctx);
+
 /* An archive of a region folder from the other release: 0 = added or no such file, -2 = reported. */
 static int convert_file(VromWalkCtx *ctx, uint8_t *e) {
     struct stat st;
@@ -646,6 +649,7 @@ static int convert_file(VromWalkCtx *ctx, uint8_t *e) {
         return -1;
     }
     vrom_files_mix(ctx, (uint64_t)st.st_size, content);
+    vrom_need_mark(ctx);
     return 0;
 }
 
@@ -683,6 +687,7 @@ static int check_file(VromWalkCtx *ctx, uint8_t *e) {
     }
     if (vrom_add(ctx, e, ctx->rel, ctx->host, (uint64_t)st.st_size, NULL)) return -1;
     vrom_files_mix(ctx, (uint64_t)st.st_size, content);
+    vrom_need_mark(ctx);
     return 0;
 }
 
@@ -806,14 +811,28 @@ static int vrom_walk_locked(VromWalkCtx *ctx, uint32_t dir, size_t rel_len, int 
 /* Translations the player supplies as files (they are not part of the port): they replace the English ones. They go in
  * $XDG_DATA_HOME/albw-port/<dir>: the folder with US_English / EU_English in it, or the download's "romfs" or "luma"
  * folder as it is. Either release's files work with either ROM (*convert). A folder is used only when it holds every
- * file in need[] (after "EU" or "US"), each a non-empty regular file: a partial copy falls back to English rather than
- * mixing (Chinese text over the stock font, which has no Chinese letters). NULL = found (root set), else why not. */
+ * file in need[] (after "EU" or "US"), each a non-empty regular file the walk will read: a partial copy falls back to
+ * English rather than mixing (Chinese text over the stock font, which has no Chinese letters). NULL = found (root set),
+ * else why not. */
 static const struct { const char *name, *dir, *need[2]; } files_langs[FILES_LANG_COUNT] = {
     /* JumpManClub Brasil, made for the USA ROM; the stock font has every Portuguese letter */
     [FILES_LANG_PORTUGUESE] = {"Portuguese", "portuguese", {"_English/LanguageBoot.szs"}},
     /* 3DS Hanhuaba & ACG Hanhuazu, for the EU ROM; RegionBoot.szs holds its font */
     [FILES_LANG_CHINESE] = {"Chinese", "chinese", {"_English/LanguageBoot.szs", "/RegionBoot.szs"}},
 };
+/* need[k] as this ROM's RomFS path ("EU_English/LanguageBoot.szs", "EU/RegionBoot.szs"), NULL past the list */
+static const char *files_need_rel(size_t k, char *rel, size_t cap) {
+    const char *need = k < sizeof files_langs[0].need / sizeof *files_langs[0].need ? files_langs[albw_files_lang].need[k] : NULL;
+    if (!need) return NULL;
+    snprintf(rel, cap, "%s%s", rom.usa ? "US" : "EU", need);
+    return rel;
+}
+static void vrom_need_mark(VromWalkCtx *ctx) {
+    char rel[64];
+    for (size_t k = 0; files_need_rel(k, rel, sizeof rel); k++)
+        if (!strcmp(ctx->rel, rel)) ctx->need_seen |= 1u << k;
+}
+
 static const char *files_lang_root(char *root, size_t cap, int *convert) {
     const char *dir = files_langs[albw_files_lang].dir;
     char base[PATH_MAX];
@@ -831,19 +850,25 @@ static const char *files_lang_root(char *root, size_t cap, int *convert) {
         char probe[PATH_MAX];
         struct stat st;
         r = snprintf(probe, sizeof probe, "%s%s/%s_English", base, sub[i % n], region);
-        if (r < 0 || (size_t)r >= sizeof probe || stat(probe, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+        if (r < 0 || (size_t)r >= sizeof probe || lstat(probe, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
         const char *missing = NULL;
         for (size_t k = 0; k < sizeof files_langs[0].need / sizeof *files_langs[0].need && !missing; k++) {
             const char *need = files_langs[albw_files_lang].need[k];
             if (!need) break;
+            /* as the walk reads it: its folder not through a link (lstat), and the file not through one either when
+             * it is this release's (check_file); the other release's is read through one (convert_file) */
+            int folder = (int)(strrchr(need, '/') - need);
+            r = snprintf(probe, sizeof probe, "%s%s/%s%.*s", base, sub[i % n], region, folder, need);
+            int ok = r >= 0 && (size_t)r < sizeof probe && !lstat(probe, &st) && S_ISDIR(st.st_mode);
             r = snprintf(probe, sizeof probe, "%s%s/%s%s", base, sub[i % n], region, need);
-            if (r < 0 || (size_t)r >= sizeof probe || stat(probe, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0)
+            if (!ok || r < 0 || (size_t)r >= sizeof probe || (usa == rom.usa ? lstat(probe, &st) : stat(probe, &st)) != 0 ||
+                !S_ISREG(st.st_mode) || st.st_size <= 0)
                 missing = need;
         }
         if (missing) {
-            fprintf(stderr, "%s: not using %s%s: %s%s is missing or empty\n", files_langs[albw_files_lang].name, base,
-                    sub[i % n], region, missing);
-            if (!why[0]) snprintf(why, sizeof why, "%s%s is missing or empty", region, missing);
+            fprintf(stderr, "%s: not using %s%s: %s%s is missing, empty or a link\n", files_langs[albw_files_lang].name,
+                    base, sub[i % n], region, missing);
+            if (!why[0]) snprintf(why, sizeof why, "%s%s is missing, empty or a link", region, missing);
             continue;
         }
         *convert = usa != rom.usa;
@@ -950,6 +975,15 @@ static const char * vrom_mount_locked(void) {
 
     vrom_refused[0] = 0;
     int rc = vrom_walk_locked(ctx, 0, 0, host, 0);
+    /* the translation's required files must be among those mounted: one the walk could not use (in a linked folder), or
+     * gone since files_lang_root chose the folder, would leave the Chinese text over the stock font */
+    char need[64];
+    for (size_t k = 0; !rc && albw_files_lang && files_need_rel(k, need, sizeof need); k++)
+        if (!(ctx->need_seen & 1u << k)) {
+            fs_warn("translation: %s was not mounted", need);
+            snprintf(vrom_refused, sizeof vrom_refused, "%s could not be used", need);
+            rc = -2;
+        }
     int missing = albw_arabic && ctx->translated != arabic_archive_count();
     free(ctx->dvis);
     free(ctx->fvis);
