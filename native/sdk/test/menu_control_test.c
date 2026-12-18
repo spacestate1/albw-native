@@ -872,6 +872,20 @@ static void info_touch_read(void)
     assert(!rh_taps && !rh_pressed(0) && albw_menu_info_open());
     assert(rh_read(KEY_B,0) == 0 && !albw_menu_info_open());
     rh_read(0,0);
+    /* Gear: a contact pressed in the frame's first poll, A or Y in its second, before the game has read it: the
+     * request's too, never seen by the game, so no tap on Close (#173 review round 4) */
+    for (int k = 0; k < 2; ++k) {
+        rv_window[13] = rv_window[14] = 0;              /* its description hidden */
+        assert(ss_poll(0,1,1,1) == KEY_TOUCH);
+        assert(ss_poll(k ? KEY_Y : KEY_A,1,1,1) == KEY_A && !input.touch);
+        rv_window[13] = rv_window[14] = 3;              /* the game describes it */
+        assert(rh_read(0,1) == 0 && !input.touch && albw_menu_info_open());
+        rh_read(0,1);
+        rh_read(0,0);
+        assert(!rh_taps && !rh_pressed(0) && albw_menu_info_open());
+        assert(rh_read(KEY_B,0) == 0 && !albw_menu_info_open());
+        rh_read(0,0);
+    }
     ss_x = 17, ss_y = 19;
     rh_teardown();
     rv_window[13] = rv_window[14] = 0;

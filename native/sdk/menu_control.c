@@ -524,7 +524,7 @@ void albw_menu_info_key(PlatInput *p, int on)
         albw_menu_hands.eaten |= pressed;
     } else if (page == ALBW_PAGE_GEAR && (pressed & (KEY_A | KEY_Y))) {
         if (read) albw_menu_hands.eaten |= pressed;   /* nothing asked for; the keys are still not the game's */
-        else show_gear_info(pressed);
+        else show_gear_info(pressed | (held & KEY_TOUCH));   /* a contact not read yet is the request's too */
     } else if (pressed & KEY_Y) {
         info.open = !read && description_up();   /* an empty slot has none */
         albw_menu_hands.eaten |= KEY_Y;
