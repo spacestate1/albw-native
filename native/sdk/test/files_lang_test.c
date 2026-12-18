@@ -72,14 +72,26 @@ static void make_romfs(const char *dir, const char *region) {
 }
 
 static char base[PATH_MAX / 2];
-/* a file of the selected translation: <its folder><sub>/<folder>/<file>; "" = an empty file */
-static void put_in(const char *sub, const char *folder, const char *file, const char *text) {
-    char p[PATH_MAX];
-    snprintf(p, sizeof p, "%s/albw-port/%s%s/%s/%s", base, files_langs[albw_files_lang].dir, sub, folder, file);
+/* p = <the selected translation's folder><sub>/<folder>/<file>, its folders made and whatever was there removed (a
+ * link left by link_in is replaced, not written through) */
+static void path_in(char *p, const char *sub, const char *folder, const char *file) {
+    snprintf(p, PATH_MAX, "%s/albw-port/%s%s/%s/%s", base, files_langs[albw_files_lang].dir, sub, folder, file);
     for (char *c = p + strlen(base) + 1; *c; c++)
         if (*c == '/') { *c = 0; mkdir(p, 0755); *c = '/'; }
+    unlink(p);
+}
+/* a file of the selected translation; "" = an empty file */
+static void put_in(const char *sub, const char *folder, const char *file, const char *text) {
+    char p[PATH_MAX];
+    path_in(p, sub, folder, file);
     FILE *f = fopen(p, "w");
     assert(f && fputs(text, f) >= 0 && !fclose(f));
+}
+/* ... or a symbolic link to <target> in its place */
+static void link_in(const char *sub, const char *folder, const char *file, const char *target) {
+    char p[PATH_MAX];
+    path_in(p, sub, folder, file);
+    assert(!symlink(target, p));
 }
 static void put_file(const char *sub, const char *folder, const char *text) { put_in(sub, folder, "LanguageBoot.szs", text); }
 static void put_font(const char *sub, const char *folder, const char *text) { put_in(sub, folder, "RegionBoot.szs", text); }
@@ -124,7 +136,31 @@ int main(int argc, char **argv) {
          * converted one does, rather than the game reading past it */
         unmount();
         put_file(luma[usa], own_en, "BAD");
-        assert(vrom_mount_locked() && !vrom.active);
+        const char *why = vrom_mount_locked();
+        assert(why && strstr(why, "LanguageBoot.szs") && !vrom.active);
+
+        /* a symbolic link in place of a file this ROM's translation needs: the game's reads of the romfs override
+         * folder do not follow links (O_NOFOLLOW), so it would mount and then fail every read. Refused at mount, and
+         * the reason names the file. */
+        snprintf(name, sizeof name, "link%d", usa);
+        start(argv[1], name);
+        char target[PATH_MAX];
+        snprintf(target, sizeof target, "%s/real.szs", base);
+        FILE *real = fopen(target, "w");
+        assert(real && fputs("text", real) >= 0 && !fclose(real));
+        put_font("", own, "font");
+        link_in("", own_en, "LanguageBoot.szs", target);
+        assert(!files_lang_root(root, sizeof root, &convert) && !convert);
+        why = vrom_mount_locked();
+        assert(why && strstr(why, "LanguageBoot.szs") && !vrom.active);
+        unmount();
+        put_file("", own_en, "text");
+        link_in("", own, "RegionBoot.szs", target);
+        why = vrom_mount_locked();
+        assert(why && strstr(why, "RegionBoot.szs") && !vrom.active);
+        unmount();
+        put_font("", own, "font");   /* the same files as regular ones mount */
+        assert(!vrom_mount_locked() && vrom.n_extents == 2 && checked == 2);
 
         /* only the other release's: its region and English folders, and its French one is left alone */
         snprintf(name, sizeof name, "other%d", usa);
@@ -145,7 +181,7 @@ int main(int argc, char **argv) {
         snprintf(name, sizeof name, "nofont%d", usa);
         start(argv[1], name);
         put_file(luma[usa], own_en, "text");
-        const char *why = files_lang_root(root, sizeof root, &convert);
+        why = files_lang_root(root, sizeof root, &convert);
         assert(why && strstr(why, "RegionBoot.szs"));
         assert(vrom_mount_locked() && !vrom.active);
 

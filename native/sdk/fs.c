@@ -422,6 +422,9 @@ typedef struct {
     char name[512];
 } VromWalkCtx;
 
+/* why a translation's file was refused (vrom_walk_locked returned -2), for the "not mounted" line */
+static char vrom_refused[PATH_MAX + 64];
+
 static void vrom_free_extents(VromExtent *extents, size_t n_extents) {
     if (!extents) return;
     for (size_t i = 0; i < n_extents; i++) {
@@ -579,6 +582,7 @@ static int convert_file(VromWalkCtx *ctx, uint8_t *e) {
     free(orig);
     if (!out) {
         fs_warn("translation: '%s' does not fit this ROM", ctx->host);
+        snprintf(vrom_refused, sizeof vrom_refused, "%s does not fit this ROM", ctx->rel);
         return -2;
     }
     if (vrom_add(ctx, e, ctx->rel, ctx->host, n, out)) {
@@ -589,23 +593,33 @@ static int convert_file(VromWalkCtx *ctx, uint8_t *e) {
 }
 
 /* An archive of a region folder in a files-language folder made for this release: the game trusts its offsets, so a
- * damaged one (a bad download) is refused here, and with it the whole translation. 0 = added or no such file, -2 =
- * reported, -1 = out of memory. */
+ * damaged one (a bad download) is refused here, and with it the whole translation. It is read from disk again as the
+ * game uses it (vrom_read), without following links, so it is opened here the same way and must be the regular file
+ * lstat saw, as vrom_try_override_file requires: a link would mount and then fail every read. 0 = added or no such
+ * file, -2 = reported, -1 = out of memory. */
 static int check_file(VromWalkCtx *ctx, uint8_t *e) {
-    struct stat st;
-    if (stat(ctx->host, &st) != 0) return 0;
+    struct stat lst, st;
+    if (lstat(ctx->host, &lst) != 0) return 0;
     uint8_t *file = NULL;
-    const char *why = st.st_size == 0 ? "the file is empty" : "not a regular file of at most 32 MB";
-    int fd = open(ctx->host, O_RDONLY | O_CLOEXEC);
-    if (fd >= 0 && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= 32 << 20) {
-        why = "unreadable";
-        if ((file = malloc((size_t)st.st_size)) && !read_exact(fd, file, (size_t)st.st_size, 0))
-            why = region_archive_check(file, (size_t)st.st_size);
+    const char *why = "a link or not a regular file";
+    int oflags = O_RDONLY | O_CLOEXEC;
+#ifdef O_NOFOLLOW
+    oflags |= O_NOFOLLOW;
+#endif
+    int fd = S_ISREG(lst.st_mode) ? open(ctx->host, oflags) : -1;
+    if (fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_dev == lst.st_dev && st.st_ino == lst.st_ino) {
+        why = st.st_size == 0 ? "the file is empty" : "larger than 32 MB";
+        if (st.st_size > 0 && st.st_size <= 32 << 20) {
+            why = "unreadable";
+            if ((file = malloc((size_t)st.st_size)) && !read_exact(fd, file, (size_t)st.st_size, 0))
+                why = region_archive_check(file, (size_t)st.st_size);
+        }
     }
     if (fd >= 0) close(fd);
     free(file);   /* read from the file as it is used, like the romfs override folder's: no copy kept in memory */
     if (why) {
-        fs_warn("translation: '%s' is damaged (%s)", ctx->host, why);
+        fs_warn("translation: '%s' refused (%s)", ctx->host, why);
+        snprintf(vrom_refused, sizeof vrom_refused, "%s: %s", ctx->rel, why);
         return -2;
     }
     return vrom_add(ctx, e, ctx->rel, ctx->host, (uint64_t)st.st_size, NULL);
@@ -872,6 +886,7 @@ static const char * vrom_mount_locked(void) {
         return "cannot load RomFS metadata";
     }
 
+    vrom_refused[0] = 0;
     int rc = vrom_walk_locked(ctx, 0, 0, host, 0);
     int missing = albw_arabic && ctx->translated != arabic_archive_count();
     free(ctx->dvis);
@@ -882,7 +897,8 @@ static const char * vrom_mount_locked(void) {
         vrom_free_extents(ctx->extents, ctx->n_extents);
         free(ctx->meta);
         free(ctx);
-        return rc == -2 ? "archive reconstruction failed" : rc ? "RomFS walk failed" : "missing translation inputs";
+        if (rc == -2) return vrom_refused[0] ? vrom_refused : "archive reconstruction failed";
+        return rc ? "RomFS walk failed" : "missing translation inputs";
     }
 
     vrom.meta = ctx->meta;
