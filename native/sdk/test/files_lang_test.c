@@ -10,6 +10,13 @@
 #include <assert.h>
 
 int albw_arabic, albw_files_lang = FILES_LANG_CHINESE;
+_Noreturn void runtime_fatal(const char *fmt, ...) {   /* albw_fs_ss_load's save folder: not expected here */
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    abort();
+}
 int cfg_language(void) { return 1; }
 size_t arabic_archive_count(void) { return 0; }
 size_t arabic_archive_size(const char *path) { (void)path; return 0; }
@@ -108,8 +115,105 @@ static void start(const char *scratch, const char *name) {
     setenv("XDG_DATA_HOME", base, 1);
 }
 
+/* a file of the selected translation with a set modification time (seconds) */
+static void put_at(const char *sub, const char *folder, const char *file, const char *text, time_t when) {
+    char p[PATH_MAX];
+    put_in(sub, folder, file, text);
+    snprintf(p, sizeof p, "%s/albw-port/%s%s/%s/%s", base, files_langs[albw_files_lang].dir, sub, folder, file);
+    struct timespec t[2] = {{when, 0}, {when, 0}};
+    assert(!utimensat(AT_FDCWD, p, t, 0));
+}
+
+/* Save states and the mounted translation files (F3 of the #169 review): a state made with one copy of a translation's
+ * files keeps that copy's font and text in memory, so it is refused once the files changed (path, size or time), even
+ * at the same size; the same files load it, and states made without a translation, or before this check, load as
+ * before. */
+static void states(const char *scratch, const char *own, const char *own_en, int usa) {
+    char name[16], why[160];
+    snprintf(name, sizeof name, "state%d", usa);
+    start(scratch, name);
+    put_at("", own, "RegionBoot.szs", "font", 1000000000);
+    put_at("", own_en, "LanguageBoot.szs", "text", 1000000000);
+    assert(!vrom_mount_locked() && vrom.active);
+    SsBuf a = {0};
+    albw_fs_ss_write(&a);
+    assert(!a.err && !memcmp(a.p, usa ? "FRCU" : "FRCE", 4));
+    size_t plain = 8 + sizeof archives + 8 + sizeof handles;   /* the two sections every state has */
+    assert(a.n > plain);
+    assert(!albw_fs_ss_check(&a, why, sizeof why) && a.rd == a.n);
+    a.rd = 0;
+    albw_fs_ss_load(&a);
+    assert(!a.err && a.rd == a.n);
+
+    /* the same files, mounted again (a restart): loads */
+    unmount();
+    assert(!vrom_mount_locked());
+    a.rd = 0;
+    assert(!albw_fs_ss_check(&a, why, sizeof why) && a.rd == a.n);
+
+    /* another revision of the pack, the same size: refused, and the reason says so */
+    unmount();
+    put_at("", own_en, "LanguageBoot.szs", "TEXT", 1000000100);
+    assert(!vrom_mount_locked() && vrom.active);
+    a.rd = 0;
+    why[0] = 0;
+    assert(albw_fs_ss_check(&a, why, sizeof why) < 0 && strstr(why, "Chinese translation files changed"));
+    /* ... and the other way round: a state made with it, loaded with the first files */
+    SsBuf b = {0};
+    albw_fs_ss_write(&b);
+    unmount();
+    put_at("", own_en, "LanguageBoot.szs", "text", 1000000000);
+    assert(!vrom_mount_locked());
+    assert(albw_fs_ss_check(&b, why, sizeof why) < 0 && strstr(why, "translation files changed"));
+
+    /* a state made before this check (no record of the files): loads as before */
+    a.rd = 0;
+    a.n = plain;
+    assert(!albw_fs_ss_check(&a, why, sizeof why) && a.rd == a.n);
+    a.rd = 0;
+    albw_fs_ss_load(&a);
+    assert(!a.err && a.rd == a.n);
+    free(a.p);
+    free(b.p);
+
+    /* a damaged record: refused */
+    SsBuf d = {0};
+    albw_fs_ss_write(&d);
+    d.n -= 4;
+    assert(albw_fs_ss_check(&d, why, sizeof why) < 0);
+    free(d.p);
+
+    /* the translation's state with no translation mounted, and a plain state with it mounted: the language tag
+     * already refuses both */
+    SsBuf t = {0};
+    albw_fs_ss_write(&t);
+    unmount();
+    albw_files_lang = FILES_LANG_NONE;
+    assert(vrom_mount_locked() && !vrom.active);
+    assert(albw_fs_ss_check(&t, why, sizeof why) < 0 && strstr(why, "Chinese on"));
+    free(t.p);
+
+    /* without a translation: the state is exactly the two sections, as before, and loads */
+    SsBuf n = {0};
+    albw_fs_ss_write(&n);
+    assert(!n.err && n.n == plain && !memcmp(n.p, usa ? "FRAU" : "FRA1", 4));
+    assert(!albw_fs_ss_check(&n, why, sizeof why) && n.rd == n.n);
+    n.rd = 0;
+    albw_fs_ss_load(&n);
+    assert(!n.err && n.rd == n.n);
+    albw_files_lang = FILES_LANG_CHINESE;
+    assert(!vrom_mount_locked() && vrom.active);
+    n.rd = 0;
+    assert(albw_fs_ss_check(&n, why, sizeof why) < 0 && strstr(why, "Chinese off"));
+    free(n.p);
+    unmount();
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
+    char saves[PATH_MAX];
+    snprintf(saves, sizeof saves, "%s/saves", argv[1]);
+    setenv("ALBW_SAVE_DIR", saves, 1);   /* albw_fs_ss_load moves the saved archive roots here */
     static const char *const luma[] = {"/luma/titles/00040000000EC400/romfs", "/luma/titles/00040000000EC300/romfs"};
     for (int usa = 0; usa < 2; usa++) {
         const char *own = usa ? "US" : "EU", *other = usa ? "EU" : "US";
@@ -223,6 +327,7 @@ int main(int argc, char **argv) {
         snprintf(name, sizeof name, "none%d", usa);
         start(argv[1], name);
         assert(files_lang_root(root, sizeof root, &convert));
+        states(argv[1], own, own_en, usa);
     }
     puts("files_lang_test: ok");
     return 0;

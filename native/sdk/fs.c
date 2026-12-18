@@ -318,6 +318,7 @@ static struct {
     VromExtent *extents;
     size_t n_extents;
     size_t cap_extents;
+    uint64_t files;         /* VromWalkCtx.files of the mount */
 } vrom;
 
 /* Signed 32-bit off_t / Windows loader _stat64->int32_t + pread(long off) ABI ceiling, leaving
@@ -416,6 +417,7 @@ typedef struct {
     size_t n_extents;
     size_t cap_extents;
     size_t translated;
+    uint64_t files;         /* fingerprint of the host files mounted (vrom_files_mix), for save states */
     int convert;            /* the folder holds the other release's files (region_sarc.h) */
     char rel[PATH_MAX];
     char host[PATH_MAX];
@@ -473,6 +475,17 @@ static int vrom_add(VromWalkCtx *ctx, uint8_t *e, const char *rel, const char *h
     ctx->total_size = v_off + fsz;
     fs_log("romfs override: %s (%llu bytes)", rel, (unsigned long long)fsz);
     return 0;
+}
+
+/* Add a mounted host file (ctx->host) to ctx->files: its path in the folder, size and modification time, FNV-1a, in walk
+ * (RomFS) order. A save state made with a files-language records it, so that it is not loaded over another copy of the
+ * translation: the font and text in memory are the copy it was made with (albw_fs_ss_check). No reads. */
+static void vrom_files_mix(VromWalkCtx *ctx, const struct stat *st) {
+    uint64_t h = ctx->files, v[2] = {(uint64_t)st->st_size, (uint64_t)(int64_t)st->st_mtime};
+    const char *rel = ctx->host + strlen(ctx->root) + strlen(ctx->root_sep);
+    do h = (h ^ (uint8_t)*rel) * 0x100000001b3ULL; while (*rel++);
+    for (int i = 0; i < 16; i++) h = (h ^ (uint8_t)(v[i / 8] >> (8 * (i % 8)))) * 0x100000001b3ULL;
+    ctx->files = h;
 }
 
 /* Validate and register one candidate host override file. Returns 0 on success or non-fatal skip
@@ -540,7 +553,9 @@ static int vrom_try_override_file(VromWalkCtx *ctx, uint8_t *e, const char *rel,
     }
     close(efd);
 
-    return vrom_add(ctx, e, rel, host, fsz, NULL);
+    if (vrom_add(ctx, e, rel, host, fsz, NULL)) return -1;
+    vrom_files_mix(ctx, &fst);
+    return 0;
 }
 
 /* rel is in (or is) a release's folder: 1 = EU, US and the English ones, which a translation replaces, 2 = another
@@ -589,6 +604,7 @@ static int convert_file(VromWalkCtx *ctx, uint8_t *e) {
         free(out);
         return -1;
     }
+    vrom_files_mix(ctx, &st);
     return 0;
 }
 
@@ -622,7 +638,9 @@ static int check_file(VromWalkCtx *ctx, uint8_t *e) {
         snprintf(vrom_refused, sizeof vrom_refused, "%s: %s", ctx->rel, why);
         return -2;
     }
-    return vrom_add(ctx, e, ctx->rel, ctx->host, (uint64_t)st.st_size, NULL);
+    if (vrom_add(ctx, e, ctx->rel, ctx->host, (uint64_t)st.st_size, NULL)) return -1;
+    vrom_files_mix(ctx, &st);
+    return 0;
 }
 
 /* Arabic owns only the translated paths. Build all of them from the same
@@ -871,6 +889,7 @@ static const char * vrom_mount_locked(void) {
     ctx->fmeta_size = fmeta_size;
     ctx->meta_size = data_off;
     ctx->total_size = rom.romfs_l3_size;
+    ctx->files = 0xcbf29ce484222325ULL;
 
     size_t dvis_bytes = (((size_t)dmeta_size / 4u) + 7u) / 8u;
     size_t fvis_bytes = (((size_t)fmeta_size / 4u) + 7u) / 8u;
@@ -907,6 +926,7 @@ static const char * vrom_mount_locked(void) {
     vrom.extents = ctx->extents;
     vrom.n_extents = ctx->n_extents;
     vrom.cap_extents = ctx->cap_extents;
+    vrom.files = ctx->files;
     vrom.active = 1;
     free(ctx);
     fprintf(stderr, "fs: romfs override active: %zu file(s) from %s\n", vrom.n_extents, host ? root : "Arabic");
@@ -2306,11 +2326,25 @@ static int fs_tag_own(void) {
     return rom.usa ? 4 : 0;
 }
 static uint32_t fs_archive_tag(void) { return fs_tags[fs_tag_own()].tag; }
+/* "FRTF", after FSH1 while a files-language is mounted: which copy of its files (vrom_files_mix). The tag above already
+ * keeps the language itself; states without a files-language, and those from before this section, have none. */
+#define FS_FILES_TAG 0x46545246u
+/* skip FS_FILES_TAG if it is next: 1 = there (*files = its value, or b->err when damaged), 0 = not */
+static int fs_files_get(SsBuf *b, uint64_t *files) {
+    SsBuf next = *b;
+    size_t n;
+    if (ss_get_u32(&next) != FS_FILES_TAG || next.err) return 0;
+    const void *p = ss_get_section(b, FS_FILES_TAG, &n);
+    if (p && n == sizeof *files) memcpy(files, p, sizeof *files);
+    else b->err = 1;
+    return 1;
+}
 
 void albw_fs_ss_write(SsBuf *b) {
     pthread_mutex_lock(&fs_lock);
     ss_section(b, fs_archive_tag(), archives, sizeof archives);
     ss_section(b, 0x31485346u, handles, sizeof handles);     /* "FSH1" */
+    if (albw_files_lang && vrom.active) ss_section(b, FS_FILES_TAG, &vrom.files, sizeof vrom.files);
     pthread_mutex_unlock(&fs_lock);
 }
 
@@ -2334,6 +2368,12 @@ int albw_fs_ss_check(SsBuf *b, char *why, size_t whylen) {
         snprintf(why, whylen, "damaged state (files)");
         return -1;
     }
+    uint64_t files = 0;
+    int has_files = fs_files_get(b, &files);
+    if (b->err) {
+        snprintf(why, whylen, "damaged state (translation files)");
+        return -1;
+    }
     for (int i = 0; i < MAX_ARCHIVES; i++) {
         if (arch[i].kind != ARCH_FREE && arch[i].kind != ARCH_ROM && arch[i].kind != ARCH_HOST) {
             snprintf(why, whylen, "damaged state (invalid archive kind)");
@@ -2346,8 +2386,13 @@ int albw_fs_ss_check(SsBuf *b, char *why, size_t whylen) {
     }
     pthread_mutex_lock(&fs_lock);
     int vrom_active = vrom.active;
-    uint64_t vrom_total = vrom.total_size;
+    uint64_t vrom_total = vrom.total_size, vrom_files = vrom.files;
     pthread_mutex_unlock(&fs_lock);
+    if (has_files && (!albw_files_lang || !vrom_active || files != vrom_files)) {
+        snprintf(why, whylen, "the %s%stranslation files changed since this state was saved",
+                 albw_files_lang ? files_langs[albw_files_lang].name : "", albw_files_lang ? " " : "");
+        return -1;
+    }
     for (int i = 0; i < MAX_HANDLES; i++) {
         int k = hnd[i].kind;
         if (k != H_FREE && k != H_ROM && k != H_HOST && k != H_DIR && k != H_VROM) {
@@ -2372,6 +2417,8 @@ void albw_fs_ss_load(SsBuf *b) {
     size_t n;
     const void *arch = ss_get_section(b, fs_archive_tag(), &n);
     const __typeof__(handles[0]) *hnd = ss_get_section(b, 0x31485346u, &n);
+    uint64_t files;
+    fs_files_get(b, &files);   /* checked by albw_fs_ss_check */
     pthread_mutex_lock(&fs_lock);
     for (int i = 0; i < MAX_HANDLES; i++) {
         int keep = hnd[i].kind == H_HOST && handles[i].kind == H_HOST && handles[i].fd >= 0 && !handles[i].closed;
