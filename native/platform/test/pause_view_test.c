@@ -94,6 +94,19 @@ static void test_pouch(void)
     frame(0);
 }
 
+/* The help line names only what works on that page: Warp has no L / R (#173 review F7). */
+static void test_help(void)
+{
+    page = ALBW_PAGE_MAP;
+    frame(1);
+    CHECK(!strcmp(pause_help_text(), "A: Select    L / R: Page    B: Close"));
+    page = ALBW_PAGE_OTHER;
+    CHECK(frame(1) == &g_backdrop);
+    CHECK(!strcmp(pause_help_text(), "A: Select    B: Close"));
+    page = ALBW_PAGE_NONE;
+    frame(0);
+}
+
 /* A save state is loaded while a menu is open (F7 / ALBW_SS_AT). The load returns inside plat_end_frame and the
  * next composite runs before the next poll; the top screen holds the old scene or present_now's fill colour until
  * the loaded game shows a frame. No still is taken of that. */
@@ -141,6 +154,7 @@ int main(void)
     (void)pause_view_draw;   /* drawn by platform.c only */
     test_backdrop();
     test_pouch();
+    test_help();
     test_load();
     if (g_fail) {
         fprintf(stderr, "pause_view_test: %d of %d checks failed\n", g_fail, g_checks);

@@ -1279,6 +1279,11 @@ int main(void)
     W(pages,0) = func_00438C78(PTR(warp));
     poll(KEY_DLEFT,1,0,1);
     assert(input.held == KEY_DLEFT);
+    /* Warp and the other map pages have no L / R: not the map's help (#173 review F7) */
+    assert(albw_menu_page() == ALBW_PAGE_OTHER);
+    root[120] = 2;                                  /* adding a pin */
+    assert(albw_menu_page() == ALBW_PAGE_OTHER);
+    root[120] = 1;
     poll(KEY_A,0,0,1);
     assert(input.held == KEY_A && !input.touch);
     warp[0x1b2] = 1;

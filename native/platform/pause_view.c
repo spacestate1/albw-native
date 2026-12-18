@@ -122,7 +122,8 @@ static const char *pause_help_text(void) {
         return g_pause.pouch ? "A: Set to Y    X: Set to X    Y: Info    L / R: Page    B: Close"
                              : "A: Set to Y    Y: Info    L / R: Page    B: Close";
     case ALBW_PAGE_GEAR: return "Y: Info    L / R: Page    B: Close";
-    default: return "A: Select    L / R: Page    B: Close";
+    case ALBW_PAGE_MAP: return "A: Select    L / R: Page    B: Close";
+    default: return "A: Select    B: Close";   /* Warp: no page turn */
     }
 }
 

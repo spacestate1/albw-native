@@ -433,14 +433,15 @@ void albw_menu_start(PlatInput *p, int context, int on)
 }
 
 /* The paused menu's page, for the port's own drawing. None in the live overlay of a tutorial or while the
- * game shows a message: the top screen must be seen then. */
+ * game shows a message: the top screen must be seen then. Other: Warp and the map's other states (no L / R). */
 int albw_menu_page(void)
 {
     uint32_t ui = data_007142C8[0];
     uint32_t root = ui ? WORD(ui, 0x80) : 0;
     if (!menu.root || menu.root != root || menu.prompt_ui || event_owns(ui)) return ALBW_PAGE_NONE;
     int state = BYTE(root, 0x78);
-    return state == ITEMS ? ALBW_PAGE_ITEMS : state == GEAR ? ALBW_PAGE_GEAR : ALBW_PAGE_MAP;
+    return state == ITEMS ? ALBW_PAGE_ITEMS : state == GEAR ? ALBW_PAGE_GEAR :
+           state == MAP ? ALBW_PAGE_MAP : ALBW_PAGE_OTHER;
 }
 
 /* Single-screen mode: Y shows the selected item's description; Y, A, B or a new touch puts it away. */
