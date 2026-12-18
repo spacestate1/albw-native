@@ -423,10 +423,9 @@ static void rv_teardown(void)
     W(ui,0x70) = rv_old_window;
     W(ui,0x54) = rv_old_gear;
 }
-/* the game opens a page asked for: its tab, then the page */
+/* the game opens the page whose tab was tapped */
 static void rv_open(int state)
 {
-    func_002BEEA8(PTR(root),1,2,3);
     root[120] = state;
     root[156] = state == 4 ? 6 : 0;
     ss_read(0,0,1,1);
@@ -434,6 +433,7 @@ static void rv_open(int state)
 static void rv_open_items(void)
 {
     ss_read(KEY_START,0,1,1);
+    func_002BEEA8(PTR(root),1,2,3);
     rv_open(4);
     assert(items_tapped == 1 && albw_menu_page() == ALBW_PAGE_ITEMS);
     items_tapped = 0;
@@ -538,6 +538,62 @@ static void closing_spent(uint32_t key)
     assert(!gear_tapped && !items_tapped);              /* L: no Gear */
     assert(!freezes && !visible);                       /* R: no map */
     assert(ss_read(0,0,1,0) == 0 && albw_menu_page() == ALBW_PAGE_NONE);
+    rv_teardown();
+}
+
+/* From Items or Gear, key closes the page (B) and the game shows the map. */
+static void rv_turn_from_page(uint32_t key)
+{
+    assert(ss_read(key,0,1,1) == KEY_B);
+    assert(ss_read(key,0,1,1) == 0);
+    root[120] = root[156] = 0;
+    assert(ss_read(0,0,1,1) == 0);
+}
+/* The map settles, then is paused with the cursor. */
+static void rv_map_shown(void)
+{
+    assert(!freezes && !visible);
+    albw_input_reads += 15;
+    ss_read(0,0,1,1);
+    assert(freezes == 1 && visible && albw_menu_page() == ALBW_PAGE_MAP);
+    ss_read(0,0,1,1);
+}
+/* the tab of the page asked for is tapped, once */
+static void rv_tapped(int items, int gear)
+{
+    func_002BEEA8(PTR(root),1,2,3);
+    assert(items_tapped == items && gear_tapped == gear);
+    items_tapped = gear_tapped = 0;
+}
+
+/* L and R through all six turns, in plat_poll's order: Items, Map, Gear and round again (#173 review F8). */
+static void page_cycle(void)
+{
+    rv_setup();
+    rv_open_items();
+    rv_turn_from_page(KEY_L);                           /* Items -L-> Gear */
+    rv_tapped(0,1);
+    rv_open(3);
+    assert(albw_menu_page() == ALBW_PAGE_GEAR);
+    rv_turn_from_page(KEY_R);                           /* Gear -R-> Items */
+    rv_tapped(1,0);
+    rv_open(4);
+    assert(albw_menu_page() == ALBW_PAGE_ITEMS);
+    rv_turn_from_page(KEY_R);                           /* Items -R-> Map */
+    rv_map_shown();                                     /* no tab: the game is paused */
+    assert(ss_read(KEY_R,0,1,1) == 0);                  /* Map -R-> Gear */
+    assert(!freezes && !visible);
+    rv_tapped(0,1);
+    rv_open(3);
+    assert(albw_menu_page() == ALBW_PAGE_GEAR);
+    rv_turn_from_page(KEY_L);                           /* Gear -L-> Map */
+    rv_map_shown();
+    assert(ss_read(KEY_L,0,1,1) == 0);                  /* Map -L-> Items */
+    assert(!freezes && !visible);
+    rv_tapped(1,0);
+    rv_open(4);
+    assert(albw_menu_page() == ALBW_PAGE_ITEMS);
+    rv_close();
     rv_teardown();
 }
 
@@ -1074,6 +1130,7 @@ int main(void)
     info_mode_switch();
     closing_spent(KEY_L);
     closing_spent(KEY_R);
+    page_cycle();
     poll(0,1,0,1);
     W(manager,24) = 2;
     poll(0,0,0,0);
