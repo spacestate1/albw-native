@@ -417,7 +417,7 @@ typedef struct {
     size_t n_extents;
     size_t cap_extents;
     size_t translated;
-    uint64_t files;         /* fingerprint of the host files mounted (vrom_files_mix), for save states */
+    uint64_t files;         /* fingerprint of the translation files mounted (vrom_files_mix), for save states */
     int convert;            /* the folder holds the other release's files (region_sarc.h) */
     char rel[PATH_MAX];
     char host[PATH_MAX];
@@ -477,11 +477,29 @@ static int vrom_add(VromWalkCtx *ctx, uint8_t *e, const char *rel, const char *h
     return 0;
 }
 
-/* Add a mounted host file (ctx->host) to ctx->files: its path in the folder, size and modification time, FNV-1a, in walk
- * (RomFS) order. A save state made with a files-language records it, so that it is not loaded over another copy of the
- * translation: the font and text in memory are the copy it was made with (albw_fs_ss_check). No reads. */
-static void vrom_files_mix(VromWalkCtx *ctx, const struct stat *st) {
-    uint64_t h = ctx->files, v[2] = {(uint64_t)st->st_size, (uint64_t)(int64_t)st->st_mtime};
+/* A translation file's contents, for vrom_files_mix: 8 bytes (little-endian) at a time, each step a bijection of the
+ * hash (multiply by an odd constant, fold the high half down), so any one changed word changes the result. Start from
+ * VROM_CONTENT_SEED; a file read in parts gives the same value when every part but the last is a multiple of 8 bytes. */
+#define VROM_CONTENT_SEED 0xcbf29ce484222325ULL
+static uint64_t vrom_content_hash(uint64_t h, const uint8_t *p, size_t n) {
+    for (; n >= 8; p += 8, n -= 8) {
+        h = (h ^ rd64(p)) * 0x9e3779b97f4a7c15ULL;
+        h ^= h >> 32;
+    }
+    for (; n; p++, n--) {
+        h = (h ^ *p) * 0x9e3779b97f4a7c15ULL;
+        h ^= h >> 32;
+    }
+    return h;
+}
+
+/* Add a mounted translation file (ctx->host) to ctx->files: its path in the folder, size and contents
+ * (vrom_content_hash), FNV-1a, in walk (RomFS) order. A save state made with a files-language records it, so that it is
+ * not loaded over another copy of the translation: the font and text in memory are the copy it was made with
+ * (albw_fs_ss_check). Not the file times: ALBW.exe's come from msvcrt _stat64, which shifts them by an hour at every
+ * summer time switch, and a copy that did not keep them is still the same translation. */
+static void vrom_files_mix(VromWalkCtx *ctx, uint64_t size, uint64_t content) {
+    uint64_t h = ctx->files, v[2] = {size, content};
     const char *rel = ctx->host + strlen(ctx->root) + strlen(ctx->root_sep);
     do h = (h ^ (uint8_t)*rel) * 0x100000001b3ULL; while (*rel++);
     for (int i = 0; i < 16; i++) h = (h ^ (uint8_t)(v[i / 8] >> (8 * (i % 8)))) * 0x100000001b3ULL;
@@ -551,10 +569,32 @@ static int vrom_try_override_file(VromWalkCtx *ctx, uint8_t *e, const char *rel,
             return 0;
         }
     }
+    /* A files-language's other files (the Chinese pack's Archive/Lyt_Menu.arc) are not read at mount otherwise: read
+     * them once here for their contents in the save-state fingerprint. The generic override folder is not read. */
+    uint64_t content = VROM_CONTENT_SEED;
+    if (albw_files_lang) {
+        enum { CHUNK = 64 << 10 };   /* a multiple of 8 (vrom_content_hash) */
+        uint8_t *buf = malloc(CHUNK);
+        if (!buf) {
+            close(efd);
+            return -1;
+        }
+        for (uint64_t off = 0; off < fsz; off += CHUNK) {
+            size_t n = fsz - off < CHUNK ? (size_t)(fsz - off) : CHUNK;
+            if (read_exact(efd, buf, n, off)) {
+                fs_warn("romfs override: skipping unreadable file '%s'", host);
+                free(buf);
+                close(efd);
+                return 0;
+            }
+            content = vrom_content_hash(content, buf, n);
+        }
+        free(buf);
+    }
     close(efd);
 
     if (vrom_add(ctx, e, rel, host, fsz, NULL)) return -1;
-    vrom_files_mix(ctx, &fst);
+    vrom_files_mix(ctx, fsz, content);
     return 0;
 }
 
@@ -592,6 +632,7 @@ static int convert_file(VromWalkCtx *ctx, uint8_t *e) {
         !read_exact(fd, file, (size_t)st.st_size, 0) &&
         !read_exact(rom.fd, orig, (size_t)size, rom.romfs_l3_off + ctx->meta_size + start))
         out = region_archive(file, (size_t)st.st_size, orig, (size_t)size, &n);
+    uint64_t content = out ? vrom_content_hash(VROM_CONTENT_SEED, file, (size_t)st.st_size) : 0;
     if (fd >= 0) close(fd);
     free(file);
     free(orig);
@@ -604,7 +645,7 @@ static int convert_file(VromWalkCtx *ctx, uint8_t *e) {
         free(out);
         return -1;
     }
-    vrom_files_mix(ctx, &st);
+    vrom_files_mix(ctx, (uint64_t)st.st_size, content);
     return 0;
 }
 
@@ -617,6 +658,7 @@ static int check_file(VromWalkCtx *ctx, uint8_t *e) {
     struct stat lst, st;
     if (lstat(ctx->host, &lst) != 0) return 0;
     uint8_t *file = NULL;
+    uint64_t content = 0;
     const char *why = "a link or not a regular file";
     int oflags = O_RDONLY | O_CLOEXEC;
 #ifdef O_NOFOLLOW
@@ -627,8 +669,9 @@ static int check_file(VromWalkCtx *ctx, uint8_t *e) {
         why = st.st_size == 0 ? "the file is empty" : "larger than 32 MB";
         if (st.st_size > 0 && st.st_size <= 32 << 20) {
             why = "unreadable";
-            if ((file = malloc((size_t)st.st_size)) && !read_exact(fd, file, (size_t)st.st_size, 0))
-                why = region_archive_check(file, (size_t)st.st_size);
+            if ((file = malloc((size_t)st.st_size)) && !read_exact(fd, file, (size_t)st.st_size, 0) &&
+                !(why = region_archive_check(file, (size_t)st.st_size)))
+                content = vrom_content_hash(VROM_CONTENT_SEED, file, (size_t)st.st_size);
         }
     }
     if (fd >= 0) close(fd);
@@ -639,7 +682,7 @@ static int check_file(VromWalkCtx *ctx, uint8_t *e) {
         return -2;
     }
     if (vrom_add(ctx, e, ctx->rel, ctx->host, (uint64_t)st.st_size, NULL)) return -1;
-    vrom_files_mix(ctx, &st);
+    vrom_files_mix(ctx, (uint64_t)st.st_size, content);
     return 0;
 }
 

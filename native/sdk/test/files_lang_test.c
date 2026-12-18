@@ -125,16 +125,21 @@ static void put_at(const char *sub, const char *folder, const char *file, const 
 }
 
 /* Save states and the mounted translation files (F3 of the #169 review): a state made with one copy of a translation's
- * files keeps that copy's font and text in memory, so it is refused once the files changed (path, size or time), even
- * at the same size; the same files load it, and states made without a translation, or before this check, load as
- * before. */
+ * files keeps that copy's font and text in memory, so it is refused once the files' contents changed, even at the same
+ * size and time; the same files load it, also with other times (a copy that did not keep them, or ALBW.exe's file
+ * times after a summer time switch), and states made without a translation, or before this check, load as before. */
 static void states(const char *scratch, const char *own, const char *own_en, int usa) {
-    char name[16], why[160];
+    char name[16], why[160], own_fr[16], other[8], other_en[16];
+    snprintf(own_fr, sizeof own_fr, "%s_French", own);
+    snprintf(other, sizeof other, "%s", usa ? "EU" : "US");
+    snprintf(other_en, sizeof other_en, "%s_English", other);
     snprintf(name, sizeof name, "state%d", usa);
     start(scratch, name);
     put_at("", own, "RegionBoot.szs", "font", 1000000000);
     put_at("", own_en, "LanguageBoot.szs", "text", 1000000000);
-    assert(!vrom_mount_locked() && vrom.active);
+    /* a file mounted as it is, not checked (in the Chinese pack, Archive/Lyt_Menu.arc) */
+    put_at("", own_fr, "LanguageBoot.szs", "menu", 1000000000);
+    assert(!vrom_mount_locked() && vrom.active && vrom.n_extents == 3 && checked == 2);
     SsBuf a = {0};
     albw_fs_ss_write(&a);
     assert(!a.err && !memcmp(a.p, usa ? "FRCU" : "FRCE", 4));
@@ -151,9 +156,17 @@ static void states(const char *scratch, const char *own, const char *own_en, int
     a.rd = 0;
     assert(!albw_fs_ss_check(&a, why, sizeof why) && a.rd == a.n);
 
-    /* another revision of the pack, the same size: refused, and the reason says so */
+    /* a file mounted as it is, changed at the same size and time: refused */
     unmount();
-    put_at("", own_en, "LanguageBoot.szs", "TEXT", 1000000100);
+    put_at("", own_fr, "LanguageBoot.szs", "MENU", 1000000000);
+    assert(!vrom_mount_locked() && vrom.active);
+    a.rd = 0;
+    assert(albw_fs_ss_check(&a, why, sizeof why) < 0 && strstr(why, "Chinese translation files changed"));
+    put_at("", own_fr, "LanguageBoot.szs", "menu", 1000000000);
+
+    /* another revision of the pack, the same size and time: refused, and the reason says so */
+    unmount();
+    put_at("", own_en, "LanguageBoot.szs", "TEXT", 1000000000);
     assert(!vrom_mount_locked() && vrom.active);
     a.rd = 0;
     why[0] = 0;
@@ -165,6 +178,16 @@ static void states(const char *scratch, const char *own, const char *own_en, int
     put_at("", own_en, "LanguageBoot.szs", "text", 1000000000);
     assert(!vrom_mount_locked());
     assert(albw_fs_ss_check(&b, why, sizeof why) < 0 && strstr(why, "translation files changed"));
+
+    /* the same files with other times: loads */
+    unmount();
+    put_at("", own, "RegionBoot.szs", "font", 1000000100);
+    put_at("", own_en, "LanguageBoot.szs", "text", 999996400);
+    put_at("", own_fr, "LanguageBoot.szs", "menu", 1000003600);
+    assert(!vrom_mount_locked() && vrom.active);
+    a.rd = 0;
+    why[0] = 0;
+    assert(!albw_fs_ss_check(&a, why, sizeof why) && a.rd == a.n);
 
     /* a state made before this check (no record of the files): loads as before */
     a.rd = 0;
@@ -206,6 +229,26 @@ static void states(const char *scratch, const char *own, const char *own_en, int
     n.rd = 0;
     assert(albw_fs_ss_check(&n, why, sizeof why) < 0 && strstr(why, "Chinese off"));
     free(n.p);
+
+    /* the other release's files (converted at mount): the same rules */
+    snprintf(name, sizeof name, "statex%d", usa);
+    start(scratch, name);
+    put_at("", other, "RegionBoot.szs", "font", 1000000000);
+    put_at("", other_en, "LanguageBoot.szs", "text", 1000000000);
+    assert(!vrom_mount_locked() && vrom.active && converted == 2);
+    SsBuf c = {0};
+    albw_fs_ss_write(&c);
+    assert(!c.err && c.n > plain);
+    unmount();
+    put_at("", other_en, "LanguageBoot.szs", "TEXT", 1000000000);
+    assert(!vrom_mount_locked() && vrom.active && converted == 2);
+    assert(albw_fs_ss_check(&c, why, sizeof why) < 0 && strstr(why, "Chinese translation files changed"));
+    unmount();
+    put_at("", other_en, "LanguageBoot.szs", "text", 1000007200);
+    assert(!vrom_mount_locked() && vrom.active && converted == 2);
+    c.rd = 0;
+    assert(!albw_fs_ss_check(&c, why, sizeof why) && c.rd == c.n);
+    free(c.p);
     unmount();
 }
 
