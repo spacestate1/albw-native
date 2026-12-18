@@ -80,10 +80,11 @@ void func_00463E98(uint32_t slot, int b, int c, int d)
     assert(slot == 123 && b == 1 && !c && !d);
     ++inspect;
 }
-static int items_tapped;
+static int items_tapped, gear_tapped;
 uint32_t func_002BEEA8__decomp(uint32_t r, uint32_t b, uint32_t c, uint32_t d)
 {
     if (W(root,0x140)) items_tapped += ((uint8_t *)(uintptr_t)W(root,0x140))[0x5f];
+    if (W(root,0x130)) gear_tapped += ((uint8_t *)(uintptr_t)W(root,0x130))[0x5f];
     assert(!freeze[34] && !visible && r == PTR(root));
     return b + c + d;
 }
@@ -381,6 +382,104 @@ static void description_popup(void)
     W(ui,0xa0) = old_modal;
     W(root,0x140) = W(root,0x158) = 0;
     W(ui,0x70) = old_window;
+}
+
+/* plat_poll's order (platform.c): Start / Select, the description key, then the menu. on: single-screen mode.
+ * touch: a stylus or mouse contact. Returns what the game is left with. */
+static uint32_t ss_poll(uint32_t keys, int touch, int on, int open)
+{
+    input = (PlatInput){.held = keys | (touch ? KEY_TOUCH : 0), .touch = touch, .touch_x = 17, .touch_y = 19};
+    albw_menu_start(&input, MENU_FIELD, on);
+    if (on) albw_menu_info_key(&input);
+    assert(albw_menu_input(&input, MENU_FIELD) == open);
+    return input.held;
+}
+/* the same, after the game has read the pad once */
+static uint32_t ss_read(uint32_t keys, int touch, int on, int open)
+{
+    ++albw_input_reads;
+    return ss_poll(keys, touch, on, open);
+}
+
+static _Alignas(4) uint8_t rv_items_tab[112], rv_gear_tab[112], rv_window[32], rv_gear_page[128], rv_gear_body[336];
+static uint32_t rv_old_window, rv_old_gear;
+static void rv_setup(void)
+{
+    rv_old_window = W(ui,0x70);
+    rv_old_gear = W(ui,0x54);
+    W(root,0x140) = PTR(rv_items_tab);
+    W(root,0x130) = PTR(rv_gear_tab);
+    W(root,0x158) = PTR(items);
+    W(ui,0x70) = PTR(rv_window);
+    W(ui,0x54) = PTR(rv_gear_page);
+    W(rv_gear_page,0x78) = PTR(rv_gear_body);
+    rv_window[13] = rv_window[14] = 0;
+    items_tapped = gear_tapped = 0;
+}
+static void rv_teardown(void)
+{
+    W(root,0x140) = W(root,0x130) = W(root,0x158) = 0;
+    W(ui,0x70) = rv_old_window;
+    W(ui,0x54) = rv_old_gear;
+}
+/* the game opens a page asked for: its tab, then the page */
+static void rv_open(int state)
+{
+    func_002BEEA8(PTR(root),1,2,3);
+    root[120] = state;
+    root[156] = state == 4 ? 6 : 0;
+    ss_read(0,0,1,1);
+}
+static void rv_open_items(void)
+{
+    ss_read(KEY_START,0,1,1);
+    rv_open(4);
+    assert(items_tapped == 1 && albw_menu_page() == ALBW_PAGE_ITEMS);
+    items_tapped = 0;
+}
+/* Start closes the page (B); the game shows the field again */
+static void rv_close(void)
+{
+    ss_read(0,0,1,1);
+    assert(ss_read(KEY_START,0,1,1) == KEY_B);
+    root[120] = root[156] = 0;
+    ss_read(0,0,1,0);
+    ss_read(0,0,1,0);
+    assert(albw_menu_page() == ALBW_PAGE_NONE && !albw_menu_info_open() && !freezes && !visible);
+}
+
+/* Gear: Y on a piece not found yet. The game shows no description for it (00463E98 hides the window), so no
+ * popup; a later move to a piece that has one must not open the popup unasked (#173 review F5). */
+static void gear_unowned_info(void)
+{
+    rv_setup();
+    rv_open_items();
+    root[120] = 3;                                      /* Gear, a piece selected */
+    W(rv_gear_body,0x130) = 2;
+    assert(albw_menu_page() == ALBW_PAGE_GEAR);
+    assert(ss_read(KEY_Y,0,1,1) == KEY_A);              /* asks the game for the description */
+    assert(ss_poll(KEY_Y,0,1,1) == KEY_A);              /* until the game has read it */
+    assert(ss_read(KEY_Y,0,1,1) == 0);
+    ss_read(0,0,1,1);
+    ss_read(0,0,1,1);
+    assert(!albw_menu_info_open());                     /* not found yet: none */
+    assert(ss_read(KEY_DRIGHT,0,1,1) == KEY_DRIGHT);    /* the next piece */
+    rv_window[13] = rv_window[14] = 3;                  /* the game shows its description */
+    ss_read(0,0,1,1);
+    assert(!albw_menu_info_open());
+    assert(ss_read(KEY_B,0,1,1) == KEY_B);              /* no popup: B is the menu's */
+    ss_read(0,0,1,1);
+    /* Y now: the popup, for the piece shown */
+    assert(ss_read(KEY_Y,0,1,1) == KEY_A);
+    ss_read(KEY_Y,0,1,1);
+    ss_read(0,0,1,1);
+    assert(albw_menu_info_open());
+    assert(ss_read(KEY_Y,0,1,1) == 0 && !albw_menu_info_open());
+    ss_read(0,0,1,1);
+    rv_window[13] = rv_window[14] = 0;
+    root[120] = 4;
+    rv_close();
+    rv_teardown();
 }
 
 static void prompts(void)
@@ -912,6 +1011,7 @@ int main(void)
     start_items();
     page_turning();
     description_popup();
+    gear_unowned_info();
     poll(0,1,0,1);
     W(manager,24) = 2;
     poll(0,0,0,0);

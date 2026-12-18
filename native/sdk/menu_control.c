@@ -449,7 +449,10 @@ static struct {
     uint32_t keys, eaten;   /* as last held; presses the game must not see */
     uint32_t send;          /* a key pressed for the player, until the game has read it */
     uint32_t send_read;     /* albw_input_reads when it was pressed */
+    int check;              /* Gear: open only if the game shows a description for that key */
 } info;
+
+enum { INFO_SETTLE = 2 };   /* reads after the key for the description to come up */
 
 /* The game has a description up (0051ABE4 shows the window at +0x70, 0051AD10 hides it). */
 static int description_up(void)
@@ -475,7 +478,7 @@ static int gear_selected(void)
 /* In Gear, A makes the game show the description (native_page), and a direction selects the first piece. */
 static void show_gear_info(uint32_t pressed)
 {
-    info.open = 1;
+    info.open = info.check = 1;
     info.eaten |= pressed;
     info.send = gear_selected() ? KEY_A : KEY_DRIGHT;
     info.send_read = albw_input_reads;
@@ -503,6 +506,11 @@ void albw_menu_info_key(PlatInput *p)
     }
     p->held &= ~info.eaten;
     if (info.send_read != albw_input_reads) info.send = 0;
+    /* A piece not found yet has no description (00463E98 hides it): no popup then, nor for a later one. */
+    if (info.check && !info.send) {
+        if (!info.open || description_up()) info.check = 0;
+        else if (albw_input_reads - info.send_read > INFO_SETTLE) info.open = info.check = 0;
+    }
     p->held |= info.send;
 }
 
