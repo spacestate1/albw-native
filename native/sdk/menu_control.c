@@ -502,6 +502,18 @@ void albw_menu_info_key(PlatInput *p, int on)
     albw_menu_hands.eaten &= held;
     uint32_t was = albw_menu_hands.eaten;
     if (pressed & KEY_TOUCH) albw_menu_hands.touch_read = albw_input_reads;
+    if (info.send_read != albw_input_reads) info.send = 0;
+    /* Gear: the popup is for the piece asked about, once the game has read the key. One not found yet has no
+     * description (00463E98 hides it): no popup then. Nor for a description that comes up later, or for a piece the
+     * player has moved on to meanwhile. Settled before a key or contact counts as putting the popup away. */
+    if (info.check && !info.send) {
+        uint32_t slot = page == ALBW_PAGE_GEAR ? gear_slot() : 26;
+        if (info.slot >= 26) info.slot = slot;   /* none was selected: the piece the direction sent selects */
+        if (!info.open) info.check = 0;
+        else if (page != ALBW_PAGE_GEAR || slot != info.slot || albw_input_reads - info.send_read > INFO_SETTLE)
+            info.open = info.check = 0;
+        else if (description_up()) info.check = 0;
+    }
     if (page != ALBW_PAGE_ITEMS && page != ALBW_PAGE_GEAR) {
         info.open = info.send = 0;
     } else if (pressed && albw_menu_info_open()) {
@@ -514,18 +526,6 @@ void albw_menu_info_key(PlatInput *p, int on)
         albw_menu_hands.eaten |= KEY_Y;
     } else if (pressed) {
         info.open = 0;
-    }
-    if (info.send_read != albw_input_reads) info.send = 0;
-    /* Gear: the popup is for the piece asked about, once the game has read the key. One not found yet has no
-     * description (00463E98 hides it): no popup then. Nor for a description that comes up later, or for a piece the
-     * player has moved on to meanwhile. */
-    if (info.check && !info.send) {
-        uint32_t slot = page == ALBW_PAGE_GEAR ? gear_slot() : 26;
-        if (info.slot >= 26) info.slot = slot;   /* none was selected: the piece the direction sent selects */
-        if (!info.open) info.check = 0;
-        else if (page != ALBW_PAGE_GEAR || slot != info.slot || albw_input_reads - info.send_read > INFO_SETTLE)
-            info.open = info.check = 0;
-        else if (description_up()) info.check = 0;
     }
     if (albw_menu_info_open()) albw_menu_hands.eaten |= held & KEY_TOUCH;
     /* A contact the game has read is on whatever it touched (002BFF00 marks a button pressed, 8): taken away there,

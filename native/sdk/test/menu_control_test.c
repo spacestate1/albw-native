@@ -649,17 +649,19 @@ static void gear_info_moved_on(void)
     rv_setup();
     rv_open_items();
     root[120] = 3;
-    for (int late = 0; late < 2; ++late) {              /* the move read 2, then 3 reads after the key */
+    for (int late = 0; late < 4; ++late) {              /* the move read 2, then 3 reads after the key */
         W(rv_gear_body,0x130) = 2;                      /* not found yet: the game shows no description */
         rv_window[13] = rv_window[14] = 0;
         assert(ss_read(KEY_Y,0,1,1) == KEY_A);
-        if (late) ss_read(0,0,1,1);
+        if (late & 1) ss_read(0,0,1,1);
         assert(ss_read(KEY_DRIGHT,0,1,1) == KEY_DRIGHT);   /* the player moves on */
         W(rv_gear_body,0x130) = 3;                      /* the game selects a piece found, and describes it */
         rv_window[13] = rv_window[14] = 3;
-        ss_read(0,0,1,1);
+        /* a tap or B on the first poll that sees that description is the page's: no popup was ever up
+         * (#173 review round 3, R3-3) */
+        if (late & 2) assert(ss_read(KEY_B,0,1,1) == KEY_B);
+        else assert(ss_read(0,1,1,1) == KEY_TOUCH && input.touch);
         assert(!albw_menu_info_open());
-        assert(ss_read(0,1,1,1) == KEY_TOUCH && input.touch);   /* a tap is the page's */
         ss_read(0,0,1,1);
     }
     /* the same piece, its description too late: not the popup's either */
