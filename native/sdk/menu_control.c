@@ -484,11 +484,13 @@ static void show_gear_info(uint32_t pressed)
     info.send_read = albw_input_reads;
 }
 
-void albw_menu_info_key(PlatInput *p)
+/* on: single-screen mode. Runs on every poll (not in a replay), so that off closes the popup, and a key the popup
+ * took stays its own until let go. */
+void albw_menu_info_key(PlatInput *p, int on)
 {
     uint32_t held = p->held & (KEY_A | KEY_B | KEY_Y);
     uint32_t pressed = held & ~info.keys;
-    int page = albw_menu_page();
+    int page = on ? albw_menu_page() : ALBW_PAGE_NONE;
     info.keys = held;
     info.eaten &= held;
     if (page != ALBW_PAGE_ITEMS && page != ALBW_PAGE_GEAR) {

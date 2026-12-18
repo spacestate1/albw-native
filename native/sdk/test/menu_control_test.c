@@ -59,7 +59,7 @@ const uint32_t DAT_0029d7d0 = 1234, DAT_001e3220 = 5678;
 int albw_menu_input(PlatInput *, int);
 void albw_menu_start(PlatInput *, int, int);
 int albw_menu_page(void);
-void albw_menu_info_key(PlatInput *);
+void albw_menu_info_key(PlatInput *, int);
 int albw_menu_info_open(void);
 extern uint32_t albw_input_reads;
 uint32_t func_002BEEA8(uint32_t, uint32_t, uint32_t, uint32_t);
@@ -296,7 +296,7 @@ static void page_turning(void)
 static uint32_t info_keys(uint32_t keys)
 {
     PlatInput p = { .held = keys };
-    albw_menu_info_key(&p);
+    albw_menu_info_key(&p, 1);
     return p.held;
 }
 
@@ -390,7 +390,7 @@ static uint32_t ss_poll(uint32_t keys, int touch, int on, int open)
 {
     input = (PlatInput){.held = keys | (touch ? KEY_TOUCH : 0), .touch = touch, .touch_x = 17, .touch_y = 19};
     albw_menu_start(&input, MENU_FIELD, on);
-    if (on) albw_menu_info_key(&input);
+    albw_menu_info_key(&input, on);
     assert(albw_menu_input(&input, MENU_FIELD) == open);
     return input.held;
 }
@@ -476,6 +476,45 @@ static void gear_unowned_info(void)
     assert(albw_menu_info_open());
     assert(ss_read(KEY_Y,0,1,1) == 0 && !albw_menu_info_open());
     ss_read(0,0,1,1);
+    rv_window[13] = rv_window[14] = 0;
+    root[120] = 4;
+    rv_close();
+    rv_teardown();
+}
+
+/* Single-screen mode off and on again (F9, or an Android phone turned) with Items open and the popup up: the
+ * popup does not come back by itself, and a Y it took stays the popup's until let go (#173 review F4). */
+static void info_mode_switch(void)
+{
+    rv_setup();
+    rv_open_items();
+    rv_window[13] = rv_window[14] = 3;                  /* the selected item's description */
+    assert(ss_read(KEY_Y,0,1,1) == 0 && albw_menu_info_open());
+    assert(ss_read(KEY_Y,0,0,1) == 0);                  /* off: Y still held, still not the game's */
+    assert(!albw_menu_info_open());
+    assert(ss_read(KEY_Y,0,0,1) == 0);
+    ss_read(0,0,0,1);
+    ss_read(0,0,1,1);                                   /* on again */
+    assert(!albw_menu_info_open());
+    assert(ss_read(KEY_B,0,1,1) == KEY_B);              /* no popup: B is the menu's */
+    ss_read(0,0,1,1);
+    /* off and on between two polls, with Y held across */
+    assert(ss_read(KEY_Y,0,1,1) == 0 && albw_menu_info_open());
+    ss_read(0,0,1,1);
+    assert(ss_read(KEY_Y,0,1,1) == 0 && !albw_menu_info_open());   /* Y closes it, and is held */
+    assert(ss_read(KEY_Y,0,0,1) == 0);
+    assert(ss_read(KEY_Y,0,1,1) == 0 && !albw_menu_info_open());
+    ss_read(0,0,1,1);
+    /* a Gear key not yet read when it goes off is not sent */
+    root[120] = 3;
+    W(rv_gear_body,0x130) = 2;
+    rv_window[13] = rv_window[14] = 0;
+    assert(ss_read(KEY_Y,0,1,1) == KEY_A);
+    assert(ss_poll(KEY_Y,0,0,1) == 0 && !albw_menu_info_open());
+    ss_read(0,0,0,1);
+    rv_window[13] = rv_window[14] = 3;
+    ss_read(0,0,1,1);
+    assert(!albw_menu_info_open());
     rv_window[13] = rv_window[14] = 0;
     root[120] = 4;
     rv_close();
@@ -1012,6 +1051,7 @@ int main(void)
     page_turning();
     description_popup();
     gear_unowned_info();
+    info_mode_switch();
     poll(0,1,0,1);
     W(manager,24) = 2;
     poll(0,0,0,0);
