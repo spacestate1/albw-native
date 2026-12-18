@@ -62,6 +62,20 @@ static uint32_t find(const uint8_t *d, const char *name) {
     }
     return 0;
 }
+/* a Yaz0 stream for dn bytes of output: lits literal bytes of d, then one back-reference ref (2 or 3 bytes) */
+static uint8_t *yaz0_tail(const uint8_t *d, size_t dn, size_t lits, const uint8_t *ref, size_t ref_n, size_t *size) {
+    uint8_t *s = calloc(1, 16 + lits + lits / 8 + 8), *p = s + 16, *group = NULL;
+    assert(s);
+    memcpy(s, "Yaz0", 4);
+    for (int i = 0; i < 4; i++) s[4 + i] = (uint8_t)(dn >> (24 - 8 * i));
+    for (size_t i = 0; i <= lits; i++) {
+        if (i % 8 == 0) *(group = p++) = 0;
+        if (i < lits) { *group |= (uint8_t)(0x80 >> i % 8); *p++ = d[i]; }
+        else for (size_t k = 0; k < ref_n; k++) *p++ = ref[k];
+    }
+    *size = (size_t)(p - s);
+    return s;
+}
 static uint8_t *slurp(const char *p, size_t *n) {
     FILE *f = fopen(p, "rb");
     if (!f) exit(2);
@@ -119,6 +133,24 @@ int main(int argc, char **argv) {
     assert(region_archive_check(x, a - 1));                           /* the Yaz0 stream cut off */
     assert(region_archive_check(d, dn));                              /* not Yaz0-packed */
     free(x);
+    /* a back-reference longer than the output left: the game's decoder (00115E38) copies all of it and stops only when
+     * exactly nothing is left, so it writes past its buffer (and, past zero, keeps going). Refused, though clipped at
+     * the end it would decode to a good archive. The last 7 bytes are 0 (the last two data words' high bytes). */
+    static const uint8_t zero7[7];
+    assert(dn > 8 && !memcmp(d + dn - 7, zero7, 3) && !memcmp(d + dn - 3, zero7, 3));
+    static const uint8_t len3[] = {0x10, 3}, len18[] = {0x00, 3, 0};   /* 3 bytes from 4 back; 0x12 bytes from 4 back */
+    x = yaz0_tail(d, dn, dn - 3, len3, 2, &a);                         /* exactly the 3 bytes left: fine */
+    assert(!region_archive_check(x, a));
+    free(x);
+    for (int k = 0; k < 2; k++) {
+        x = k ? yaz0_tail(d, dn, dn - 1, len18, 3, &a) : yaz0_tail(d, dn, dn - 1, len3, 2, &a);   /* 1 byte left */
+        uint8_t *clip = yaz0_decompress_alloc(x, a, &m);              /* other users of yaz0.c clip it, as before */
+        assert(clip && m == dn && !memcmp(clip, d, dn));
+        free(clip);
+        if (!region_archive_check(x, a)) { fprintf(stderr, "region_sarc_test: region_archive_check accepts a back-reference past the end (%d)\n", k); return 1; }
+        if (region_archive(x, a, y, b, &n)) { fprintf(stderr, "region_sarc_test: region_archive converts a back-reference past the end (%d)\n", k); return 1; }
+        free(x);
+    }
     static const struct { const char *what; uint32_t at, value; int u16; } damage[] = {
         {"an entry ends past the data", 0x20 + 16 * 3 + 12, 0x1000, 0},
         {"an entry starts after its end", 0x20 + 8, 0x100, 0},

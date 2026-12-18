@@ -84,9 +84,17 @@ static int convert(uint8_t *d, size_t n, const uint8_t *ref, size_t ref_n) {
     return 0;
 }
 
+/* decoded as the game decodes it (00115E38), which trusts the stream: a back-reference past the end of the output is
+ * refused, not clipped, as the game would write past its buffer */
 static uint8_t *unpack(const uint8_t *p, size_t n, size_t *out) {
     size_t size = yaz0_is(p, n) ? yaz0_size(p, n) : 0;
-    return size && size <= 64u << 20 ? yaz0_decompress_alloc(p, n, out) : NULL;
+    uint8_t *d = size && size <= 64u << 20 ? malloc(size) : NULL;
+    if (d && yaz0_decompress_exact(p, n, d, size)) {
+        free(d);
+        d = NULL;
+    }
+    if (d) *out = size;
+    return d;
 }
 
 const char *region_archive_check(const uint8_t *file, size_t n) {
