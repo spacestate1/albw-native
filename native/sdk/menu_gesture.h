@@ -8,6 +8,10 @@
 typedef struct {
     uint32_t keys, eaten;   /* as last held; presses the game must not see (KEY_TOUCH: the contact too) */
     uint32_t touch_read;    /* albw_input_reads when the contact was pressed: the game has read it once this moves */
+    int loaded;             /* a save state was loaded since the last poll (albw_menu_ss_loaded) */
+    int slide;              /* after a load: the contact shown off the buttons the game holds pressed, for one read */
+    int slide_x, slide_y;
+    uint32_t slide_read;    /* albw_input_reads it is shown until */
 } AlbwMenuHands;
 
 extern AlbwMenuHands albw_menu_hands;

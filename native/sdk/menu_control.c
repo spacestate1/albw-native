@@ -532,9 +532,39 @@ void albw_menu_info_key(PlatInput *p, int on)
         info.open = 0;
     }
     if (albw_menu_info_open()) albw_menu_hands.eaten |= held & KEY_TOUCH;
+    /* After a load the game can hold a button pressed under a contact of the saved state (002BFF00, 8). If the
+     * contact held now is the popup's, the game would see it let go there, a tap (0x10). Show it slid off those buttons
+     * for the game's next read first, even if let go meanwhile: the game drops the presses itself (0x20). */
+    if (albw_menu_hands.loaded) {
+        int x, y;
+        albw_menu_hands.loaded = 0;
+        if ((held & albw_menu_hands.eaten & KEY_TOUCH) && albw_hits_slide_off(&x, &y)) {
+            albw_menu_hands.slide = 1;
+            albw_menu_hands.slide_x = x, albw_menu_hands.slide_y = y;
+            albw_menu_hands.slide_read = albw_input_reads;
+        }
+    }
     p->held &= ~albw_menu_hands.eaten;
     if (albw_menu_hands.eaten & KEY_TOUCH) p->touch = 0;
+    if (albw_menu_hands.slide && albw_menu_hands.slide_read == albw_input_reads) {
+        p->touch = 1;
+        p->touch_x = albw_menu_hands.slide_x;
+        p->touch_y = albw_menu_hands.slide_y;
+        p->held |= KEY_TOUCH;
+    } else {
+        albw_menu_hands.slide = 0;
+    }
     p->held |= info.send;
+}
+
+/* A save state was loaded (plat_ss_loaded): the game's touch state is the saved one, the player's hands are not. A
+ * contact held across the load is the loaded game's from its next read on, unless it is the popup's (then
+ * albw_menu_info_key shows it off what the game holds pressed). */
+void albw_menu_ss_loaded(void)
+{
+    albw_menu_hands.loaded = 1;
+    albw_menu_hands.slide = 0;
+    albw_menu_hands.touch_read = albw_input_reads - 1;
 }
 
 static void swallow_keys(PlatInput *p)

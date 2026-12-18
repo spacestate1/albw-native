@@ -1691,6 +1691,7 @@ __attribute__((weak)) int albw_menu_context(int no_player) {
 __attribute__((weak)) int albw_menu_event(int context) { return context != MENU_FIELD; }
 __attribute__((weak)) int albw_menu_page(void) { return ALBW_PAGE_NONE; }
 __attribute__((weak)) void albw_menu_info_key(PlatInput *p, int on) { (void)p; (void)on; }
+__attribute__((weak)) void albw_menu_ss_loaded(void) {}
 __attribute__((weak)) int albw_menu_info_open(void) { return 0; }
 __attribute__((weak)) int albw_strip_has_pouch(void) { return 0; }
 static void pause_view_update(int menu_open);   /* pause_view.c */
@@ -2942,6 +2943,7 @@ __attribute__((weak)) void albw_menu_start(PlatInput *p, int context, int on) {
 static void plat_ss_reset_ui(void) {
     rb_invalidate_all();
     pause_view_reset();   /* a still picture of the old scene */
+    albw_menu_ss_loaded();   /* the held contact against the loaded game's pressed buttons (sdk/menu_control.c) */
     g_title_prompt = 0;
     g_title_pending = 0;
     g_title_rb_frame = 0;

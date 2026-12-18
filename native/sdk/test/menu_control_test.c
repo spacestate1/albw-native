@@ -881,18 +881,125 @@ static void info_touch_read(void)
 }
 
 /* A save state: menu_control.o's statics are saved and restored with the game (tools/gen_ssmap.py saves every
- * sdk object but the host-side ones). menu_control_test.sh gathers them in one section. */
+ * sdk object but the host-side ones). menu_control_test.sh gathers them in one section. The game's own touch state
+ * goes with them: the buttons' hit boxes (pressed, 8) and whether its last read had a contact. Then plat_ss_loaded
+ * tells menu_control (albw_menu_ss_loaded), as the platform does after every load. */
 extern char __start_ss_menu_control[], __stop_ss_menu_control[];
+void albw_menu_ss_loaded(void);
 static char ss_state[4096];
+static uint8_t ss_hits[RH_CAP][32];
+static int ss_touch;
 static void ss_save(void)
 {
     size_t n = __stop_ss_menu_control - __start_ss_menu_control;
     assert(n && n <= sizeof ss_state);
     memcpy(ss_state, __start_ss_menu_control, n);
+    memcpy(ss_hits, rh_box, sizeof rh_box);
+    ss_touch = rh_touch;
 }
 static void ss_load(void)
 {
     memcpy(__start_ss_menu_control, ss_state, __stop_ss_menu_control - __start_ss_menu_control);
+    memcpy(rh_box, ss_hits, sizeof rh_box);
+    rh_touch = ss_touch;
+    albw_menu_ss_loaded();
+}
+
+/* A state saved while the game held a button pressed under a contact (Close, held), loaded while the popup holds a
+ * contact (a tap that put it away, still held): the loaded game has Close pressed, and with the contact the popup's
+ * it would see it let go there, a tap on Close. The game's own way out instead: the poll after the load shows the
+ * contact slid off every button the game holds pressed (a point its pane test puts outside them), for the game's
+ * next read even if let go before it; the game drops the press (0x20) and the button's own code sees that. Then the
+ * contact is the popup's until let go. A load again before or after that read does the same. A button over every
+ * such point: the press is dropped as the game drops one whose page has closed (8 cleared, no 0x10). A contact that is
+ * the page's after the load is left to the game, and Y does not take it, even one pressed in the frame the state
+ * was saved in (#173 review round 3, R3-2). */
+static void load_held(const float *button, int how)
+{
+    const float *rects[] = {button, RH_ITEM};
+    rh_setup(2, rects);
+    ss_x = 160, ss_y = 226;                             /* on the button */
+    rh_read(0,1);
+    rh_read(0,1);
+    assert(rh_pressed(0));
+    ss_save();                                          /* saved with the button pressed */
+    if (how == 4) {   /* let go and touched again before the game's next read, and loaded in that frame too */
+        ss_poll(0,0,1,1);
+        assert(ss_poll(0,1,1,1) == KEY_TOUCH);
+        ss_load();
+        assert(ss_poll(0,1,1,1) == KEY_TOUCH);
+        /* the contact is the loaded game's from its next read on: Y asks for nothing, as over one it has read */
+        assert(ss_poll(KEY_Y,1,1,1) == KEY_TOUCH && input.touch_x == 160 && !albw_menu_info_open());
+        rh_read(KEY_Y,1);
+        assert(rh_pressed(0));
+        ss_x = 160, ss_y = 100;
+        rh_read(0,1);
+        rh_read(0,0);
+        rh_read(0,0);
+        assert(!rh_taps && rh_drops == 1 && !rh_pressed(0) && !albw_menu_info_open());
+        rh_teardown();
+        return;
+    }
+    rh_read(0,0);                                       /* let go on it: its own tap, before the load */
+    rh_read(0,0);
+    assert(rh_taps == 1 && !rh_pressed(0));
+    rh_taps = rh_drops = 0;
+    if (how == 3) {                                     /* a contact on the page, the game's after the load */
+        assert(rh_read(0,1) == KEY_TOUCH);
+        ss_load();
+        assert(ss_poll(0,1,1,1) == KEY_TOUCH && input.touch_x == 160 && input.touch_y == 226);
+        rh_read(0,1);
+        assert(rh_pressed(0) && !rh_drops && !rh_taps);   /* still pressed: the game's rules from here */
+        ss_x = 160, ss_y = 100;
+        rh_read(0,1);
+        rh_read(0,0);
+        rh_read(0,0);
+        assert(!rh_taps && rh_drops == 1 && !rh_pressed(0));
+        rh_teardown();
+        return;
+    }
+    assert(rh_read(KEY_Y,0) == 0 && albw_menu_info_open());
+    rh_read(0,0);
+    assert(rh_read(0,1) == 0 && !input.touch && !albw_menu_info_open());   /* a tap puts it away, held */
+    ss_load();
+    uint32_t got = ss_poll(0,1,1,1);                    /* the poll after the load */
+    int x = input.touch_x, y = input.touch_y, shown = input.touch;
+    if (how == 1) got = ss_poll(0,0,1,1), x = input.touch_x, y = input.touch_y, shown = input.touch;   /* let go */
+    if (how == 2) {   /* the same state again while that is pending; then after the game has read it */
+        ss_load();
+        assert(ss_poll(0,1,1,1) == KEY_TOUCH && input.touch_x == x && input.touch_y == y);
+        rh_read(0,1);
+        ss_load();
+        got = ss_poll(0,1,1,1), x = input.touch_x, y = input.touch_y, shown = input.touch;
+    }
+    for (int i = 0; i < 3; ++i) assert(rh_read(0,how != 1) == 0 && !input.touch);
+    rh_read(0,0);
+    rh_read(0,0);
+    assert(!rh_taps);                                   /* the button never acts */
+    assert(!rh_pressed(0) && !rh_pressed(1));
+    float pt[2] = {x - 160.0f, 120.0f - y};
+    if (button[0] > 0 || button[2] < 319 || button[1] > 0 || button[3] < 239) {
+        assert(got == KEY_TOUCH && shown && !func_004077E4(PTR(rh_pane[0]), pt));   /* off the button */
+        assert(rh_drops == 1 + (how == 2));
+    } else {
+        assert(got == 0 && !shown && !rh_drops);        /* nowhere off it: dropped without a word */
+    }
+    assert(!albw_menu_info_open());
+    rh_teardown();
+}
+static void info_load_held(void)
+{
+    static const float RH_BACK[4] = {-1, 212, 321, 246}, RH_ALL[4] = {-1, -1, 321, 241};
+    rv_setup();
+    rv_open_items();
+    rv_window[13] = rv_window[14] = 3;                  /* the selected item's description */
+    for (int how = 0; how < 5; ++how) load_held(RH_CLOSE, how);
+    load_held(RH_BACK, 0);                              /* Warp's Back: 322 x 34, the same height */
+    load_held(RH_ALL, 0);                               /* a box over the whole screen (a map) */
+    ss_x = 17, ss_y = 19;
+    rv_window[13] = rv_window[14] = 0;
+    rv_close();
+    rv_teardown();
 }
 
 /* A load (F7) while the popup holds a key or a contact the player has not let go: still the popup's until let go,
@@ -1543,6 +1650,7 @@ int main(void)
     info_touch();
     info_touch_read();
     info_load();
+    info_load_held();
     gear_info_keys();
     gear_info_moved_on();
     closing_spent(KEY_L);
