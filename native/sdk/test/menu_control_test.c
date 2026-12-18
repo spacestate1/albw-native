@@ -640,6 +640,58 @@ static void gear_info_keys(void)
     rv_teardown();
 }
 
+/* Gear: Y on a piece not found yet, then straight on to one that has a description. That description is not the
+ * one asked for: no popup, and the next tap is the page's. Also a description that comes up after the reads it was
+ * waited for, and Gear with nothing selected yet, where the key sent is a direction (#173 review round 2, N2). */
+static void gear_info_moved_on(void)
+{
+    rv_setup();
+    rv_open_items();
+    root[120] = 3;
+    for (int late = 0; late < 2; ++late) {              /* the move read 2, then 3 reads after the key */
+        W(rv_gear_body,0x130) = 2;                      /* not found yet: the game shows no description */
+        rv_window[13] = rv_window[14] = 0;
+        assert(ss_read(KEY_Y,0,1,1) == KEY_A);
+        if (late) ss_read(0,0,1,1);
+        assert(ss_read(KEY_DRIGHT,0,1,1) == KEY_DRIGHT);   /* the player moves on */
+        W(rv_gear_body,0x130) = 3;                      /* the game selects a piece found, and describes it */
+        rv_window[13] = rv_window[14] = 3;
+        ss_read(0,0,1,1);
+        assert(!albw_menu_info_open());
+        assert(ss_read(0,1,1,1) == KEY_TOUCH && input.touch);   /* a tap is the page's */
+        ss_read(0,0,1,1);
+    }
+    /* the same piece, its description too late: not the popup's either */
+    W(rv_gear_body,0x130) = 2;
+    rv_window[13] = rv_window[14] = 0;
+    assert(ss_read(KEY_Y,0,1,1) == KEY_A);
+    ss_read(0,0,1,1);
+    albw_input_reads += 2;                              /* reads with no poll in between */
+    rv_window[13] = rv_window[14] = 3;
+    ss_read(0,0,1,1);
+    assert(!albw_menu_info_open());
+    assert(ss_read(KEY_B,0,1,1) == KEY_B);              /* no popup: B is the menu's */
+    ss_read(0,0,1,1);
+    /* nothing selected: the direction sent selects the first piece, and its description is the popup */
+    W(rv_gear_body,0x130) = 26;
+    rv_window[13] = rv_window[14] = 0;
+    assert(ss_read(KEY_Y,0,1,1) == KEY_DRIGHT);
+    W(rv_gear_body,0x130) = 0;
+    rv_window[13] = rv_window[14] = 3;
+    ss_read(0,0,1,1);
+    assert(albw_menu_info_open());
+    assert(ss_read(KEY_DDOWN,0,1,1) == KEY_DDOWN && albw_menu_info_open());   /* up: it follows the selection */
+    W(rv_gear_body,0x130) = 5;
+    ss_read(0,0,1,1);
+    assert(albw_menu_info_open());
+    assert(ss_read(KEY_B,0,1,1) == 0 && !albw_menu_info_open());
+    ss_read(0,0,1,1);
+    rv_window[13] = rv_window[14] = 0;
+    root[120] = 4;
+    rv_close();
+    rv_teardown();
+}
+
 /* L or R on Items while a contact is held: the closing Bs wait for it to be let go, and all 8 can pass. The page
  * turn is then given up with them; a later close by the game (or a tab) must not turn the page after all
  * (#173 review F6). */
@@ -1248,6 +1300,7 @@ int main(void)
     info_mode_switch();
     info_touch();
     gear_info_keys();
+    gear_info_moved_on();
     closing_spent(KEY_L);
     closing_spent(KEY_R);
     page_cycle();

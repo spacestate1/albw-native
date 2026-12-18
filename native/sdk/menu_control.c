@@ -451,6 +451,7 @@ static struct {
     uint32_t send;          /* a key pressed for the player, until the game has read it */
     uint32_t send_read;     /* albw_input_reads when it was pressed */
     int check;              /* Gear: open only if the game shows a description for that key */
+    uint32_t slot;          /* Gear: the piece asked about (26 and up: none selected yet) */
 } info;
 
 enum { INFO_SETTLE = 2 };   /* reads after the key for the description to come up */
@@ -468,12 +469,12 @@ int albw_menu_info_open(void)
     return info.open && description_up();
 }
 
-/* Has the player picked a piece of equipment yet? Gear opens with none selected. */
-static int gear_selected(void)
+/* The piece of equipment selected; 26 and up: none yet (Gear opens with none selected). */
+static uint32_t gear_slot(void)
 {
     uint32_t page = WORD(data_007142C8[0], 0x54);
     uint32_t body = page ? WORD(page, 0x78) : 0;
-    return body && WORD(body, 0x130) < 26;
+    return body ? WORD(body, 0x130) : 26;
 }
 
 /* In Gear, A makes the game show the description (native_page), and a direction selects the first piece. */
@@ -481,7 +482,8 @@ static void show_gear_info(uint32_t pressed)
 {
     info.open = info.check = 1;
     info.eaten |= pressed;
-    info.send = gear_selected() ? KEY_A : KEY_DRIGHT;
+    info.slot = gear_slot();
+    info.send = info.slot < 26 ? KEY_A : KEY_DRIGHT;
     info.send_read = albw_input_reads;
 }
 
@@ -509,15 +511,21 @@ void albw_menu_info_key(PlatInput *p, int on)
     } else if (pressed) {
         info.open = 0;
     }
+    if (info.send_read != albw_input_reads) info.send = 0;
+    /* Gear: the popup is for the piece asked about, once the game has read the key. One not found yet has no
+     * description (00463E98 hides it): no popup then. Nor for a description that comes up later, or for a piece the
+     * player has moved on to meanwhile. */
+    if (info.check && !info.send) {
+        uint32_t slot = page == ALBW_PAGE_GEAR ? gear_slot() : 26;
+        if (info.slot >= 26) info.slot = slot;   /* none was selected: the piece the direction sent selects */
+        if (!info.open) info.check = 0;
+        else if (page != ALBW_PAGE_GEAR || slot != info.slot || albw_input_reads - info.send_read > INFO_SETTLE)
+            info.open = info.check = 0;
+        else if (description_up()) info.check = 0;
+    }
     if (albw_menu_info_open()) info.eaten |= held & KEY_TOUCH;
     p->held &= ~info.eaten;
     if (info.eaten & KEY_TOUCH) p->touch = 0;
-    if (info.send_read != albw_input_reads) info.send = 0;
-    /* A piece not found yet has no description (00463E98 hides it): no popup then, nor for a later one. */
-    if (info.check && !info.send) {
-        if (!info.open || description_up()) info.check = 0;
-        else if (albw_input_reads - info.send_read > INFO_SETTLE) info.open = info.check = 0;
-    }
     p->held |= info.send;
 }
 
