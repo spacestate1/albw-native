@@ -21,7 +21,7 @@ enum { INFO_HALF_W = 161, INFO_Y = 4, INFO_H = 168, INFO_CORNER = 13 };
 static void pause_view_update(int menu_open) {
     g_pause.page = menu_open ? albw_menu_page() : ALBW_PAGE_NONE;
     g_pause.info = g_pause.page && albw_menu_info_open();
-    g_pause.pouch = albw_strip_has_pouch();
+    g_pause.pouch = g_pause.page == ALBW_PAGE_ITEMS && albw_strip_has_pouch();
     if (!menu_open) g_backdrop_ready = 0;   /* kept while a message hides it */
 }
 
