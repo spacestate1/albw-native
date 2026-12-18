@@ -391,7 +391,8 @@ static uint32_t ss_poll(uint32_t keys, int touch, int on, int open)
     input = (PlatInput){.held = keys | (touch ? KEY_TOUCH : 0), .touch = touch, .touch_x = 17, .touch_y = 19};
     albw_menu_start(&input, MENU_FIELD, on);
     albw_menu_info_key(&input, on);
-    assert(albw_menu_input(&input, MENU_FIELD) == open);
+    int got = albw_menu_input(&input, MENU_FIELD);
+    assert(open < 0 || got == open);   /* open < 0: either */
     return input.held;
 }
 /* the same, after the game has read the pad once */
@@ -518,6 +519,25 @@ static void info_mode_switch(void)
     rv_window[13] = rv_window[14] = 0;
     root[120] = 4;
     rv_close();
+    rv_teardown();
+}
+
+/* L or R on Items while a contact is held: the closing Bs wait for it to be let go, and all 8 can pass. The page
+ * turn is then given up with them; a later close by the game (or a tab) must not turn the page after all
+ * (#173 review F6). */
+static void closing_spent(uint32_t key)
+{
+    rv_setup();
+    rv_open_items();
+    assert(!(ss_read(key,1,1,1) & (KEY_B | key)));       /* the turn is asked for; no B under the contact */
+    for (int i = 0; i < 8 * 15 + 1; ++i) assert(!(ss_read(0,1,1,1) & KEY_B));
+    assert(ss_read(0,0,1,1) == 0);                      /* let go: no more Bs */
+    root[120] = root[156] = 0;                          /* the game closes Items by itself */
+    for (int i = 0; i < 15 + 1; ++i) ss_read(0,0,1,-1);
+    func_002BEEA8(PTR(root),1,2,3);
+    assert(!gear_tapped && !items_tapped);              /* L: no Gear */
+    assert(!freezes && !visible);                       /* R: no map */
+    assert(ss_read(0,0,1,0) == 0 && albw_menu_page() == ALBW_PAGE_NONE);
     rv_teardown();
 }
 
@@ -1052,6 +1072,8 @@ int main(void)
     description_popup();
     gear_unowned_info();
     info_mode_switch();
+    closing_spent(KEY_L);
+    closing_spent(KEY_R);
     poll(0,1,0,1);
     W(manager,24) = 2;
     poll(0,0,0,0);

@@ -676,10 +676,11 @@ int albw_menu_input(PlatInput *p, int context)
         /* B goes through the original close animations, 8 times 15 of the game's
          * reads apart: opening transitions would have ignored the first edge. Each
          * B is held until one of the game's reads has seen it, and the reads in
-         * between see it let go, so each one is a new press. */
+         * between see it let go, so each one is a new press. After the last, a page asked for (L / R) is given
+         * up: a later close by the game or a tab must not open it. */
         if (menu.closing && albw_input_reads - menu.closing_read >= 15) {
             menu.closing_read = albw_input_reads;
-            if (++menu.closing > 8) menu.closing = 0;
+            if (++menu.closing > 8) menu.closing = menu.want = 0;
         }
         if (menu.closing) {
             int owns_page = page && (page == root || (state == GEAR && page == WORD(ui,0x54)) ||
