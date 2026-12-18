@@ -500,6 +500,8 @@ void albw_menu_info_key(PlatInput *p, int on)
     int page = on ? albw_menu_page() : ALBW_PAGE_NONE;
     albw_menu_hands.keys = held;
     albw_menu_hands.eaten &= held;
+    uint32_t was = albw_menu_hands.eaten;
+    if (pressed & KEY_TOUCH) albw_menu_hands.touch_read = albw_input_reads;
     if (page != ALBW_PAGE_ITEMS && page != ALBW_PAGE_GEAR) {
         info.open = info.send = 0;
     } else if (pressed && albw_menu_info_open()) {
@@ -526,8 +528,26 @@ void albw_menu_info_key(PlatInput *p, int on)
         else if (description_up()) info.check = 0;
     }
     if (albw_menu_info_open()) albw_menu_hands.eaten |= held & KEY_TOUCH;
+    /* A contact the game has read is on whatever it touched (002BFF00 marks a button pressed, 8): taken away there,
+     * it would be a release on it, a tap (0x10). Move it off for one read first, as a stylus cancels a press (the
+     * game sets 0x20 and drops it), even if let go meanwhile; as albw_menu_input cancels an A press. */
+    if ((albw_menu_hands.eaten & ~was & KEY_TOUCH) && !(pressed & KEY_TOUCH) &&
+        albw_menu_hands.touch_read != albw_input_reads) {
+        albw_menu_hands.cancel = 1;
+        albw_menu_hands.cancel_read = albw_input_reads;
+        albw_menu_hands.cancel_x = p->touch_x < 160 ? 319 : 0;
+        albw_menu_hands.cancel_y = p->touch_y < 120 ? 239 : 0;
+    }
     p->held &= ~albw_menu_hands.eaten;
     if (albw_menu_hands.eaten & KEY_TOUCH) p->touch = 0;
+    if (albw_menu_hands.cancel && albw_menu_hands.cancel_read == albw_input_reads) {
+        p->touch = 1;
+        p->touch_x = albw_menu_hands.cancel_x;
+        p->touch_y = albw_menu_hands.cancel_y;
+        p->held |= KEY_TOUCH;
+    } else {
+        albw_menu_hands.cancel = 0;
+    }
     p->held |= info.send;
 }
 
