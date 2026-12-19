@@ -2,7 +2,7 @@
 # packaging/android/build_apk.sh's ARM64 library check (its ALBW_APK_ARM64_CHECK block), run on small
 # AArch64 libraries built here from runtime/arm64_layout.h as the staged libmain.so / libalbwboot.so:
 # a library linked for the other layout (ALBW_ODIN_LAYOUT; a stale libmain.so packaged with
-# ALBW_APK_SKIP_LINK=1) or one that does not sit in the game range is refused (PR #152 review F1).
+# ALBW_APK_SKIP_LINK=1) or one that does not sit in the game range is refused (PR #152 review F1, F2).
 # Needs clang with the AArch64 target, ld.lld and llvm-readelf (the pinned LLVM).
 #   bash tools/tests/apk_arm64_check_test.sh
 set -euo pipefail
@@ -39,6 +39,24 @@ lib odin.so -DALBW_ODIN_LAYOUT
 lib big.so -DFIXTURE_BIG
 cp "$T/default.so" "$T/bare.so"   # a library from before the layout record
 llvm-objcopy --remove-section=.albw_layout "$T/bare.so"
+# a LOAD segment at address 0 (4 KiB, no file bytes), the first program header, before the ones at the
+# game base: a copy's PT_GNU_STACK header made PT_LOAD and moved to the front
+python3 - "$T/default.so" "$T/low.so" <<'PY'
+import struct, sys
+b = bytearray(open(sys.argv[1], "rb").read())
+phoff, = struct.unpack_from("<Q", b, 0x20)
+size, num = struct.unpack_from("<HH", b, 0x36)
+ph = [bytes(b[phoff + i * size:phoff + (i + 1) * size]) for i in range(num)]
+stack = [h for h in ph if struct.unpack_from("<I", h)[0] == 0x6474E551]   # PT_GNU_STACK
+if not stack:
+    sys.exit("no PT_GNU_STACK header")
+low = struct.pack("<IIQQQQQQ", 1, 4, 0, 0, 0, 0, 0x1000, 0x1000)         # PT_LOAD, R, vaddr 0
+ph.remove(stack[0])
+b[phoff:phoff + num * size] = b"".join([low] + ph)
+open(sys.argv[2], "wb").write(b)
+PY
+"$re" -lW "$T/low.so" 2>/dev/null | grep -m1 LOAD | grep -q 'LOAD *0x[0-9a-f]* 0x0000000000000000 ' \
+    || { echo "apk_arm64_check_test: low.so has no LOAD segment at address 0" >&2; "$re" -lW "$T/low.so" >&2; exit 1; }
 
 fail=0
 # expect <accept|refuse> <what> <libmain.so> <libalbwboot.so> <ALBW_ODIN_LAYOUT> [message the refusal names]
@@ -70,5 +88,6 @@ expect accept "Odin libmain.so, Odin boot"        odin.so    odin.so    1
 expect refuse "default libmain.so packaged for Odin (marker odin)"  default.so odin.so 1 'layout'
 expect refuse "Odin libmain.so packaged for default (marker default)" odin.so default.so 0 'layout'
 expect refuse "libmain.so without a layout record" bare.so default.so 0 'layout'
+expect refuse "LOAD segments at 0 and at the game base" low.so default.so 0 'game range'
 expect refuse "libmain.so past the game range"   big.so default.so 0 'game range'
 exit $fail

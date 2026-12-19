@@ -125,11 +125,11 @@ if [[ $ABI == arm64-v8a ]]; then
     # boot.c loads libmain.so into the game range of runtime/arm64_layout.h, which stays below ART's boot image
     base=$(sed -n 's/^#define ALBW_A64_GAME_BASE *\(0x[0-9a-fA-F]*\)u.*/\1/p' native/runtime/arm64_layout.h)
     span=$(sed -n 's/^#define ALBW_A64_GAME_SPAN *\(0x[0-9a-fA-F]*\)u.*/\1/p' native/runtime/arm64_layout.h)
-    start=0
+    start=-1   # no LOAD segment yet (a segment at address 0 is one)
     end=0
     while read -r type _ vaddr _ _ memsz _; do
         if [[ $type == LOAD ]]; then
-            if (( !start || vaddr < start )); then start=$((vaddr)); fi
+            if (( start < 0 || vaddr < start )); then start=$((vaddr)); fi
             if (( vaddr + memsz > end )); then end=$((vaddr + memsz)); fi
         fi
     done < <("$readelf" -lW "$lib")
