@@ -61,23 +61,6 @@ if [[ $ABI == arm64-v8a ]]; then
         echo "ARM64 layout mismatch. Relink with the same ALBW_ODIN_LAYOUT setting." >&2
         exit 1
     fi
-    # boot.c loads libmain.so into the game range of runtime/arm64_layout.h, which stays below ART's boot image
-    base=$(sed -n 's/^#define ALBW_A64_GAME_BASE *\(0x[0-9a-fA-F]*\)u.*/\1/p' native/runtime/arm64_layout.h)
-    span=$(sed -n 's/^#define ALBW_A64_GAME_SPAN *\(0x[0-9a-fA-F]*\)u.*/\1/p' native/runtime/arm64_layout.h)
-    start=0
-    end=0
-    while read -r type _ vaddr _ _ memsz _; do
-        if [[ $type == LOAD ]]; then
-            if (( !start || vaddr < start )); then start=$((vaddr)); fi
-            if (( vaddr + memsz > end )); then end=$((vaddr + memsz)); fi
-        fi
-    done < <("$NDK"/toolchains/llvm/prebuilt/$NDK_HOST/bin/llvm-readelf -lW $OUT/libmain.so)
-    if [[ -z "$base" || -z "$span" ]] || (( start != base || end <= base || end > base + span )); then
-        printf 'libmain.so ends at %#x: it does not fit the game range %s +%s (runtime/arm64_layout.h)\n' \
-            "${end:-0}" "$base" "${span:-?}" >&2
-        exit 1
-    fi
-    printf 'libmain.so: %s..%#x fits the game range (+%s)\n' "$base" "$end" "$span"
 fi
 boot_flags=()
 if [[ $ABI == arm64-v8a && ${ALBW_ODIN_LAYOUT:-0} == 1 ]]; then boot_flags+=(-DALBW_ODIN_LAYOUT); fi
@@ -134,6 +117,42 @@ P=$OUT/pkg
 rm -rf $P && mkdir -p $P/lib/$ABI
 cp $OUT/libmain.so $OUT/libalbwboot.so $SDLI/lib/libSDL3.so $P/lib/$ABI/
 "$NDK"/toolchains/llvm/prebuilt/$NDK_HOST/bin/llvm-strip --strip-debug $P/lib/$ABI/libmain.so
+# ALBW_APK_ARM64_CHECK_BEGIN
+# ARM64: the libraries as they go into the APK (tools/tests/apk_arm64_check_test.sh)
+if [[ $ABI == arm64-v8a ]]; then
+    readelf="$NDK"/toolchains/llvm/prebuilt/$NDK_HOST/bin/llvm-readelf
+    lib=$P/lib/$ABI/libmain.so
+    # boot.c loads libmain.so into the game range of runtime/arm64_layout.h, which stays below ART's boot image
+    base=$(sed -n 's/^#define ALBW_A64_GAME_BASE *\(0x[0-9a-fA-F]*\)u.*/\1/p' native/runtime/arm64_layout.h)
+    span=$(sed -n 's/^#define ALBW_A64_GAME_SPAN *\(0x[0-9a-fA-F]*\)u.*/\1/p' native/runtime/arm64_layout.h)
+    start=0
+    end=0
+    while read -r type _ vaddr _ _ memsz _; do
+        if [[ $type == LOAD ]]; then
+            if (( !start || vaddr < start )); then start=$((vaddr)); fi
+            if (( vaddr + memsz > end )); then end=$((vaddr + memsz)); fi
+        fi
+    done < <("$readelf" -lW "$lib")
+    if [[ -z "$base" || -z "$span" ]] || (( start != base || end <= base || end > base + span )); then
+        printf 'libmain.so ends at %#x: it does not fit the game range %s +%s (runtime/arm64_layout.h)\n' \
+            "${end:-0}" "$base" "${span:-?}" >&2
+        exit 1
+    fi
+    printf 'libmain.so: %s..%#x fits the game range (+%s)\n' "$base" "$end" "$span"
+    # built for the layout libalbwboot.so reserves: runtime/arm64_layout.h's ALBW_A64_LAYOUT_ID, which
+    # pmem.c and boot.c put in their .albw_layout sections (the layout marker only says what was asked for)
+    layout_id() { { "$readelf" -p .albw_layout "$1" 2>/dev/null || true; } | sed -n 's/^ *\[ *[0-9a-f]*\] //p'; }
+    main_id=$(layout_id "$lib")
+    boot_id=$(layout_id $P/lib/$ABI/libalbwboot.so)
+    if [[ -z $main_id || $main_id != "$boot_id" ]]; then
+        printf 'ARM64 layout mismatch: libmain.so is built for "%s", libalbwboot.so for "%s".\n' \
+            "${main_id:-no layout}" "${boot_id:-no layout}" >&2
+        echo "Relink libmain.so with the same ALBW_ODIN_LAYOUT setting (not ALBW_APK_SKIP_LINK=1)." >&2
+        exit 1
+    fi
+    printf 'libmain.so, libalbwboot.so: %s\n' "${main_id%% game=*}"
+fi
+# ALBW_APK_ARM64_CHECK_END
 cp $J/dex/classes.dex $P/
 cp $OUT/base.apk $OUT/unsigned.apk
 (cd $P && zip -q -r ../unsigned.apk classes.dex && zip -q -0 -r ../unsigned.apk lib)   # libraries stored: loaded in place

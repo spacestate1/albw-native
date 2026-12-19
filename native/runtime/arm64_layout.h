@@ -33,15 +33,33 @@
 #ifdef ALBW_ODIN_LAYOUT
 /* Odin 3 Portal, Android 15. ART uses 0x14000000..0x24000000 and
  * 0x3a0a9000..0x4a0a9000 for its main and large object spaces. */
+#define ALBW_A64_LAYOUT_NAME "odin"
 #define ALBW_A64_HEAP_BASE   0x10000000u
 #define ALBW_A64_DEVICE_BASE 0x24000000u
 #define ALBW_A64_STACKS_BASE 0x4E000000u
 #define ALBW_A64_VRAM_BASE   0x38000000u
 #define ALBW_A64_ARENA_BASE  0x28000000u
 #else
+#define ALBW_A64_LAYOUT_NAME "default"
 #define ALBW_A64_HEAP_BASE   0x12000000u
 #define ALBW_A64_DEVICE_BASE 0x16000000u
 #define ALBW_A64_STACKS_BASE 0x1A000000u
 #define ALBW_A64_VRAM_BASE   0x1E000000u
 #define ALBW_A64_ARENA_BASE  0x32000000u
 #endif
+
+/* The layout a library was built for, in its .albw_layout section: runtime/pmem.c puts it in libmain.so,
+ * boot.c in libalbwboot.so, both from this table with the same ALBW_ODIN_LAYOUT. build_apk.sh reads it
+ * from the two libraries it packages and refuses an APK where they differ (a stale libmain.so with
+ * ALBW_APK_SKIP_LINK=1 would map its ranges, MAP_FIXED, over memory the other layout leaves to ART). */
+#define ALBW_A64_STR_(x) #x
+#define ALBW_A64_STR(x) ALBW_A64_STR_(x)
+#define ALBW_A64_LAYOUT_ID "albw-a64-layout " ALBW_A64_LAYOUT_NAME \
+    " game=" ALBW_A64_STR(ALBW_A64_GAME_BASE) "+" ALBW_A64_STR(ALBW_A64_GAME_SPAN) \
+    " heap=" ALBW_A64_STR(ALBW_A64_HEAP_BASE) "+" ALBW_A64_STR(ALBW_A64_HEAP_SIZE) \
+    " device=" ALBW_A64_STR(ALBW_A64_DEVICE_BASE) "+" ALBW_A64_STR(ALBW_A64_DEVICE_SIZE) \
+    " stacks=" ALBW_A64_STR(ALBW_A64_STACKS_BASE) "+" ALBW_A64_STR(ALBW_A64_STACKS_SIZE) \
+    " vram=" ALBW_A64_STR(ALBW_A64_VRAM_BASE) "+" ALBW_A64_STR(ALBW_A64_VRAM_SIZE) \
+    " arena=" ALBW_A64_STR(ALBW_A64_ARENA_BASE) "+" ALBW_A64_STR(ALBW_A64_ARENA_SIZE)
+#define ALBW_A64_LAYOUT_RECORD \
+    __attribute__((used, section(".albw_layout"))) static const char albw_a64_layout_id[] = ALBW_A64_LAYOUT_ID;

@@ -21,6 +21,7 @@
 #endif
 
 #ifdef __aarch64__
+ALBW_A64_LAYOUT_RECORD   /* libalbwboot.so's layout, checked against libmain.so's (build_apk.sh) */
 #define GAME_BASE ALBW_A64_GAME_BASE
 /* runtime/arm64_layout.h: 64 MiB, below the boot image's lowest base (0x6F000000 on the Pixel 8 Pro).
  * 256 MiB reached into it after about one zygote start in three, and the game did not start at all. */

@@ -48,6 +48,9 @@ static const struct { uintptr_t base; size_t size; } AREA[PMEM_COUNT] = {
     [PMEM_STACKS] = {0x58000000u, 0x04000000u},
 #endif
 };
+#ifdef ALBW_ARM64_LAYOUT
+ALBW_A64_LAYOUT_RECORD   /* libmain.so's layout, checked against libalbwboot.so's (build_apk.sh) */
+#endif
 static uint8_t *g_base[PMEM_COUNT];
 static int g_fixed = -1;
 
