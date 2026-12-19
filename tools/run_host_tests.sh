@@ -1149,9 +1149,13 @@ suite_runtime_ss_compile() {
         # checked on load; Android's boot.c reserves the same fixed address gfx.c maps
         sed -n '/ALBW_SS_VRAM_BEGIN/,/ALBW_SS_VRAM_END/p' native/runtime/savestate.c > "$TMP/ssbuf/ss_vram_block.inc" || return 1
         grep -q 'ss_vram_base_check' "$TMP/ssbuf/ss_vram_block.inc" || { echo "savestate.c: no ALBW_SS_VRAM block" >&2; return 1; }
+        sed -n '/ALBW_BOOT_VRAM_BEGIN/,/ALBW_BOOT_VRAM_END/p' packaging/android/boot.c > "$TMP/ssbuf/boot_vram_block.inc" || return 1
+        grep -q 'VRAM_SPAN_ARM64' "$TMP/ssbuf/boot_vram_block.inc" || { echo "boot.c: no ALBW_BOOT_VRAM block" >&2; return 1; }
         clang "${cf[@]}" -Werror -I"$TMP/ssbuf" native/runtime/test/ss_vram_test.c -o "$TMP/ss_vram_test_$m" || return 1
         "$TMP/ss_vram_test_$m" || return 1
-        grep -qE '^#define VRAM_BASE_ARM64 ALBW_A64_VRAM_BASE$' packaging/android/boot.c || { echo "boot.c: ARM64 VRAM reservation is not runtime/arm64_layout.h's ALBW_A64_VRAM_BASE" >&2; return 1; }
+        # ss_vram_test checks the block's values; its ARM64 branch must be the one the ARM64 build takes
+        grep -qE '^#define VRAM_BASE VRAM_BASE_ARM64$' "$TMP/ssbuf/boot_vram_block.inc" && grep -qE '^#define VRAM_SPAN VRAM_SPAN_ARM64$' "$TMP/ssbuf/boot_vram_block.inc" \
+            || { echo "boot.c: ARM64 VRAM reservation is not runtime/arm64_layout.h's ALBW_A64_VRAM_BASE / ALBW_A64_VRAM_SIZE" >&2; return 1; }
         # the ARM64 fixed layout (runtime/arm64_layout.h): clear of ART's regions in an app process, reserved by
         # boot.c at load and taken over by pmem.c (Pixel 8 Pro playtest, PR #152 D3). The layout uses the heap
         # spaces' growth-limit clamp, so the app must not ask for largeHeap.

@@ -39,15 +39,19 @@ ALBW_A64_LAYOUT_RECORD   /* libalbwboot.so's layout, checked against libmain.so'
  * (ALBW_VRAM_RESERVED). On some devices it is taken even this early (GitHub #31, AYN Thor); VRAM
  * then goes elsewhere, which the game handles since the converted code that hard-coded the 3DS
  * address asks gfx.c (albw_vram_base). */
-/* ARM64: native/runtime/arm64_layout.h (runtime.h ALBW_VRAM_ARM64_BASE); the same fixed address every run,
- * so save states survive a restart (PR #152 D3; tools/run_host_tests.sh checks it) */
+/* ARM64: native/runtime/arm64_layout.h (runtime.h ALBW_VRAM_ARM64_BASE, ALBW_VRAM_SIZE); the same fixed
+ * address every run, so save states survive a restart (PR #152 D3). */
+/* ALBW_BOOT_VRAM_BEGIN (native/runtime/test/ss_vram_test.c checks these against runtime.h on the host) */
 #define VRAM_BASE_ARM64 ALBW_A64_VRAM_BASE
+#define VRAM_SPAN_ARM64 ALBW_A64_VRAM_SIZE
 #ifdef __aarch64__
 #define VRAM_BASE VRAM_BASE_ARM64
+#define VRAM_SPAN VRAM_SPAN_ARM64
 #else
 #define VRAM_BASE 0x1F000000u
-#endif
 #define VRAM_SPAN 0x00600000u
+#endif
+/* ALBW_BOOT_VRAM_END */
 
 static void reserve_vram(void) {
     static int done;

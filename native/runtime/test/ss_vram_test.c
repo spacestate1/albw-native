@@ -3,7 +3,11 @@
  * the state records the VRAM base it was saved with (VBAS) and a load into VRAM elsewhere is refused,
  * never accepted silently.
  *
+ * Also packaging/android/boot.c's load-time VRAM reservation (its ALBW_BOOT_VRAM block): the range boot.c
+ * reserves is the one runtime.h / sdk/gfx.c map over, on ARM64 and on armv7 (PR #152 review F3).
+ *
  *   sed -n '/ALBW_SS_VRAM_BEGIN/,/ALBW_SS_VRAM_END/p' native/runtime/savestate.c > <dir>/ss_vram_block.inc
+ *   sed -n '/ALBW_BOOT_VRAM_BEGIN/,/ALBW_BOOT_VRAM_END/p' packaging/android/boot.c > <dir>/boot_vram_block.inc
  *   clang -std=gnu11 -Wall -Wextra -Werror -Inative/include -I<dir> native/runtime/test/ss_vram_test.c && ./a.out
  * (tools/run_host_tests.sh runs it on both 32-bit and 64-bit.) */
 #include <stdint.h>
@@ -12,6 +16,7 @@
 
 #include "../runtime.h"
 #include "ss_vram_block.inc"
+#include "boot_vram_block.inc"
 
 static int g_checks, g_fail;
 #define CHECK(c) do { g_checks++; if (!(c)) { g_fail++; fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
@@ -38,6 +43,13 @@ int main(void) {
     CHECK(albw_vram_home_for(0) == 0x1F000000u);
     CHECK(albw_vram_home_for(1) == 0x1E000000u);
     CHECK(ALBW_VRAM_SIZE == 0x600000u);
+
+    /* boot.c reserves what gfx.c maps: ARM64 (arm64_layout.h, as recorded in the layout identity) and
+     * the 3DS range its other builds reserve (the host's branch of the block) */
+    CHECK(VRAM_BASE_ARM64 == ALBW_VRAM_ARM64_BASE);
+    CHECK(VRAM_SPAN_ARM64 == ALBW_VRAM_SIZE && VRAM_SPAN_ARM64 == ALBW_A64_VRAM_SIZE);
+    CHECK(VRAM_BASE == ALBW_VRAM_3DS_BASE);
+    CHECK(VRAM_SPAN == ALBW_VRAM_SIZE);
 
     printf("ss_vram: %d checks, %d failed (%d-bit)\n", g_checks, g_fail, (int)(sizeof(void *) * 8));
     return g_fail != 0;
