@@ -2,7 +2,8 @@
 # packaging/android/build_apk.sh's ARM64 library check (its ALBW_APK_ARM64_CHECK block), run on small
 # AArch64 libraries built here from runtime/arm64_layout.h as the staged libmain.so / libalbwboot.so:
 # a library linked for the other layout (ALBW_ODIN_LAYOUT; a stale libmain.so packaged with
-# ALBW_APK_SKIP_LINK=1) or one that does not sit in the game range is refused (PR #152 review F1, F2).
+# ALBW_APK_SKIP_LINK=1) or one that does not sit in the game range is refused (PR #152 review F1, F2),
+# judged by the staged copy even when the link's $OUT/libmain.so would pass (F4).
 # Needs clang with the AArch64 target, ld.lld and llvm-readelf (the pinned LLVM).
 #   bash tools/tests/apk_arm64_check_test.sh
 set -euo pipefail
@@ -60,13 +61,14 @@ PY
 
 fail=0
 # expect <accept|refuse> <what> <libmain.so> <libalbwboot.so> <ALBW_ODIN_LAYOUT> [message the refusal names]
+#        [the link's own $OUT/libmain.so; default: the packaged one]
 expect() {
-    local want=$1 what=$2 main=$3 boot=$4 odin=$5 msg=${6:-} rc=0 layout=default
+    local want=$1 what=$2 main=$3 boot=$4 odin=$5 msg=${6:-} orig=${7:-$3} rc=0 layout=default
     [[ $odin == 1 ]] && layout=odin
     rm -rf "$T/out" && mkdir -p "$T/out/pkg/lib/arm64-v8a"
     # the link's layout marker says what the build asked for; the libraries are what is packaged
     echo -n $layout > "$T/out/arm64-layout.txt"
-    cp "$T/$main" "$T/out/libmain.so"
+    cp "$T/$orig" "$T/out/libmain.so"
     cp "$T/$main" "$T/out/pkg/lib/arm64-v8a/libmain.so"
     cp "$T/$boot" "$T/out/pkg/lib/arm64-v8a/libalbwboot.so"
     (ABI=arm64-v8a OUT=$T/out P=$T/out/pkg NDK=$T/ndk NDK_HOST=linux-x86_64 ALBW_ODIN_LAYOUT=$odin
@@ -90,4 +92,7 @@ expect refuse "Odin libmain.so packaged for default (marker default)" odin.so de
 expect refuse "libmain.so without a layout record" bare.so default.so 0 'layout'
 expect refuse "LOAD segments at 0 and at the game base" low.so default.so 0 'game range'
 expect refuse "libmain.so past the game range"   big.so default.so 0 'game range'
+# what is checked is the staged copy that goes into the APK, not the link's output next to it (review F4)
+expect refuse "staged Odin libmain.so, link output default" odin.so default.so 0 'layout' default.so
+expect refuse "staged libmain.so past the game range, link output fits" big.so default.so 0 'game range' default.so
 exit $fail
