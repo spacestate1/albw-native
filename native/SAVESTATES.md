@@ -39,11 +39,13 @@ saving run is carried over (restored frames hold it).
 VRAM's fixed address is 0x1F000000. The experimental ARM64 Android port has its own table,
 `native/runtime/arm64_layout.h`: ART already holds most of the low 2 GiB in an app process, so the heap
 0x12000000, device memory 0x16000000, stacks 0x1A000000 and VRAM 0x1E000000 sit in the gap the heap's
-growth limit leaves, the arena 0x32000000 in the large object space's gap, and the game 0x60000000
+growth limit leaves, the arena 0x32000000 in the large object space's gap, and the game 0x66000000
 (64 MiB) below ART's boot image. `packaging/android/boot.c` reserves all of them when the app loads, and
 pmem.c and sdk/gfx.c take them over (`ALBW_PMEM_RESERVED`, `ALBW_VRAM_RESERVED`);
 `native/runtime/test/arm64_layout_test.c` checks the table against ART's regions on a Pixel 8 Pro
-(Android 17). A run whose areas or VRAM could not
+(Android 17) and, with `ALBW_ODIN_LAYOUT=1`, the Odin 3 Portal (Android 15).
+The Odin build puts the heap at 0x10000000, device memory at 0x24000000, the arena at
+0x28000000, VRAM at 0x38000000 and stacks at 0x4E000000. A run whose areas or VRAM could not
 get their fixed addresses saves this-run-only states ("- this run only"). Every state records its
 VRAM base (section VBAS) and a load into VRAM elsewhere is refused with both addresses, never
 accepted silently (PR #152 D3; `native/runtime/test/ss_vram_test.c`).

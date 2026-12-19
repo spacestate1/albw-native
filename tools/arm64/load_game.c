@@ -1,6 +1,7 @@
 /* Load and initialize the whole game library without entering SDL/Java. */
 #define _GNU_SOURCE
 #include <android/dlext.h>
+#include "../../native/runtime/arm64_layout.h"
 #include <dlfcn.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -8,16 +9,16 @@
 int main(int argc, char **argv) {
   if (argc != 2)
     return 2;
-  void *base = mmap((void *)0x60000000, 0x10000000, PROT_NONE,
+  void *base = mmap((void *)ALBW_A64_GAME_BASE, ALBW_A64_GAME_SPAN, PROT_NONE,
                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
-  if (base != (void *)0x60000000) {
+  if (base != (void *)ALBW_A64_GAME_BASE) {
     puts("low-address reservation failed");
     return 3;
   }
   android_dlextinfo ex = {0};
   ex.flags = ANDROID_DLEXT_RESERVED_ADDRESS;
   ex.reserved_addr = base;
-  ex.reserved_size = 0x10000000;
+  ex.reserved_size = ALBW_A64_GAME_SPAN;
   void *h = android_dlopen_ext(argv[1], RTLD_NOW, &ex);
   if (!h) {
     puts(dlerror());

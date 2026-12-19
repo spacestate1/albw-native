@@ -43,6 +43,10 @@ existing mappings.
 
 ## Build
 
+For the Odin 3 Portal, export `ALBW_ODIN_LAYOUT=1` before linking and packaging.
+This selects fixed addresses outside the Android 15 heap and JIT mappings observed
+on that device. Load a normal in-game save after switching layouts.
+
 Use the LLVM major pinned in `tools/llvm_version` (the one CI and the host
 tests use) with its development headers, clang++, llvm-config, llc, llvm-nm
 and llvm-objcopy, plus Python, CMake, Ninja, JDK, Android SDK and NDK. The

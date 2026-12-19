@@ -1160,6 +1160,9 @@ suite_runtime_ss_compile() {
             clang -m64 -std=gnu11 -O1 -Wall -Wextra -Werror -I"$TMP/ssbuf" native/runtime/test/arm64_layout_test.c \
                 -o "$TMP/arm64_layout_test" || return 1
             "$TMP/arm64_layout_test" || return 1
+            clang -m64 -std=gnu11 -O1 -Wall -Wextra -Werror -DALBW_ODIN_LAYOUT -I"$TMP/ssbuf" native/runtime/test/arm64_layout_test.c \
+                -o "$TMP/arm64_layout_odin" || return 1
+            "$TMP/arm64_layout_odin" || return 1
         fi
         # a game thread with no fixed stack slot (os.c): low-memory stack on x86-64 (PR #152 review F2)
         sed -n '/ALBW_OS_FALLBACK_BEGIN/,/ALBW_OS_FALLBACK_END/p' native/sdk/os.c > "$TMP/ssbuf/os_fallback_block.inc" || return 1

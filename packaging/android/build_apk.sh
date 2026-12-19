@@ -55,22 +55,35 @@ fi
 # ---------------------------------------------------------------- the game library
 [[ "${ALBW_APK_SKIP_LINK:-0}" == 1 ]] || ALBW_ARCH=$ARCH tools/link.sh
 if [[ $ABI == arm64-v8a ]]; then
-    # boot.c loads libmain.so into the game range of runtime/arm64_layout.h, which stays below ART's boot image
-    span=$(sed -n 's/^#define ALBW_A64_GAME_SPAN *\(0x[0-9a-fA-F]*\)u.*/\1/p' native/runtime/arm64_layout.h)
-    end=0
-    while read -r type _ vaddr _ _ memsz _; do
-        [[ $type == LOAD ]] && (( vaddr + memsz > end )) && end=$(( vaddr + memsz ))
-    done < <("$NDK"/toolchains/llvm/prebuilt/$NDK_HOST/bin/llvm-readelf -lW $OUT/libmain.so)
-    if [[ -z "$span" ]] || (( end <= 0x60000000 || end > 0x60000000 + span )); then
-        printf 'libmain.so ends at %#x: it does not fit the game range 0x60000000 +%s (runtime/arm64_layout.h)\n' \
-            "${end:-0}" "${span:-?}" >&2
+    layout=default
+    if [[ ${ALBW_ODIN_LAYOUT:-0} == 1 ]]; then layout=odin; fi
+    if [[ ! -f "$OUT/arm64-layout.txt" || $(cat "$OUT/arm64-layout.txt") != "$layout" ]]; then
+        echo "ARM64 layout mismatch. Relink with the same ALBW_ODIN_LAYOUT setting." >&2
         exit 1
     fi
-    printf 'libmain.so: 0x60000000..%#x fits the game range (+%s)\n' "$end" "$span"
+    # boot.c loads libmain.so into the game range of runtime/arm64_layout.h, which stays below ART's boot image
+    base=$(sed -n 's/^#define ALBW_A64_GAME_BASE *\(0x[0-9a-fA-F]*\)u.*/\1/p' native/runtime/arm64_layout.h)
+    span=$(sed -n 's/^#define ALBW_A64_GAME_SPAN *\(0x[0-9a-fA-F]*\)u.*/\1/p' native/runtime/arm64_layout.h)
+    start=0
+    end=0
+    while read -r type _ vaddr _ _ memsz _; do
+        if [[ $type == LOAD ]]; then
+            if (( !start || vaddr < start )); then start=$((vaddr)); fi
+            if (( vaddr + memsz > end )); then end=$((vaddr + memsz)); fi
+        fi
+    done < <("$NDK"/toolchains/llvm/prebuilt/$NDK_HOST/bin/llvm-readelf -lW $OUT/libmain.so)
+    if [[ -z "$base" || -z "$span" ]] || (( start != base || end <= base || end > base + span )); then
+        printf 'libmain.so ends at %#x: it does not fit the game range %s +%s (runtime/arm64_layout.h)\n' \
+            "${end:-0}" "$base" "${span:-?}" >&2
+        exit 1
+    fi
+    printf 'libmain.so: %s..%#x fits the game range (+%s)\n' "$base" "$end" "$span"
 fi
+boot_flags=()
+if [[ $ABI == arm64-v8a && ${ALBW_ODIN_LAYOUT:-0} == 1 ]]; then boot_flags+=(-DALBW_ODIN_LAYOUT); fi
 # the loader that puts the game at its fixed address (packaging/android/boot.c)
 "$NDK"/toolchains/llvm/prebuilt/$NDK_HOST/bin/clang --target=$TRIPLE -O2 -fPIC -shared \
-    -Wl,-soname,libalbwboot.so -Wl,-z,max-page-size=16384 -o $OUT/libalbwboot.so packaging/android/boot.c -ldl -llog
+    -Wl,-soname,libalbwboot.so -Wl,-z,max-page-size=16384 -o $OUT/libalbwboot.so ${boot_flags[@]+"${boot_flags[@]}"} packaging/android/boot.c -ldl -llog
 
 # ---------------------------------------------------------------- Java: SDL's activity
 J=$OUT/java

@@ -43,6 +43,16 @@ typedef struct { uint64_t lo, hi; const char *what; } Range;
  * must not use. Pixel 8 Pro, Android 17, 4 KiB pages, dalvik.vm.heapsize 512m, heapgrowthlimit 256m: the
  * same in 7 cold starts; the boot image's base from 8 fresh runtimes (0x6f790000..0x70fd4000, 0x63b0000
  * long) widened to ART's +-16 MiB window around 0x70000000. */
+#ifdef ALBW_ODIN_LAYOUT
+/* Odin 3 Portal, Android 15. Include the JIT mapping that straddles 0x60000000. */
+static const Range ART[] = {
+    {0x00000000u, 0x02000000u, "near-null"},
+    {0x14000000u, 0x24000000u, "dalvik-main space"},
+    {0x3a0a9000u, 0x4a0a9000u, "large object space"},
+    {0x5a0a9000u, 0x620a9000u, "JIT cache and runtime mappings"},
+    {0x6f000000u, 0x773b0000u, "boot image"},
+};
+#else
 static const Range ART[] = {
     {0x00000000u, 0x02000000u, "near-null: a stray small game pointer must fault"},
     {0x02000000u, 0x12000000u, "dalvik-main space (clamped to the growth limit)"},
@@ -52,6 +62,7 @@ static const Range ART[] = {
     {0x4835f000u, 0x4c36b000u, "jit-cache, @base.art"},
     {0x6f000000u, 0x773b0000u, "boot image, .oat, zygote and non-moving space (random base per zygote start)"},
 };
+#endif
 
 static int overlap(Range a, Range b) { return a.lo < b.hi && b.lo < a.hi; }
 

@@ -20,15 +20,28 @@
  * VRAM base, as before. */
 #pragma once
 
-#define ALBW_A64_GAME_BASE   0x60000000u   /* tools/link.sh --image-base */
+/* Stay above the Odin 3 Portal JIT mappings (through 0x620a9000 on Android 15)
+ * and below ART's boot image on both devices. */
+#define ALBW_A64_GAME_BASE   0x66000000u
 #define ALBW_A64_GAME_SPAN   0x04000000u   /* libmain.so needs 34 MiB (build_apk.sh checks it fits) */
-#define ALBW_A64_HEAP_BASE   0x12000000u
 #define ALBW_A64_HEAP_SIZE   0x04000000u
-#define ALBW_A64_DEVICE_BASE 0x16000000u
 #define ALBW_A64_DEVICE_SIZE 0x04000000u
-#define ALBW_A64_STACKS_BASE 0x1A000000u
 #define ALBW_A64_STACKS_SIZE 0x04000000u
-#define ALBW_A64_VRAM_BASE   0x1E000000u
 #define ALBW_A64_VRAM_SIZE   0x00600000u
-#define ALBW_A64_ARENA_BASE  0x32000000u
 #define ALBW_A64_ARENA_SIZE  0x10000000u
+
+#ifdef ALBW_ODIN_LAYOUT
+/* Odin 3 Portal, Android 15. ART uses 0x14000000..0x24000000 and
+ * 0x3a0a9000..0x4a0a9000 for its main and large object spaces. */
+#define ALBW_A64_HEAP_BASE   0x10000000u
+#define ALBW_A64_DEVICE_BASE 0x24000000u
+#define ALBW_A64_STACKS_BASE 0x4E000000u
+#define ALBW_A64_VRAM_BASE   0x38000000u
+#define ALBW_A64_ARENA_BASE  0x28000000u
+#else
+#define ALBW_A64_HEAP_BASE   0x12000000u
+#define ALBW_A64_DEVICE_BASE 0x16000000u
+#define ALBW_A64_STACKS_BASE 0x1A000000u
+#define ALBW_A64_VRAM_BASE   0x1E000000u
+#define ALBW_A64_ARENA_BASE  0x32000000u
+#endif

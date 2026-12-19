@@ -49,6 +49,10 @@ FLAGS = ['-std=gnu11', '-fms-extensions', '-O2', '-g', '-fPIC', '-femulated-tls'
          '-DALBW_ARM64_LAYOUT', '-include', 'native/include/android_compat.h',
          '-I', str(ROOT / 'native/include'), '-I', str(SDL / 'include'), *EXTRA]
 
+ODIN_LAYOUT = os.environ.get('ALBW_ODIN_LAYOUT') == '1'
+if ODIN_LAYOUT:
+    FLAGS.append('-DALBW_ODIN_LAYOUT')
+
 
 def code_bin():
     # the game-code image, chosen as tools/link.sh and build_decomp.py choose it
@@ -246,9 +250,14 @@ def main():
     defined = B / 'defined.txt'
     defined.write_text(output(['llvm-nm', '--defined-only', '--format=just-symbols', *native, gameobj]))
     names = output([sys.executable, 'tools/gen_names.py', 'native/names.txt', defined]).split()
+    layout = (ROOT / 'native/runtime/arm64_layout.h').read_text()
+    base = re.search(r'^#define ALBW_A64_GAME_BASE +([0-9a-fA-Fx]+)u', layout, re.M).group(1)
     out = B / 'libmain.so'
+    # An interrupted relink must not leave the previous layout marker valid.
+    marker = B / 'arm64-layout.txt'
+    marker.unlink(missing_ok=True)
     run([CC, '-shared', '-Wl,-Bsymbolic', '-Wl,-soname,libmain.so', '-Wl,-z,max-page-size=16384',
-         '-Wl,--image-base=0x60000000', '-Wl,--build-id=sha1', '-o', out, *native, stubobj, gameobj,
+         f'-Wl,--image-base={base}', '-Wl,--build-id=sha1', '-o', out, *native, stubobj, gameobj,
          '-L', SDL / 'lib', '-lSDL3', '-lm', '-lz', '-llog', '-landroid', '-lEGL', '-ldl',
          *names, '-Wl,-Map=' + str(out) + '.map'])
     dyn = output(['llvm-readelf', '-W', '--dyn-syms', out])
@@ -274,6 +283,7 @@ def main():
              ROOT / 'native/runtime/ss_convert.c'])
     with open(str(out) + '.ssmap', 'w') as stream:
         run([sys.executable, 'tools/gen_ssmap.py', str(out) + '.map', out], stdout=stream)
+    marker.write_text('odin' if ODIN_LAYOUT else 'default')
     print(f'linked {out}', flush=True)
 
 

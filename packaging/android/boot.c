@@ -1,5 +1,5 @@
 /* libalbwboot.so: SDL's activity (ALBWActivity.java) loads this instead of the game, and calls its
- * SDL_main. It reserves the game library's link address (tools/link.sh: --image-base=0x60000000),
+ * SDL_main. It reserves the game library's link address (linker --image-base),
  * loads libmain.so into that reservation (android_dlopen_ext, ANDROID_DLEXT_RESERVED_ADDRESS) and
  * runs the game's SDL_main. At the same address in every run, the pointers a save state holds into
  * the game's code and data stay valid (native/runtime/savestate.c). If the range is taken, the
@@ -20,13 +20,13 @@
 #define MAP_FIXED_NOREPLACE 0x100000
 #endif
 
-#define GAME_BASE 0x60000000u
 #ifdef __aarch64__
+#define GAME_BASE ALBW_A64_GAME_BASE
 /* runtime/arm64_layout.h: 64 MiB, below the boot image's lowest base (0x6F000000 on the Pixel 8 Pro).
  * 256 MiB reached into it after about one zygote start in three, and the game did not start at all. */
 #define GAME_SPAN ALBW_A64_GAME_SPAN
-_Static_assert(GAME_BASE == ALBW_A64_GAME_BASE, "runtime/arm64_layout.h: the game's link address");
 #else
+#define GAME_BASE 0x60000000u
 #define GAME_SPAN 0x02000000u   /* 32 MiB: the library's segments end below 0x61500000 */
 #endif
 
