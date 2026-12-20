@@ -7,8 +7,9 @@ lpDefaultChar and lpUsedDefaultChar and only 0 or WC_ERR_INVALID_CHARS as flags,
 0 or MB_ERR_INVALID_CHARS; anything else fails the call (ERROR_INVALID_PARAMETER / ERROR_INVALID_FLAGS).
 
 A call fails this test when its code page can resolve to UTF-8 (CP_ACP, CP_THREAD_ACP, CP_UTF8, 65001, or a
-variable) and it passes such an argument. A variable code page is accepted only in the else-arm of a
-"<var> == CP_UTF8 ? ... : <call>" in the same statement, where it cannot be UTF-8.
+variable) and it passes such an argument. A variable code page is accepted only where it cannot be UTF-8: in the
+else-arm of a "<var> == CP_UTF8 ? ... : <call>" holding the call, or as the statement of an
+"if (<var> != CP_UTF8)".
 
 Usage: win_codepage_test.py [FILE ...]   (default: every tracked *.c / *.h / *.cpp file that names either
 function). Selftest: win_codepage_test.py --selftest.
@@ -20,8 +21,10 @@ import sys
 FUNCS = ('WideCharToMultiByte', 'MultiByteToWideChar')
 UTF8_CAPABLE = {'CP_ACP', 'CP_OEMCP', 'CP_THREAD_ACP', 'CP_UTF8', '65001', '0', '1', '3'}   # CP_ACP 0, CP_OEMCP 1, CP_THREAD_ACP 3
 OTHER_LITERAL = re.compile(r'^\d+$')
-NULLISH = {'NULL', '0', 'nullptr', '(void *)0', '((void *)0)', '(LPCCH)0', '(LPBOOL)0', '(const char *)0',
-           '(int *)0', '(BOOL *)0'}
+# NULL, 0 or nullptr, bare or cast to a pointer type, in any spacing and parentheses (matched with no whitespace)
+NULLISH = re.compile(r'^\(*(?:\((?:const)?[A-Za-z_]\w*\**\))?(?:NULL|0|nullptr)\)*$')
+# keywords a call can follow in a statement (anything else before the name makes it a declaration)
+CALL_PREFIX = {'return', 'else', 'do', 'case'}
 OK_FLAGS = {
     'WideCharToMultiByte': {'0', 'WC_ERR_INVALID_CHARS'},
     'MultiByteToWideChar': {'0', 'MB_ERR_INVALID_CHARS'},
@@ -91,6 +94,33 @@ def statement_before(text, pos):
     return text[k + 1:pos]
 
 
+def in_else_arm(stmt, cp):
+    """The end of stmt (the call) is in the else-arm of a "<cp> == CP_UTF8 ? a : b" ternary of stmt."""
+    for g in re.finditer(r'\b' + re.escape(cp) + r'\s*==\s*CP_UTF8\s*\?', stmt):
+        depth, nested, arm = 0, 0, False
+        for c in stmt[g.end():]:
+            if c in '([{':
+                depth += 1
+            elif c in ')]}':
+                depth -= 1
+                if depth < 0:
+                    break          # the group holding the ternary closed before the call
+            elif depth == 0 and c == '?':
+                nested += 1
+            elif depth == 0 and c == ':':
+                if nested:
+                    nested -= 1
+                else:
+                    arm = True
+            elif depth == 0 and c == ',' and arm:
+                arm = False        # the else-arm ended: the call is the next argument
+                break
+        else:
+            if arm:
+                return True
+    return False
+
+
 def check_source(name, src):
     bad = []
     text = strip_comments(src)
@@ -98,7 +128,7 @@ def check_source(name, src):
         func = m.group(1)
         before = text[:m.start()]
         prev = re.search(r'([A-Za-z_]\w*)\s*$', before)
-        if prev and prev.group(1) != 'return':
+        if prev and prev.group(1) not in CALL_PREFIX:
             continue   # a declaration (int __stdcall WideCharToMultiByte(...)), not a call
         args, _ = split_args(text, m.end() - 1)
         line = src.count('\n', 0, m.start()) + 1
@@ -113,8 +143,8 @@ def check_source(name, src):
             can_be_utf8 = False
         else:
             stmt = statement_before(text, m.start())
-            g = re.search(r'\b' + re.escape(cp) + r'\s*==\s*CP_UTF8\s*\?', stmt)
-            can_be_utf8 = not (g and ':' in stmt[g.end():])
+            guard = re.fullmatch(r'\s*(?:else\s+)?if\s*\(\s*' + re.escape(cp) + r'\s*!=\s*CP_UTF8\s*\)\s*', stmt)
+            can_be_utf8 = not (guard or in_else_arm(stmt, cp))
         if not can_be_utf8:
             continue
         problems = []
@@ -123,7 +153,7 @@ def check_source(name, src):
             problems.append(f'flags {flags}')
         if func == 'WideCharToMultiByte':
             for idx, what in ((6, 'lpDefaultChar'), (7, 'lpUsedDefaultChar')):
-                if norm(args[idx]) not in NULLISH:
+                if not NULLISH.match(re.sub(r'\s+', '', args[idx])):
                     problems.append(f'{what} {norm(args[idx])}')
         if problems:
             bad.append(f'{name}:{line}: {func}({cp}, ...) can run as CP_UTF8 (UTF-8 active code page) but passes '
@@ -146,6 +176,17 @@ def selftest():
         ('/* WideCharToMultiByte(CP_ACP, 0, w, n, s, k, NULL, &lossy) */', 0),
         ('int __stdcall WideCharToMultiByte(unsigned cp, unsigned long f, const wchar_t *w, int n, char *s, int k,'
          ' const char *d, int *used);', 0),
+        # Codex F7 (PR #180): a call after else is a call; a ternary closed before the call does not guard it; nor
+        # does one whose else-arm ended at a comma; an if (cp != CP_UTF8) guard does; a cast NULL is NULL
+        ('if (ok) foo(); else WideCharToMultiByte(cp, 0, w, n, s, k, NULL, &lossy);', 1),
+        ('int n = (cp == CP_UTF8 ? 1 : 2) + WideCharToMultiByte(cp, 0, w, n, s, k, NULL, &lossy);', 1),
+        ('g(cp == CP_UTF8 ? 0 : 1, WideCharToMultiByte(cp, 0, w, n, s, k, NULL, &lossy));', 1),
+        ('int nl = cp == CP_UTF8 ? f(1, 2) : WideCharToMultiByte(cp, 0, w, n, s, k, NULL, &lossy);', 0),
+        ('int nl = cp == CP_UTF8 ? f(1, 2) : (k > 0 ? WideCharToMultiByte(cp, 0, w, n, s, k, NULL, &lossy) : 0);', 0),
+        ('if (cp != CP_UTF8) WideCharToMultiByte(cp, 0, w, n, s, k, "?", &lossy);', 0),
+        ('if (cp != CP_UTF8) x = 1; WideCharToMultiByte(cp, 0, w, n, s, k, "?", &lossy);', 1),
+        ('WideCharToMultiByte(CP_UTF8, 0, w, -1, s, k, NULL, (BOOL*)0);', 0),
+        ('WideCharToMultiByte(CP_UTF8, 0, w, -1, s, k, (const char*)NULL, ( LPBOOL ) 0);', 0),
     ]
     fails = 0
     for src, want in cases:
