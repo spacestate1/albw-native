@@ -35,6 +35,17 @@
 #include "update_check.h"
 #endif
 
+/* bytes for one path (windows/update_check.h: MAX_PATH * 4, room for a long UTF-8 path); the same on the host */
+#ifndef ALBW_PATH_MAX
+#define ALBW_PATH_MAX (260 * 4)
+#endif
+
+/* out = dir/name; -1 (out not to be used) when it does not fit in n bytes */
+static int albw_upd_join(char *out, size_t n, const char *dir, const char *name) {
+    int r = snprintf(out, n, "%s/%s", dir, name);
+    return r >= 0 && (size_t)r < n ? 0 : -1;
+}
+
 /* ================================================================ 1. Pure-C Core */
 
 /* ---- strict HTTPS URL & manual redirect parsing */
@@ -316,7 +327,7 @@ static int albw_upd_fs_mkdir_one(const char *path) {
 }
 
 static int albw_upd_fs_mkdirs(const char *path, int is_file) {
-    char d[1024];
+    char d[ALBW_PATH_MAX];
     size_t len = strlen(path);
     if (len == 0 || len >= sizeof d) return -1;
     memcpy(d, path, len + 1);
@@ -496,7 +507,7 @@ static int albw_upd_win_rm(const char *path, int depth) {
                 else {
                     name[nl] = 0;
                     if (strcmp(name, ".") && strcmp(name, "..")) {
-                        char sub[1024];
+                        char sub[ALBW_PATH_MAX];
                         int r = snprintf(sub, sizeof sub, "%s/%s", path, name);
                         if (r < 0 || (size_t)r >= sizeof sub || albw_upd_win_rm(sub, depth + 1) != 0) rc = -1;
                     }
@@ -516,7 +527,7 @@ static int albw_upd_win_rm(const char *path, int depth) {
 static int albw_upd_fs_rm_rf(const char *path) {
 #ifdef ALBW_UPD_HOST_TEST
     /* anchor at the parent folder: the caller's own path up to it is trusted, the last entry is not */
-    char parent[1024];
+    char parent[ALBW_PATH_MAX];
     size_t n = strlen(path);
     while (n > 1 && path[n - 1] == '/') n--;
     if (!n || n >= sizeof parent) return -1;
@@ -568,7 +579,7 @@ static int albw_upd_fs_list_top(const char *dir, char (*names)[128], int max_n) 
     closedir(dp);
     return count;
 #else
-    char pat[1024];
+    char pat[ALBW_PATH_MAX];
     int r = snprintf(pat, sizeof pat, "%s/*", dir);
     if (r < 0 || (size_t)r >= sizeof pat) return -1;
     WIN32_FIND_DATAA fd;
@@ -931,7 +942,7 @@ static AlbwZipErr albw_upd_zip_extract_ex(const char *zip_path, const char *dest
         }
         if (albw_zip_seek(f, data_off) != 0) { rc = ALBW_ZIP_ERR_IO; break; }
 
-        char outpath[1024];
+        char outpath[ALBW_PATH_MAX];
         int pr = snprintf(outpath, sizeof outpath, "%s/%s", dest_dir, e->relpath);
         if (pr < 0 || (size_t)pr >= sizeof outpath) { rc = ALBW_ZIP_ERR_PATH; break; }
         if (albw_upd_fs_mkdirs(outpath, 1) != 0) { rc = ALBW_ZIP_ERR_IO; break; }
@@ -1032,7 +1043,11 @@ static int albw_upd_check_magic(const char *path, const void *magic, size_t mlen
 
 static int albw_upd_verify_extracted(const char *extract_dir, const char *expected_ver,
                                      char *err, size_t err_n) {
-    char p[1024];
+    char p[ALBW_PATH_MAX];
+    if (strlen(extract_dir) + sizeof "/albw.ssmap" > sizeof p) {   /* the longest name below (Codex F1) */
+        if (err) snprintf(err, err_n, "Extracted package path too long");
+        return -1;
+    }
     snprintf(p, sizeof p, "%s/ALBW.exe", extract_dir);
     if (albw_upd_check_magic(p, "MZ", 2, 64) != 0) {
         if (err) snprintf(err, err_n, "Extracted package missing valid ALBW.exe");
@@ -1090,10 +1105,10 @@ static int albw_upd_verify_extracted(const char *extract_dir, const char *expect
 #define ALBW_UPD_TXN_MAX 128
 
 typedef struct {
-    char exe_dir[512];
-    char backup_dir[512];
+    char exe_dir[ALBW_PATH_MAX];
+    char backup_dir[ALBW_PATH_MAX];
     char backup_name[96];
-    char old_exe_path[512];
+    char old_exe_path[ALBW_PATH_MAX];
     int moved_exe_to_old;
     int rollback_failed;
     char installed[ALBW_UPD_TXN_MAX][128];
@@ -1125,7 +1140,7 @@ static int albw_upd_fs_list_backups(const char *dir, char (*names)[128], int max
     while (count < max_n && (de = readdir(dp)) != NULL) {
         if (strlen(de->d_name) >= 128 || !albw_upd_is_backup_name(de->d_name)) continue;
         /* only real backup folders count: regular files named backup-* must not crowd them out */
-        char full[1024];
+        char full[ALBW_PATH_MAX];
         int fr = snprintf(full, sizeof full, "%s/%s", dir, de->d_name);
         if (fr < 0 || (size_t)fr >= sizeof full || !albw_upd_fs_is_dir(full)) continue;
         albw_upd_copy(names[count++], 128, de->d_name);
@@ -1133,7 +1148,7 @@ static int albw_upd_fs_list_backups(const char *dir, char (*names)[128], int max
     closedir(dp);
     return count;
 #else
-    char pat[1024];
+    char pat[ALBW_PATH_MAX];
     int r = snprintf(pat, sizeof pat, "%s/backup-*", dir);
     if (r < 0 || (size_t)r >= sizeof pat) return -1;
     WIN32_FIND_DATAA fd;
@@ -1203,13 +1218,12 @@ static int albw_upd_txn_rollback(AlbwUpdTxn *txn, const char *trash_dir) {
         if (albw_upd_fs_mkdirs(trash_dir, 0) == 0) have_trash = 1;
     }
     for (int i = txn->n_installed - 1; i >= 0; i--) {
-        char dst[1024];
-        snprintf(dst, sizeof dst, "%s/%s", txn->exe_dir, txn->installed[i]);
+        char dst[ALBW_PATH_MAX];
+        if (albw_upd_join(dst, sizeof dst, txn->exe_dir, txn->installed[i]) != 0) { rc = -1; continue; }
         if (!albw_upd_fs_exists(dst)) continue;
         int moved = 0;
-        if (have_trash) {
-            char tdst[1024];
-            snprintf(tdst, sizeof tdst, "%s/%s", trash_dir, txn->installed[i]);
+        char tdst[ALBW_PATH_MAX];
+        if (have_trash && albw_upd_join(tdst, sizeof tdst, trash_dir, txn->installed[i]) == 0) {
             if (albw_upd_fs_exists(tdst)) (void)albw_upd_fs_rm_rf(tdst);
             if (albw_upd_fs_rename(dst, tdst) == 0) moved = 1;
         }
@@ -1219,10 +1233,11 @@ static int albw_upd_txn_rollback(AlbwUpdTxn *txn, const char *trash_dir) {
     }
     txn->n_installed = 0;
     for (int i = txn->n_backed_up - 1; i >= 0; i--) {
-        char src[1024], dst[1024];
-        snprintf(src, sizeof src, "%s/%s", txn->backup_dir, txn->backed_up[i]);
-        snprintf(dst, sizeof dst, "%s/%s", txn->exe_dir, txn->backed_up[i]);
-        if (albw_upd_fs_exists(src)) {
+        char src[ALBW_PATH_MAX], dst[ALBW_PATH_MAX];
+        if (albw_upd_join(src, sizeof src, txn->backup_dir, txn->backed_up[i]) != 0 ||
+            albw_upd_join(dst, sizeof dst, txn->exe_dir, txn->backed_up[i]) != 0) {
+            rc = -1;
+        } else if (albw_upd_fs_exists(src)) {
             if (albw_upd_fs_rename(src, dst) != 0) rc = -1;
         } else if (!albw_upd_fs_exists(dst)) {
             rc = -1;
@@ -1230,10 +1245,11 @@ static int albw_upd_txn_rollback(AlbwUpdTxn *txn, const char *trash_dir) {
     }
     txn->n_backed_up = 0;
     if (txn->moved_exe_to_old) {
-        char exe_dst[1024], bk_exe[1024];
-        snprintf(exe_dst, sizeof exe_dst, "%s/ALBW.exe", txn->exe_dir);
-        snprintf(bk_exe, sizeof bk_exe, "%s/ALBW.exe", txn->backup_dir);
-        if (albw_upd_fs_exists(txn->old_exe_path)) {
+        char exe_dst[ALBW_PATH_MAX], bk_exe[ALBW_PATH_MAX];
+        if (albw_upd_join(exe_dst, sizeof exe_dst, txn->exe_dir, "ALBW.exe") != 0 ||
+            albw_upd_join(bk_exe, sizeof bk_exe, txn->backup_dir, "ALBW.exe") != 0) {
+            rc = -1;
+        } else if (albw_upd_fs_exists(txn->old_exe_path)) {
             if (albw_upd_fs_rename(txn->old_exe_path, exe_dst) != 0) {
                 rc = -1;
             } else if (rc == 0) {
@@ -1265,9 +1281,8 @@ static int albw_upd_prune_backups(const char *exe_dir, int keep_max) {
     int nb = 0;
     for (int i = 0; i < n; i++) {
         if (!albw_upd_is_backup_name(names[i])) continue;
-        char full[1024];
-        snprintf(full, sizeof full, "%s/%s", exe_dir, names[i]);
-        if (!albw_upd_fs_is_dir(full)) continue;
+        char full[ALBW_PATH_MAX];
+        if (albw_upd_join(full, sizeof full, exe_dir, names[i]) != 0 || !albw_upd_fs_is_dir(full)) continue;
         uint64_t ts = 0;
         (void)albw_upd_fs_mtime_ns(full, &ts);
         albw_upd_copy(bks[nb].name, sizeof bks[nb].name, names[i]);
@@ -1290,9 +1305,8 @@ static int albw_upd_prune_backups(const char *exe_dir, int keep_max) {
 
     int rc = 0;
     for (int i = keep_max; i < nb; i++) {
-        char full[1024];
-        snprintf(full, sizeof full, "%s/%s", exe_dir, bks[i].name);
-        if (albw_upd_fs_rm_rf(full) != 0) rc = -1;
+        char full[ALBW_PATH_MAX];
+        if (albw_upd_join(full, sizeof full, exe_dir, bks[i].name) != 0 || albw_upd_fs_rm_rf(full) != 0) rc = -1;
     }
     return rc;
 }
@@ -1303,11 +1317,17 @@ static int albw_upd_txn_apply(AlbwUpdTxn *txn, const char *exe_dir, const char *
                               const char *old_ver, char *err, size_t err_n) {
     memset(txn, 0, sizeof *txn);
     if (err && err_n) err[0] = 0;
+    /* Codex F1 (PR #180): every path this transaction and its rollback use is built and checked here, before
+     * anything is moved: a path cut short (a long UTF-8 folder) can name another file ("<dir>/ALBW.exe.old" cut to
+     * "<dir>/ALBW" is the game's "albw" on NTFS). A folder too long for them is refused with nothing changed. */
+    char trash_dir[ALBW_PATH_MAX];
+    if (strlen(exe_dir) >= sizeof txn->exe_dir ||
+        albw_upd_join(txn->old_exe_path, sizeof txn->old_exe_path, exe_dir, "ALBW.exe.old") != 0 ||
+        albw_upd_join(trash_dir, sizeof trash_dir, exe_dir, ".update-stage/rollback-trash") != 0) {
+        if (err) snprintf(err, err_n, "The game folder's path is too long to update");
+        return -1;
+    }
     albw_upd_copy(txn->exe_dir, sizeof txn->exe_dir, exe_dir);
-    snprintf(txn->old_exe_path, sizeof txn->old_exe_path, "%s/ALBW.exe.old", exe_dir);
-
-    char trash_dir[1024];
-    snprintf(trash_dir, sizeof trash_dir, "%s/.update-stage/rollback-trash", exe_dir);
 
     char staged[ALBW_UPD_TXN_MAX][128];
     int n_staged = albw_upd_fs_list_top(stage_extract, staged, ALBW_UPD_TXN_MAX);
@@ -1319,10 +1339,23 @@ static int albw_upd_txn_apply(AlbwUpdTxn *txn, const char *exe_dir, const char *
     char vtag[64];
     albw_upd_sanitize_ver_tag(old_ver, vtag, sizeof vtag);
     snprintf(txn->backup_name, sizeof txn->backup_name, "backup-%s", vtag);
-    snprintf(txn->backup_dir, sizeof txn->backup_dir, "%s/%s", exe_dir, txn->backup_name);
-    for (int suffix = 2; albw_upd_fs_exists(txn->backup_dir) && suffix <= 99; suffix++) {
+    int fits = albw_upd_join(txn->backup_dir, sizeof txn->backup_dir, exe_dir, txn->backup_name) == 0;
+    for (int suffix = 2; fits && albw_upd_fs_exists(txn->backup_dir) && suffix <= 99; suffix++) {
         snprintf(txn->backup_name, sizeof txn->backup_name, "backup-%s-%d", vtag, suffix);
-        snprintf(txn->backup_dir, sizeof txn->backup_dir, "%s/%s", exe_dir, txn->backup_name);
+        fits = albw_upd_join(txn->backup_dir, sizeof txn->backup_dir, exe_dir, txn->backup_name) == 0;
+    }
+    char cur_exe[ALBW_PATH_MAX], bk_exe[ALBW_PATH_MAX], tmp[ALBW_PATH_MAX];
+    fits = fits && albw_upd_join(cur_exe, sizeof cur_exe, exe_dir, "ALBW.exe") == 0 &&
+           albw_upd_join(bk_exe, sizeof bk_exe, txn->backup_dir, "ALBW.exe") == 0;
+    for (int i = 0; fits && i < n_staged; i++)   /* exe_dir, backup, stage and rollback-trash paths of each entry */
+        fits = albw_upd_join(tmp, sizeof tmp, exe_dir, staged[i]) == 0 &&
+               albw_upd_join(tmp, sizeof tmp, txn->backup_dir, staged[i]) == 0 &&
+               albw_upd_join(tmp, sizeof tmp, stage_extract, staged[i]) == 0 &&
+               albw_upd_join(tmp, sizeof tmp, trash_dir, staged[i]) == 0;
+    if (!fits) {
+        if (err) snprintf(err, err_n, "The game folder's path is too long to update");
+        txn->backup_dir[0] = 0;
+        return -1;
     }
     if (albw_upd_fs_mkdir_one(txn->backup_dir) != 0) {
         if (err) snprintf(err, err_n, "Cannot create backup directory %s", txn->backup_name);
@@ -1331,8 +1364,6 @@ static int albw_upd_txn_apply(AlbwUpdTxn *txn, const char *exe_dir, const char *
 
     /* 1. Move running ALBW.exe -> ALBW.exe.old first (critical lock check on Windows) */
     albw_upd_fs_unlink(txn->old_exe_path);
-    char cur_exe[1024];
-    snprintf(cur_exe, sizeof cur_exe, "%s/ALBW.exe", exe_dir);
     if (albw_upd_fs_exists(cur_exe)) {
         if (albw_upd_fs_rename(cur_exe, txn->old_exe_path) != 0) {
             if (err) snprintf(err, err_n, "Cannot rename ALBW.exe to ALBW.exe.old");
@@ -1340,8 +1371,6 @@ static int albw_upd_txn_apply(AlbwUpdTxn *txn, const char *exe_dir, const char *
             return -1;
         }
         txn->moved_exe_to_old = 1;
-        char bk_exe[1024];
-        snprintf(bk_exe, sizeof bk_exe, "%s/ALBW.exe", txn->backup_dir);
         /* F13b: failed manual backup copy is fatal -> roll back cleanly */
         if (albw_upd_fs_copy_file(txn->old_exe_path, bk_exe) != 0) {
             if (err) snprintf(err, err_n, "Cannot copy ALBW.exe into %s", txn->backup_name);
@@ -1353,11 +1382,11 @@ static int albw_upd_txn_apply(AlbwUpdTxn *txn, const char *exe_dir, const char *
     /* 2. Move other replaced managed entries into backup-<oldver>/ */
     for (int i = 0; i < n_staged; i++) {
         if (albw_upd_txn_is_reserved_name(staged[i]) || albw_upd_strieq(staged[i], "ALBW.exe")) continue;
-        char cur[1024], bk[1024];
-        snprintf(cur, sizeof cur, "%s/%s", exe_dir, staged[i]);
+        char cur[ALBW_PATH_MAX], bk[ALBW_PATH_MAX];
+        albw_upd_join(cur, sizeof cur, exe_dir, staged[i]);   /* fit: checked above */
         if (!albw_upd_fs_exists(cur)) continue;
         if (albw_upd_path_resolves_protected(cur)) continue;   /* F9: long-path check */
-        snprintf(bk, sizeof bk, "%s/%s", txn->backup_dir, staged[i]);
+        albw_upd_join(bk, sizeof bk, txn->backup_dir, staged[i]);
         if (albw_upd_fs_rename(cur, bk) != 0) {
             if (err) snprintf(err, err_n, "Cannot back up %s", staged[i]);
             if (albw_upd_txn_rollback(txn, trash_dir) != 0) txn->rollback_failed = 1;
@@ -1369,9 +1398,9 @@ static int albw_upd_txn_apply(AlbwUpdTxn *txn, const char *exe_dir, const char *
     /* 3. Move all staged entries into exe_dir */
     for (int i = 0; i < n_staged; i++) {
         if (albw_upd_txn_is_reserved_name(staged[i])) continue;
-        char src[1024], dst[1024];
-        snprintf(src, sizeof src, "%s/%s", stage_extract, staged[i]);
-        snprintf(dst, sizeof dst, "%s/%s", exe_dir, staged[i]);
+        char src[ALBW_PATH_MAX], dst[ALBW_PATH_MAX];
+        albw_upd_join(src, sizeof src, stage_extract, staged[i]);   /* fit: checked above */
+        albw_upd_join(dst, sizeof dst, exe_dir, staged[i]);
         if (albw_upd_fs_exists(dst) && albw_upd_path_resolves_protected(dst)) continue;   /* F9 */
         if (albw_upd_fs_rename(src, dst) != 0) {
             if (err) snprintf(err, err_n, "Cannot install %s", staged[i]);
@@ -1898,11 +1927,17 @@ static int albw_win_update_run_install(const char *cur_ver, const char *orig_cmd
     }
 
     /* 3. Prepare staging directory and download over HTTPS */
-    snprintf(stage_dir, sizeof stage_dir, "%s/.update-stage", exe_dir);
-    snprintf(zip_path, sizeof zip_path, "%s/download.zip", stage_dir);
-    snprintf(extract_dir, sizeof extract_dir, "%s/extract", stage_dir);
-    snprintf(trash_dir, sizeof trash_dir, "%s/rollback-trash", stage_dir);
-    snprintf(boot_marker, sizeof boot_marker, "%s/boot-ok", stage_dir);
+    /* Codex F1: every staging path whole before the first change (a cut-short stage_dir would be removed below) */
+    if (albw_upd_join(stage_dir, sizeof stage_dir, exe_dir, ".update-stage") != 0 ||
+        albw_upd_join(zip_path, sizeof zip_path, stage_dir, "download.zip") != 0 ||
+        albw_upd_join(extract_dir, sizeof extract_dir, stage_dir, "extract") != 0 ||
+        albw_upd_join(trash_dir, sizeof trash_dir, stage_dir, "rollback-trash") != 0 ||
+        albw_upd_join(boot_marker, sizeof boot_marker, stage_dir, "boot-ok") != 0) {
+        albw_win_upd_release_mutex(&mtx);
+        albw_win_upd_msg(MB_ICONERROR | MB_OK, "Cannot update: the game folder's path is too long.\n"
+                         "Move the folder to a shorter path or update manually from GitHub.");
+        return 1;
+    }
     albw_upd_fs_rm_rf(stage_dir);
     if (albw_upd_fs_mkdirs(extract_dir, 0) != 0) {
         albw_win_upd_release_mutex(&mtx);

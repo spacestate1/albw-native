@@ -767,6 +767,103 @@ static void test_prune_backups_crowded_dir(void) {
     CHECK(intact == 200);
 }
 
+/* ---- Codex F1 (PR #180): a game folder whose UTF-8 path is over 500 bytes (ALBW.exe's UTF-8 code page). Every
+ * path the transaction keeps or builds holds such a folder in full: no "<dir>/ALBW.exe.old" cut to "<dir>/ALBW"
+ * (on NTFS that name is the game's ELF "albw"), no "<dir>/backup-0.2.31" cut to "<dir>/back". A folder too long for
+ * the paths built from it is refused before anything is moved. */
+
+/* dir = base, then folders of 日 (3 bytes each, at most 255 bytes a name) until it is exactly len bytes */
+static void long_utf8_dir(char *dir, size_t n, const char *base, size_t len) {
+    snprintf(dir, n, "%s", base);
+    while (strlen(dir) + 1 < len) {
+        size_t room = len - strlen(dir) - 1, take = room > 252 ? 240 : room;
+        size_t k = strlen(dir);
+        dir[k++] = '/';
+        for (size_t i = 0; i + 3 <= take; i += 3) { memcpy(dir + k, "\xE6\x97\xA5", 3); k += 3; }
+        for (size_t i = take - take % 3; i < take; i++) dir[k++] = 'a';
+        dir[k] = 0;
+    }
+}
+
+/* write_bytes without the code under test: mkdir -p of the file's folders, then the file */
+static void write_bytes_long(const char *path, const void *data, size_t len) {
+    char d[2048];
+    snprintf(d, sizeof d, "%s", path);
+    for (char *q = d + 1; *q; q++)
+        if (*q == '/') { *q = 0; mkdir(d, 0755); *q = '/'; }
+    FILE *f = fopen(path, "wb");
+    CHECK(f != NULL);
+    if (!f) return;
+    if (len > 0) CHECK(fwrite(data, 1, len, f) == len);
+    CHECK(fclose(f) == 0);
+}
+
+static void test_long_utf8_dir_txn(void) {
+    char base[512], exe_dir[1100], stage[1200], p[1400], err[256];
+    uint8_t old_exe[128], old_elf[128], new_exe[128], new_elf[128];
+    make_fake_pe(old_exe, sizeof old_exe, "EXE-OLD-LONG");
+    make_fake_elf(old_elf, sizeof old_elf, "ELF-OLD-LONG");
+    make_fake_pe(new_exe, sizeof new_exe, "EXE-NEW-LONG");
+    make_fake_elf(new_elf, sizeof new_elf, "ELF-NEW-LONG");
+    const char *sentinel = "STANDS-FOR-albw-ON-NTFS";   /* "ALBW": what "<dir>/ALBW.exe.old" cut at 512 bytes names */
+
+    /* 506 bytes: "<dir>/ALBW.exe.old" would be cut to "<dir>/ALBW" in a 512-byte field */
+    snprintf(base, sizeof base, "%s/long_ok", g_root);
+    long_utf8_dir(exe_dir, sizeof exe_dir, base, 506);
+    CHECK(strlen(exe_dir) == 506);
+    snprintf(p, sizeof p, "%s/ALBW.exe", exe_dir); write_bytes_long(p, old_exe, sizeof old_exe);
+    snprintf(p, sizeof p, "%s/albw", exe_dir); write_bytes_long(p, old_elf, sizeof old_elf);
+    snprintf(p, sizeof p, "%s/VERSION", exe_dir); write_bytes_long(p, "0.2.31\n", 7);
+    snprintf(p, sizeof p, "%s/ALBW", exe_dir); write_bytes_long(p, sentinel, strlen(sentinel));
+    snprintf(stage, sizeof stage, "%s/.update-stage/extract", exe_dir);
+    snprintf(p, sizeof p, "%s/ALBW.exe", stage); write_bytes_long(p, new_exe, sizeof new_exe);
+    snprintf(p, sizeof p, "%s/albw", stage); write_bytes_long(p, new_elf, sizeof new_elf);
+    snprintf(p, sizeof p, "%s/VERSION", stage); write_bytes_long(p, "0.2.32\n", 7);
+
+    AlbwUpdTxn txn;
+    CHECK(albw_upd_txn_apply(&txn, exe_dir, stage, "0.2.31", err, sizeof err) == 0);
+    CHECK_STR(txn.exe_dir, exe_dir);
+    snprintf(p, sizeof p, "%s/ALBW", exe_dir); CHECK(file_equals(p, sentinel, strlen(sentinel)));
+    snprintf(p, sizeof p, "%s/ALBW.exe.old", exe_dir); CHECK(file_equals(p, old_exe, sizeof old_exe));
+    snprintf(p, sizeof p, "%s/ALBW.exe", exe_dir); CHECK(file_equals(p, new_exe, sizeof new_exe));
+    snprintf(p, sizeof p, "%s/albw", exe_dir); CHECK(file_equals(p, new_elf, sizeof new_elf));
+    snprintf(p, sizeof p, "%s/backup-0.2.31/ALBW.exe", exe_dir); CHECK(file_equals(p, old_exe, sizeof old_exe));
+    snprintf(p, sizeof p, "%s/backup-0.2.31/albw", exe_dir); CHECK(file_equals(p, old_elf, sizeof old_elf));
+    snprintf(p, sizeof p, "%s/back", exe_dir); CHECK(!albw_upd_fs_exists(p));
+
+    /* rollback restores the old build from the same full paths */
+    char trash[1200];
+    snprintf(trash, sizeof trash, "%s/.update-stage/rollback-trash", exe_dir);
+    CHECK(albw_upd_txn_rollback(&txn, trash) == 0);
+    snprintf(p, sizeof p, "%s/ALBW.exe", exe_dir); CHECK(file_equals(p, old_exe, sizeof old_exe));
+    snprintf(p, sizeof p, "%s/albw", exe_dir); CHECK(file_equals(p, old_elf, sizeof old_elf));
+    snprintf(p, sizeof p, "%s/VERSION", exe_dir); CHECK(file_equals(p, "0.2.31\n", 7));
+    snprintf(p, sizeof p, "%s/ALBW", exe_dir); CHECK(file_equals(p, sentinel, strlen(sentinel)));
+    snprintf(p, sizeof p, "%s/ALBW.exe.old", exe_dir); CHECK(!albw_upd_fs_exists(p));
+    snprintf(p, sizeof p, "%s/backup-0.2.31", exe_dir); CHECK(!albw_upd_fs_exists(p));
+
+    /* 1030 bytes (the longest folder GetModuleFileNameA leaves room for in 1040 bytes): its own name fits, but
+     * "<dir>/.update-stage/rollback-trash/..." does not. Refused, and nothing in or beside the folder changes */
+    snprintf(base, sizeof base, "%s/long_refused", g_root);
+    long_utf8_dir(exe_dir, sizeof exe_dir, base, 1030);
+    CHECK(strlen(exe_dir) == 1030);
+    snprintf(p, sizeof p, "%s/ALBW.exe", exe_dir); write_bytes_long(p, old_exe, sizeof old_exe);
+    snprintf(p, sizeof p, "%s/albw", exe_dir); write_bytes_long(p, old_elf, sizeof old_elf);
+    snprintf(stage, sizeof stage, "%s/stage_for_refused", g_root);
+    snprintf(p, sizeof p, "%s/ALBW.exe", stage); write_bytes_long(p, new_exe, sizeof new_exe);
+    snprintf(p, sizeof p, "%s/albw", stage); write_bytes_long(p, new_elf, sizeof new_elf);
+    char names[ALBW_UPD_TXN_MAX][128];
+    CHECK(albw_upd_txn_apply(&txn, exe_dir, stage, "0.2.31", err, sizeof err) != 0);
+    CHECK(!txn.rollback_failed);
+    CHECK(albw_upd_fs_list_top(exe_dir, names, ALBW_UPD_TXN_MAX) == 2);   /* ALBW.exe, albw: no backup, no .old */
+    snprintf(p, sizeof p, "%s/ALBW.exe", exe_dir); CHECK(file_equals(p, old_exe, sizeof old_exe));
+    snprintf(p, sizeof p, "%s/albw", exe_dir); CHECK(file_equals(p, old_elf, sizeof old_elf));
+    snprintf(p, sizeof p, "%s/ALBW.exe", stage); CHECK(file_equals(p, new_exe, sizeof new_exe));
+    char *up = strrchr(exe_dir, '/');
+    *up = 0;   /* the folder that holds the game folder: only the game folder itself */
+    CHECK(albw_upd_fs_list_top(exe_dir, names, ALBW_UPD_TXN_MAX) == 1);
+}
+
 int main(void) {
     snprintf(g_root, sizeof g_root, "/tmp/albw_upd_inst_test_XXXXXX");
     if (!mkdtemp(g_root)) { perror("mkdtemp"); return 2; }
@@ -777,6 +874,7 @@ int main(void) {
     test_hardening_helpers();
     test_download_deadlines();
     test_prune_backups_crowded_dir();
+    test_long_utf8_dir_txn();
     albw_upd_fs_rm_rf(g_root);
     printf("update_install_test (%zu-bit): %d passed, %d failed\n", sizeof(void *) * 8, g_pass, g_fail);
     return g_fail ? 1 : 0;
