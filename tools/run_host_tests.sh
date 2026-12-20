@@ -109,6 +109,17 @@ suite_scripts_and_metadata() {
     # ALBW.exe's resources: the manifest (UTF-8 code page, long paths, supportedOS; no DPI or execution-level
     # setting) compiles with windres and is embedded as RT_MANIFEST 1 (skipped without MinGW windres)
     bash tools/tests/win_resources_test.sh || return 1
+    # tools/make_appimage.sh builds the shipped AppImage with appimagetool: a tagged release checked against its
+    # SHA-256 before use, never the moving "continuous" build
+    local mk=tools/make_appimage.sh
+    ! grep -qE 'releases/download/continuous' "$mk" \
+        || { echo "$mk downloads appimagetool from the moving 'continuous' tag: pin a release" >&2; return 1; }
+    grep -qE '^APPIMAGETOOL_SHA256=[0-9a-f]{64}$' "$mk" \
+        || { echo "$mk: no APPIMAGETOOL_SHA256=<64 hex digits>" >&2; return 1; }
+    grep -qE '^APPIMAGETOOL_URL=https://github\.com/AppImage/appimagetool/releases/download/[0-9]+\.[0-9]+\.[0-9]+/' "$mk" \
+        || { echo "$mk: APPIMAGETOOL_URL must name a tagged AppImage/appimagetool release" >&2; return 1; }
+    grep -qE 'APPIMAGETOOL_SHA256 +\$TOOL' "$mk" \
+        || { echo "$mk: the appimagetool in use is not checked against APPIMAGETOOL_SHA256" >&2; return 1; }
     # gen_ssmap.py on an lld (ARM64) map: padded rows and absolute object paths keep the save ranges
     python3 tools/arm64/map_test.py || return 1
     # build_apk.sh's ARM64 check on the staged libraries: refuses a libmain.so of the other layout (ALBW_ODIN_LAYOUT)
