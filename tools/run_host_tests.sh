@@ -109,6 +109,9 @@ suite_scripts_and_metadata() {
     # ALBW.exe's resources: the manifest (UTF-8 code page, long paths, supportedOS; no DPI or execution-level
     # setting) compiles with windres and is embedded as RT_MANIFEST 1 (skipped without MinGW windres)
     bash tools/tests/win_resources_test.sh || return 1
+    # code-page conversions that can run as CP_UTF8 under that manifest (CP_ACP, CP_THREAD_ACP, a variable) pass
+    # NULL default-char pointers and UTF-8-legal flags: anything else fails the call on Windows 10 1903+
+    python3 tools/tests/win_codepage_test.py || return 1
     # tools/make_appimage.sh builds the shipped AppImage with appimagetool: a tagged release checked against its
     # SHA-256 before use, never the moving "continuous" build
     local mk=tools/make_appimage.sh

@@ -471,6 +471,11 @@ static int albw_upd_win_rm(const char *path, int depth) {
         unsigned char *buf = malloc(RM_BUF);
         if (!buf) { CloseHandle(h); return -1; }
         FILE_INFO_BY_HANDLE_CLASS cls = FileIdBothDirectoryRestartInfo;
+        /* the narrow names the A-functions below take: UTF-8 under windows/albw.manifest's activeCodePage
+           (Windows 10 1903+), else the ANSI code page. For CP_UTF8 (and CP_ACP resolving to it) the default-char
+           pointers must be NULL or the call fails (ERROR_INVALID_PARAMETER), so the UTF-8 path asks for
+           WC_ERR_INVALID_CHARS instead: only a lone surrogate, which no UTF-8 name can spell, fails it */
+        UINT acp = GetACP();
         for (;;) {
             if (!GetFileInformationByHandleEx(h, cls, buf, RM_BUF)) {
                 if (GetLastError() != ERROR_NO_MORE_FILES) rc = -1;
@@ -481,9 +486,12 @@ static int albw_upd_win_rm(const char *path, int depth) {
                 const FILE_ID_BOTH_DIR_INFO *e = (const FILE_ID_BOTH_DIR_INFO *)(buf + off);
                 char name[ALBW_PATH_MAX];
                 BOOL lossy = FALSE;
-                int nl = WideCharToMultiByte(CP_ACP, 0, e->FileName, (int)(e->FileNameLength / sizeof(WCHAR)),
-                                             name, (int)sizeof name - 1, NULL, &lossy);
-                /* a name the ANSI code page cannot spell would open as "not found" (counted as deleted): a failure */
+                int wl = (int)(e->FileNameLength / sizeof(WCHAR));
+                int nl = acp == CP_UTF8
+                    ? WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, e->FileName, wl, name, (int)sizeof name - 1,
+                                          NULL, NULL)
+                    : WideCharToMultiByte(acp, 0, e->FileName, wl, name, (int)sizeof name - 1, NULL, &lossy);
+                /* a name the code page cannot spell would open as "not found" (counted as deleted): a failure */
                 if (nl <= 0 || lossy) rc = -1;
                 else {
                     name[nl] = 0;

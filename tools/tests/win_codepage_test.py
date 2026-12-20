@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Tripwire for code-page conversions in C sources (host suite scripts_and_metadata).
+
+ALBW.exe's manifest (windows/albw.manifest) sets the active code page to UTF-8, so CP_ACP and CP_THREAD_ACP
+(and CP_OEMCP) resolve to CP_UTF8 (65001) on Windows 10 1903 and later. For CP_UTF8, WideCharToMultiByte must get NULL for
+lpDefaultChar and lpUsedDefaultChar and only 0 or WC_ERR_INVALID_CHARS as flags, and MultiByteToWideChar only
+0 or MB_ERR_INVALID_CHARS; anything else fails the call (ERROR_INVALID_PARAMETER / ERROR_INVALID_FLAGS).
+
+A call fails this test when its code page can resolve to UTF-8 (CP_ACP, CP_THREAD_ACP, CP_UTF8, 65001, or a
+variable) and it passes such an argument. A variable code page is accepted only in the else-arm of a
+"<var> == CP_UTF8 ? ... : <call>" in the same statement, where it cannot be UTF-8.
+
+Usage: win_codepage_test.py [FILE ...]   (default: every tracked *.c / *.h / *.cpp file that names either
+function). Selftest: win_codepage_test.py --selftest.
+"""
+import re
+import subprocess
+import sys
+
+FUNCS = ('WideCharToMultiByte', 'MultiByteToWideChar')
+UTF8_CAPABLE = {'CP_ACP', 'CP_OEMCP', 'CP_THREAD_ACP', 'CP_UTF8', '65001', '0', '1', '3'}   # CP_ACP 0, CP_OEMCP 1, CP_THREAD_ACP 3
+OTHER_LITERAL = re.compile(r'^\d+$')
+NULLISH = {'NULL', '0', 'nullptr', '(void *)0', '((void *)0)', '(LPCCH)0', '(LPBOOL)0', '(const char *)0',
+           '(int *)0', '(BOOL *)0'}
+OK_FLAGS = {
+    'WideCharToMultiByte': {'0', 'WC_ERR_INVALID_CHARS'},
+    'MultiByteToWideChar': {'0', 'MB_ERR_INVALID_CHARS'},
+}
+
+
+def strip_comments(src):
+    """Blank out comments and string / char literals, keeping offsets."""
+    out = []
+    i, n = 0, len(src)
+    while i < n:
+        c = src[i]
+        if src.startswith('/*', i):
+            j = src.find('*/', i + 2)
+            j = n if j < 0 else j + 2
+            out.append(re.sub(r'[^\n]', ' ', src[i:j]))
+            i = j
+        elif src.startswith('//', i):
+            j = src.find('\n', i)
+            j = n if j < 0 else j
+            out.append(' ' * (j - i))
+            i = j
+        elif c in '"\'':
+            j = i + 1
+            while j < n and src[j] != c:
+                j += 2 if src[j] == '\\' else 1
+            j = min(j + 1, n)
+            out.append(c + ' ' * (j - i - 2) + c if j - i >= 2 else src[i:j])
+            i = j
+        else:
+            out.append(c)
+            i += 1
+    return ''.join(out)
+
+
+def split_args(text, start):
+    """text[start] is '('. Returns (args, end) with args split at top-level commas."""
+    depth, args, cur, i = 0, [], [], start
+    while i < len(text):
+        c = text[i]
+        if c in '([{':
+            depth += 1
+            if depth > 1:
+                cur.append(c)
+        elif c in ')]}':
+            depth -= 1
+            if depth == 0:
+                args.append(''.join(cur).strip())
+                return args, i
+            cur.append(c)
+        elif c == ',' and depth == 1:
+            args.append(''.join(cur).strip())
+            cur = []
+        else:
+            cur.append(c)
+        i += 1
+    return None, i
+
+
+def norm(a):
+    return re.sub(r'\s+', ' ', a).strip()
+
+
+def statement_before(text, pos):
+    """The statement text from its start up to pos."""
+    k = max(text.rfind(';', 0, pos), text.rfind('{', 0, pos), text.rfind('}', 0, pos))
+    return text[k + 1:pos]
+
+
+def check_source(name, src):
+    bad = []
+    text = strip_comments(src)
+    for m in re.finditer(r'\b(' + '|'.join(FUNCS) + r')\s*\(', text):
+        func = m.group(1)
+        before = text[:m.start()]
+        prev = re.search(r'([A-Za-z_]\w*)\s*$', before)
+        if prev and prev.group(1) != 'return':
+            continue   # a declaration (int __stdcall WideCharToMultiByte(...)), not a call
+        args, _ = split_args(text, m.end() - 1)
+        line = src.count('\n', 0, m.start()) + 1
+        want = 8 if func == 'WideCharToMultiByte' else 6
+        if not args or len(args) != want:
+            bad.append(f'{name}:{line}: {func} call with {len(args) if args else "?"} arguments, want {want}')
+            continue
+        cp = norm(args[0])
+        if cp in UTF8_CAPABLE:
+            can_be_utf8 = True
+        elif OTHER_LITERAL.match(cp):
+            can_be_utf8 = False
+        else:
+            stmt = statement_before(text, m.start())
+            g = re.search(r'\b' + re.escape(cp) + r'\s*==\s*CP_UTF8\s*\?', stmt)
+            can_be_utf8 = not (g and ':' in stmt[g.end():])
+        if not can_be_utf8:
+            continue
+        problems = []
+        flags = norm(args[1])
+        if flags not in OK_FLAGS[func]:
+            problems.append(f'flags {flags}')
+        if func == 'WideCharToMultiByte':
+            for idx, what in ((6, 'lpDefaultChar'), (7, 'lpUsedDefaultChar')):
+                if norm(args[idx]) not in NULLISH:
+                    problems.append(f'{what} {norm(args[idx])}')
+        if problems:
+            bad.append(f'{name}:{line}: {func}({cp}, ...) can run as CP_UTF8 (UTF-8 active code page) but passes '
+                       + ', '.join(problems) + ' (must be NULL / 0 / *_ERR_INVALID_CHARS for UTF-8)')
+    return bad
+
+
+def selftest():
+    cases = [
+        ('WideCharToMultiByte(CP_ACP, 0, w, n, s, k, NULL, &lossy);', 1),
+        ('WideCharToMultiByte(CP_UTF8, 0, w, -1, s, k, NULL, NULL);', 0),
+        ('WideCharToMultiByte(65001, WC_NO_BEST_FIT_CHARS, w, -1, s, k, NULL, NULL);', 1),
+        ('WideCharToMultiByte(1252, 0, w, n, s, k, "?", &lossy);', 0),
+        ('WideCharToMultiByte(cp, 0, w, n, s, k, NULL, &lossy);', 1),
+        ('int nl = acp == CP_UTF8 ? WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, w, n, s, k, NULL, NULL)\n'
+         '                        : WideCharToMultiByte(acp, 0, w, n, s, k, NULL, &lossy);', 0),
+        ('int nl = acp == CP_UTF8 ? WideCharToMultiByte(acp, 0, w, n, s, k, NULL, &lossy) : 0;', 1),
+        ('MultiByteToWideChar(CP_ACP, MB_PRECOMPOSED, s, -1, w, k);', 1),
+        ('MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, w, k);', 0),
+        ('/* WideCharToMultiByte(CP_ACP, 0, w, n, s, k, NULL, &lossy) */', 0),
+        ('int __stdcall WideCharToMultiByte(unsigned cp, unsigned long f, const wchar_t *w, int n, char *s, int k,'
+         ' const char *d, int *used);', 0),
+    ]
+    fails = 0
+    for src, want in cases:
+        got = len(check_source('selftest', src))
+        if got != want:
+            print(f'win_codepage_test selftest: {got} findings, want {want}: {src}', file=sys.stderr)
+            fails += 1
+    return fails
+
+
+def main(argv):
+    if argv[1:] == ['--selftest']:
+        return 1 if selftest() else 0
+    if selftest():
+        return 1
+    files = argv[1:]
+    if not files:
+        out = subprocess.run(['git', 'grep', '-lE', '|'.join(FUNCS), '--', '*.c', '*.h', '*.cpp'],
+                             capture_output=True, text=True)
+        if out.returncode not in (0, 1):
+            print('win_codepage_test: git grep failed: ' + out.stderr, file=sys.stderr)
+            return 1
+        files = out.stdout.split()
+    bad = []
+    for f in files:
+        with open(f, encoding='utf-8', errors='replace') as fh:
+            bad += check_source(f, fh.read())
+    if bad:
+        print('\n'.join(bad), file=sys.stderr)
+        return 1
+    print(f'win_codepage_test: ok ({len(files)} files with code-page conversions)')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))
