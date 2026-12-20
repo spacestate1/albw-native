@@ -9,7 +9,12 @@
      how the window is scaled), requestedExecutionLevel (it would turn off UAC file virtualization, which an
      install in a protected folder such as Program Files relies on for its log and saves) and supportedOS (it
      changes what version checks such as VerifyVersionInfo and some compatibility behaviour report to SDL3.dll and
-     Mesa in this process: untested, so ALBW.exe keeps the behaviour it had without a manifest). -->
+     Mesa in this process: untested, so ALBW.exe keeps the behaviour it had without a manifest).
+     C runtime: ALBW.exe links msvcrt.dll (MinGW-w64's default), not the UCRT that Microsoft documents UTF-8
+     support for. The loader's path calls through it (fopen, freopen, _open, _stat64, _access, _mkdir, remove,
+     _unlink) reach the A-version Win32 functions (CreateFileA, GetFileAttributesA, CreateDirectoryA, DeleteFileA,
+     FindFirstFileA), which convert with the process code page; _putenv converts with MultiByteToWideChar(CP_ACP,
+     0, ...). Checked on Windows 11 with a probe built like ALBW.exe: windows/README.md "UTF-8 and the C runtime". -->
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
   <assemblyIdentity type="win32" name="albw-native.ALBW" version="1.0.0.0"/>
   <application xmlns="urn:schemas-microsoft-com:asm.v3">
