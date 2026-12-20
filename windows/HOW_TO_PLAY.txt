@@ -76,5 +76,5 @@ folders from updates), then, if you no longer want them:
                                            shaders (programs.cache, programs.bin), update.cache
 Deleting the save folder deletes your saves for good: copy it somewhere first if you may play again.
 The game never changes or deletes your .3ds file (but deleting this folder deletes one you keep in roms).
-With an albw-data folder next to ALBW.exe (portable mode)
-the first two folders are inside it instead, except rom_path.
+With an albw-data folder next to ALBW.exe (portable mode), the first two folders are inside it
+instead, except rom_path.
