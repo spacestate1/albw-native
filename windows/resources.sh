@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ALBW.exe's Windows resources, compiled to an object that windows/build_windows.sh links into the exe:
-#   - windows/albw.manifest (UTF-8 code page, long paths)
+#   - windows/albw.manifest (UTF-8 code page)
 #   - a VERSIONINFO (Properties > Details, Task Manager's description) from the VERSION file
 #
 #   windows/resources.sh OUT.o [VERSION_FILE]      (VERSION_FILE: default VERSION at the repository root)

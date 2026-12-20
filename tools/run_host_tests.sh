@@ -129,7 +129,7 @@ suite_scripts_and_metadata() {
               windows/build_windows.sh windows/resources.sh tools/tests/win_resources_test.sh; do
         bash -n "$sh" || return 1
     done
-    # ALBW.exe's resources: the manifest (UTF-8 code page, long paths; no supportedOS, DPI or execution-level
+    # ALBW.exe's resources: the manifest (UTF-8 code page; no longPathAware, supportedOS, DPI or execution-level
     # setting) compiles with windres and is embedded as RT_MANIFEST 1 (skipped without MinGW windres)
     bash tools/tests/win_resources_test.sh || return 1
     # code-page conversions that can run as CP_UTF8 under that manifest (CP_ACP, CP_THREAD_ACP, a variable) pass

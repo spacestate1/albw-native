@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # ALBW.exe's resources (windows/resources.sh, linked by windows/build_windows.sh): the application manifest
 # says UTF-8 for the ANSI code page (every narrow Win32 / C-library call then takes and returns UTF-8 paths,
-# as the game's Linux code and SDL3 expect) and long paths, and nothing that changes how the window is scaled
+# as the game's Linux code and SDL3 expect), and nothing that changes how the window is scaled
 # (no dpiAware / dpiAwareness: SDL3 manages that), how files are written (no requestedExecutionLevel: it would
-# turn off UAC file virtualization, which older installs in protected folders rely on) or what version checks
-# report to SDL3.dll and Mesa in the same process (no supportedOS / compatibility section: untested).
+# turn off UAC file virtualization, which older installs in protected folders rely on), what version checks
+# report to SDL3.dll and Mesa in the same process (no supportedOS / compatibility section: untested) or how
+# GetTempPath behaves (no longPathAware: with it, GetTempPathA / GetTempPathW / GetTempPath2W never return on
+# Windows 11 when TMP is longer than MAX_PATH; checked by a probe, windows/README.md).
 # It also carries a VERSIONINFO filled from the VERSION file (product, versions, GPL licence).
 # Needs i686-w64-mingw32-windres (MinGW-w64 binutils); skipped without it.
 set -euo pipefail
@@ -38,21 +40,19 @@ for el in root.iter():
 acp = [e.text for e in found.get('activeCodePage', [])]
 if acp != ['UTF-8']:
     fail.append(f'activeCodePage is {acp}, want [UTF-8]')
-lpa = [e.text for e in found.get('longPathAware', [])]
-if lpa != ['true']:
-    fail.append(f'longPathAware is {lpa}, want [true]')
+# longPathAware is left out: with it (and LongPathsEnabled), GetTempPathA / W / 2W hang when TMP is longer than
+# MAX_PATH (Windows 11 10.0.26300), and lx_fmemopen and DLLs in the process ask for the temp path
 for bad in ('dpiAware', 'dpiAwareness', 'requestedExecutionLevel', 'trustInfo', 'compatibility', 'supportedOS',
-            'maxversiontested'):
+            'maxversiontested', 'longPathAware'):
     if bad in found:
         fail.append(f'{bad} must not be in the manifest')
-# only the two settings asked for: anything else in windowsSettings changes the process too
-extra = sorted({local(c.tag) for ws in found.get('windowsSettings', []) for c in ws} - {'activeCodePage', 'longPathAware'})
+# only the setting asked for: anything else in windowsSettings changes the process too
+extra = sorted({local(c.tag) for ws in found.get('windowsSettings', []) for c in ws} - {'activeCodePage'})
 if extra:
-    fail.append(f'windowsSettings has {extra}: only activeCodePage and longPathAware')
-# the namespaces Windows looks the settings up in (a wrong one is silently ignored)
+    fail.append(f'windowsSettings has {extra}: only activeCodePage')
+# the namespace Windows looks the setting up in (a wrong one is silently ignored)
 ns = {
     'activeCodePage': 'http://schemas.microsoft.com/SMI/2019/WindowsSettings',
-    'longPathAware': 'http://schemas.microsoft.com/SMI/2016/WindowsSettings',
 }
 for name, uri in ns.items():
     for e in found.get(name, []):
@@ -64,7 +64,7 @@ if raw not in obj:
     fail.append('the manifest is not embedded byte for byte in the resource object')
 if fail:
     sys.exit('win_resources_test: ' + '; '.join(fail))
-print('win_resources_test: manifest ok (UTF-8 code page, long paths; no supportedOS, DPI or execution level)')
+print('win_resources_test: manifest ok (UTF-8 code page; no longPathAware, supportedOS, DPI or execution level)')
 PY
 
 # the resource object is a manifest resource (type 24 = RT_MANIFEST, id 1 = the process manifest)

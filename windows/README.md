@@ -113,12 +113,16 @@ Command-line flags handled by `ALBW.exe` (and matching environment variables):
 
 ## Manifest, UTF-8 and the C runtime
 
-`windows/albw.manifest` sets two things only: `activeCodePage` UTF-8 and `longPathAware`. On Windows 10
+`windows/albw.manifest` sets one thing only: `activeCodePage` UTF-8. On Windows 10
 1903 and later every narrow (`A`) Win32 call and the C library then take and return UTF-8, as the game's
 Linux code and SDL3 expect, so a user name or folder outside the system code page works; older Windows
 ignores it. It has no `dpiAware` (SDL3 sets the window's DPI mode), no `requestedExecutionLevel` (it
-would turn off the UAC file virtualization an install in `Program Files` relies on) and no `supportedOS`
-(it changes what version checks report to SDL3.dll and Mesa; untested). `tools/tests/win_resources_test.sh`
+would turn off the UAC file virtualization an install in `Program Files` relies on), no `supportedOS`
+(it changes what version checks report to SDL3.dll and Mesa; untested) and no `longPathAware`: with it
+(and `LongPathsEnabled` set), `GetTempPathA`, `GetTempPathW` and `GetTempPath2W` never return when `TMP` /
+`TEMP` is longer than 260 characters (a probe on Windows 11 10.0.26300; without it they return at once,
+falling back to the user's profile folder), and the loader's `lx_fmemopen` and DLLs in the process ask
+for the temp path. Paths stay limited to 260 characters, as before. `tools/tests/win_resources_test.sh`
 checks this, and `tools/tests/win_codepage_test.py` rejects a `WideCharToMultiByte` /
 `MultiByteToWideChar` call that can run as UTF-8 (`CP_ACP`, `CP_THREAD_ACP`, a variable) with
 default-char pointers or flags that UTF-8 does not allow (Microsoft documents those as failing).
