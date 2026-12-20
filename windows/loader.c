@@ -1461,28 +1461,71 @@ static int lx_readlink(const char *path, char *buf, size_t n) {
     memcpy(buf, g_elf_path, l);
     return (int)l;
 }
+/* ALBW_DIRLIST_BLOCK_BEGIN (a folder listing; Codex F2, PR #180) */
+/* Entries of a folder through FindFirstFileW / FindNextFileW, each name in the narrow code page the A-functions
+   take (UTF-8 under windows/albw.manifest). WIN32_FIND_DATAA holds MAX_PATH bytes: under UTF-8 a name that needs
+   more (86 CJK characters) makes FindFirstFileA / FindNextFileA fail with ERROR_MORE_DATA, which ended the listing
+   there. A name the code page cannot spell (a lone surrogate; not UTF-8: any character outside it) is skipped. */
+typedef struct {
+    HANDLE h;
+    WIN32_FIND_DATAW w;          /* the entry: attributes, sizes */
+    char name[ALBW_PATH_MAX];    /* its name, narrow */
+} DirList;
+static int dir_narrow(const WCHAR *w, char *out, int n) {
+    UINT acp = GetACP();
+    BOOL lossy = FALSE;
+    int k = acp == CP_UTF8 ? WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, w, -1, out, n, NULL, NULL)
+                           : WideCharToMultiByte(acp, 0, w, -1, out, n, NULL, &lossy);
+    return k > 0 && !lossy ? 0 : -1;
+}
+/* 1: the next entry is in d; 0: no more entries (the listing is closed); -1: the listing failed (closed) */
+static int dir_next(DirList *d) {
+    for (;;) {
+        if (!FindNextFileW(d->h, &d->w)) {
+            int r = GetLastError() == ERROR_NO_MORE_FILES ? 0 : -1;
+            FindClose(d->h);
+            d->h = INVALID_HANDLE_VALUE;
+            return r;
+        }
+        if (!dir_narrow(d->w.cFileName, d->name, (int)sizeof d->name)) return 1;
+    }
+}
+/* the first entry matching pattern (narrow, as the A-functions take it): as dir_next; 0 also when none match */
+static int dir_first(DirList *d, const char *pattern) {
+    WCHAR wp[ALBW_PATH_MAX];
+    d->h = INVALID_HANDLE_VALUE;
+    if (MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, pattern, -1, wp, ALBW_PATH_MAX) <= 0) return -1;
+    d->h = FindFirstFileW(wp, &d->w);
+    if (d->h == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND ? 0 : -1;
+    if (!dir_narrow(d->w.cFileName, d->name, (int)sizeof d->name)) return 1;
+    return dir_next(d);
+}
+static void dir_close(DirList *d) {
+    if (d->h != INVALID_HANDLE_VALUE) FindClose(d->h);
+    d->h = INVALID_HANDLE_VALUE;
+}
+/* ALBW_DIRLIST_BLOCK_END */
+
 /* nftw(dir, cb, fds, flags): depth-first walk (the game only deletes directory trees with it) */
 static int nftw_walk(const char *path, void *cb, int level) {
     char pat[ALBW_PATH_MAX];
     snprintf(pat, sizeof pat, "%s/*", path);
-    WIN32_FIND_DATAA fd;
-    HANDLE h = FindFirstFileA(pat, &fd);
-    if (h != INVALID_HANDLE_VALUE) {
-        do {
-            if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..")) continue;
-            char sub[ALBW_PATH_MAX];
-            snprintf(sub, sizeof sub, "%s/%s", path, fd.cFileName);
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-                if (nftw_walk(sub, cb, level + 1)) { FindClose(h); return -1; }
-            } else {
-                uint8_t st[88] = {0};
-                int32_t ftw[2] = {(int32_t)(strlen(sub) - strlen(fd.cFileName)), level + 1};
-                uintptr_t a[4] = {(uintptr_t)sub, (uintptr_t)st, 0 /* FTW_F */, (uintptr_t)ftw};
-                if (call_elf(cb, 4, a)) { FindClose(h); return -1; }
-            }
-        } while (FindNextFileA(h, &fd));
-        FindClose(h);
+    DirList dl;
+    int r;
+    for (r = dir_first(&dl, pat); r > 0; r = dir_next(&dl)) {
+        if (!strcmp(dl.name, ".") || !strcmp(dl.name, "..")) continue;
+        char sub[ALBW_PATH_MAX];
+        snprintf(sub, sizeof sub, "%s/%s", path, dl.name);
+        if (dl.w.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (nftw_walk(sub, cb, level + 1)) { dir_close(&dl); return -1; }
+        } else {
+            uint8_t st[88] = {0};
+            int32_t ftw[2] = {(int32_t)(strlen(sub) - strlen(dl.name)), level + 1};
+            uintptr_t a[4] = {(uintptr_t)sub, (uintptr_t)st, 0 /* FTW_F */, (uintptr_t)ftw};
+            if (call_elf(cb, 4, a)) { dir_close(&dl); return -1; }
+        }
     }
+    if (r < 0) return -1;   /* a folder that could not be listed (to its end) is not walked */
     uint8_t st[88] = {0};
     const char *base = strrchr(path, '/');
     int32_t ftw[2] = {base ? (int32_t)(base + 1 - path) : 0, level};
@@ -2299,14 +2342,12 @@ static void pick_rom(void) {
         for (int d = 0; search && d < 2 && best < 3; d++)
             for (int k = 0; k < 2 && best < 3; k++) {
                 char find[ALBW_PATH_MAX];
-                WIN32_FIND_DATAA fd;
+                DirList fd;
                 snprintf(find, sizeof find, "%s/%s%s", g_exe_dir, dirs[d], pat[k]);
-                HANDLE h = FindFirstFileA(find, &fd);
-                if (h == INVALID_HANDLE_VALUE) continue;
-                do {
-                    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+                for (int r = dir_first(&fd, find); r > 0 && best < 3; r = dir_next(&fd)) {
+                    if (fd.w.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
                     char path[ALBW_PATH_MAX];
-                    snprintf(path, sizeof path, "%s/%s%s", g_exe_dir, dirs[d], fd.cFileName);
+                    snprintf(path, sizeof path, "%s/%s%s", g_exe_dir, dirs[d], fd.name);
                     int code = rom_is_albw(path);
                     if (!code) {
                         fprintf(stderr, "albw: not using %s: not the European or American A Link Between Worlds\n", path);
@@ -2314,10 +2355,10 @@ static void pick_rom(void) {
                     }
                     if (code == 1)
                         fprintf(stderr, "albw: %s has no product code (a rebuilt image?): used only when no verified dump is found\n", path);
-                    int rank = rom_rank(code, fd.nFileSizeHigh == 0 && fd.nFileSizeLow == 748580864u);
+                    int rank = rom_rank(code, fd.w.nFileSizeHigh == 0 && fd.w.nFileSizeLow == 748580864u);
                     if (rank > best) { best = rank; snprintf(line, sizeof line, "%s", path); }
-                } while (best < 3 && FindNextFileA(h, &fd));
-                FindClose(h);
+                }
+                dir_close(&fd);
             }
         if (search && *line) fprintf(stderr, "albw: using the game file found next to ALBW.exe: %s\n", line);
     }
@@ -2366,29 +2407,25 @@ static int take_options(int argc, char **argv) {
 /* the folder (at most `depth` levels down) that holds pack.json or tex1_*.png files; 0 if none */
 static int find_pack_dir(const char *dir, int depth, int *budget, char *out, size_t n) {
     char pat[ALBW_PATH_MAX];
-    WIN32_FIND_DATAA fd;
+    DirList fd;
     snprintf(pat, sizeof pat, "%s/*", dir);
-    HANDLE h = FindFirstFileA(pat, &fd);
-    if (h == INVALID_HANDLE_VALUE) return 0;
     int found = 0;
-    do {
-        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && (!_stricmp(fd.cFileName, "pack.json") || !strncmp(fd.cFileName, "tex1_", 5))) {
+    for (int r = dir_first(&fd, pat); r > 0; r = !found && --*budget > 0 ? dir_next(&fd) : 0) {
+        if (!(fd.w.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && (!_stricmp(fd.name, "pack.json") || !strncmp(fd.name, "tex1_", 5))) {
             snprintf(out, n, "%s", dir);
             found = 1;
         }
-    } while (!found && --*budget > 0 && FindNextFileA(h, &fd));
-    FindClose(h);
+    }
+    dir_close(&fd);
     if (found || depth <= 0) return found;
-    h = FindFirstFileA(pat, &fd);
-    if (h == INVALID_HANDLE_VALUE) return 0;
-    do {
-        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fd.cFileName[0] != '.') {
+    for (int r = dir_first(&fd, pat); r > 0; r = !found && --*budget > 0 ? dir_next(&fd) : 0) {
+        if ((fd.w.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fd.name[0] != '.') {
             char sub[ALBW_PATH_MAX];
-            snprintf(sub, sizeof sub, "%s/%s", dir, fd.cFileName);
+            snprintf(sub, sizeof sub, "%s/%s", dir, fd.name);
             found = find_pack_dir(sub, depth - 1, budget, out, n);
         }
-    } while (!found && --*budget > 0 && FindNextFileA(h, &fd));
-    FindClose(h);
+    }
+    dir_close(&fd);
     return found;
 }
 int main(int argc, char **argv) {
