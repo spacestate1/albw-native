@@ -46,12 +46,22 @@
 #endif
 
 /* ALBW_MODPATH_BLOCK_BEGIN */
+/* 0 when s (narrow, this process's code page) spells exactly the wide w. A narrow call that returns a path (an
+ * A-function) replaces characters the code page cannot spell with look-alikes and still succeeds when the code page
+ * is not UTF-8 (Windows before 1903): CP1252 makes a folder named with fullwidth "foo" "foo", another folder
+ * (Codex review 3, PR #180). */
+static int albw_win_narrow_is(const char *s, const WCHAR *w) {
+    WCHAR b[ALBW_PATH_MAX];
+    return MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, s, -1, b, ALBW_PATH_MAX) > 0 && !wcscmp(b, w) ? 0 : -1;
+}
 /* the path of module m (NULL: this program) in out; -1 when the call fails or the path does not fit (Codex F3, PR
  * #180): GetModuleFileNameA then returns n with the path cut short, and the folder taken from that could be a parent
- * of the real one */
+ * of the real one; -1 also when the narrow path is not exactly the module's (albw_win_narrow_is) */
 static int albw_win_module_path(HMODULE m, char *out, size_t n) {
+    WCHAR w[ALBW_PATH_MAX];
     DWORD r = n ? GetModuleFileNameA(m, out, (DWORD)n) : 0;
-    if (r == 0 || r >= n) {
+    DWORD wr = r ? GetModuleFileNameW(m, w, ALBW_PATH_MAX) : 0;
+    if (r == 0 || r >= n || wr == 0 || wr >= ALBW_PATH_MAX || albw_win_narrow_is(out, w)) {
         if (n) out[0] = 0;
         return -1;
     }

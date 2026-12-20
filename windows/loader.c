@@ -1203,7 +1203,13 @@ static void prof_start(void) {
     uint32_t fa = elf_symbol("albw_prof_frames");
     g_prof_frames = fa ? (volatile uint32_t *)(uintptr_t)fa : NULL;
     DWORD fl = GetFullPathNameA(p, sizeof g_prof_path, g_prof_path, NULL);   /* too long: returns the size it needs */
-    if (!fl || fl >= sizeof g_prof_path) snprintf(g_prof_path, sizeof g_prof_path, "%s", p);
+    /* the full path only when it is exactly the real one (a look-alike of the current folder names another one:
+       albw_win_narrow_is, Codex review 3, PR #180); else the path as given */
+    WCHAR wp[ALBW_PATH_MAX], wf[ALBW_PATH_MAX];
+    DWORD wfl = MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, p, -1, wp, ALBW_PATH_MAX) > 0
+              ? GetFullPathNameW(wp, ALBW_PATH_MAX, wf, NULL) : 0;
+    if (!fl || fl >= sizeof g_prof_path || !wfl || wfl >= ALBW_PATH_MAX || albw_win_narrow_is(g_prof_path, wf))
+        snprintf(g_prof_path, sizeof g_prof_path, "%s", p);
     QueryPerformanceFrequency(&g_prof_qpf);
     QueryPerformanceCounter(&g_prof_t0);
     InterlockedExchange(&g_prof_on, 1);
@@ -1345,9 +1351,13 @@ static int lx_setenv(const char *name, const char *value, int overwrite) {
 static FILE *lx_fmemopen(void *buf, size_t size, const char *mode) {
     (void)mode;
     char tmp[ALBW_PATH_MAX], name[ALBW_PATH_MAX];
-    DWORD tl = GetTempPathA(sizeof tmp, tmp);
-    /* no file name when either call fails (Codex F3): name would be uninitialised */
-    if (!tl || tl >= sizeof tmp || !GetTempFileNameA(tmp, "alb", 0, name)) return NULL;
+    WCHAR wtmp[ALBW_PATH_MAX];
+    DWORD tl = GetTempPathA(sizeof tmp, tmp), wl = GetTempPathW(ALBW_PATH_MAX, wtmp);
+    /* no file name when either call fails (Codex F3): name would be uninitialised; nor when the narrow folder is a
+       look-alike of the real one (albw_win_narrow_is: another folder; Codex review 3, PR #180) */
+    if (!tl || tl >= sizeof tmp || !wl || wl >= ALBW_PATH_MAX || albw_win_narrow_is(tmp, wtmp) ||
+        !GetTempFileNameA(tmp, "alb", 0, name))
+        return NULL;
     FILE *f = fopen(name, "w+bD");   /* D: deleted when closed */
     if (!f) return NULL;
     fwrite(buf, 1, size, f);
