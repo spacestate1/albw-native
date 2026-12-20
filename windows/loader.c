@@ -230,7 +230,7 @@ static int unload_blockers(uintptr_t base, size_t size) {
 static int g_launched;   /* this process was started by launch_reserved(): the ranges are already reserved */
 static void launch_reserved(const char *cur_ver) {
     char exe[ALBW_PATH_MAX];
-    if (!GetModuleFileNameA(NULL, exe, sizeof exe)) return;
+    if (albw_win_module_path(NULL, exe, sizeof exe)) return;
     /* F13e: never offer self-update when launched from a renamed *.old backup executable */
     const char *leaf = strrchr(exe, '\\');
     const char *leaf2 = strrchr(exe, '/');
@@ -1177,7 +1177,8 @@ static void prof_start(void) {
     g_prof_wall = wall && *wall == '1';
     uint32_t fa = elf_symbol("albw_prof_frames");
     g_prof_frames = fa ? (volatile uint32_t *)(uintptr_t)fa : NULL;
-    if (!GetFullPathNameA(p, sizeof g_prof_path, g_prof_path, NULL)) snprintf(g_prof_path, sizeof g_prof_path, "%s", p);
+    DWORD fl = GetFullPathNameA(p, sizeof g_prof_path, g_prof_path, NULL);   /* too long: returns the size it needs */
+    if (!fl || fl >= sizeof g_prof_path) snprintf(g_prof_path, sizeof g_prof_path, "%s", p);
     QueryPerformanceFrequency(&g_prof_qpf);
     QueryPerformanceCounter(&g_prof_t0);
     InterlockedExchange(&g_prof_on, 1);
@@ -1319,8 +1320,9 @@ static int lx_setenv(const char *name, const char *value, int overwrite) {
 static FILE *lx_fmemopen(void *buf, size_t size, const char *mode) {
     (void)mode;
     char tmp[ALBW_PATH_MAX], name[ALBW_PATH_MAX];
-    GetTempPathA(sizeof tmp, tmp);
-    GetTempFileNameA(tmp, "alb", 0, name);
+    DWORD tl = GetTempPathA(sizeof tmp, tmp);
+    /* no file name when either call fails (Codex F3): name would be uninitialised */
+    if (!tl || tl >= sizeof tmp || !GetTempFileNameA(tmp, "alb", 0, name)) return NULL;
     FILE *f = fopen(name, "w+bD");   /* D: deleted when closed */
     if (!f) return NULL;
     fwrite(buf, 1, size, f);
@@ -1649,7 +1651,7 @@ static int lx_execv(const char *path, char *const argv[]) {
     STARTUPINFOA si = {sizeof si};
     PROCESS_INFORMATION pi;
     char exe[ALBW_PATH_MAX];
-    GetModuleFileNameA(NULL, exe, sizeof exe);
+    if (albw_win_module_path(NULL, exe, sizeof exe)) return -1;
     if (!CreateProcessA(exe, GetCommandLineA(), NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) return -1;
     prof_stop();   /* the new process's sampler (if any) first writes 600 frames / 10 s later */
     ExitProcess(0);
@@ -2430,7 +2432,9 @@ static int find_pack_dir(const char *dir, int depth, int *budget, char *out, siz
 }
 int main(int argc, char **argv) {
     argc = take_options(argc, argv);
-    GetModuleFileNameA(NULL, g_exe_dir, sizeof g_exe_dir);
+    if (albw_win_module_path(NULL, g_exe_dir, sizeof g_exe_dir))
+        fatal("The path of ALBW.exe's folder is too long (over %u bytes).\nMove the game folder to a shorter path.",
+              (unsigned)sizeof g_exe_dir - 10);
     slashes(g_exe_dir);
     char *sl = strrchr(g_exe_dir, '/');
     if (sl) *sl = 0;

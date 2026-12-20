@@ -1881,7 +1881,7 @@ static int albw_win_update_run_install(const char *cur_ver, const char *orig_cmd
     char exe_dir[ALBW_PATH_MAX], cfg_dir[ALBW_PATH_MAX], stage_dir[ALBW_PATH_MAX];
     char zip_path[ALBW_PATH_MAX], extract_dir[ALBW_PATH_MAX], trash_dir[ALBW_PATH_MAX], boot_marker[ALBW_PATH_MAX];
     char err[256] = "";
-    if (!GetModuleFileNameA(NULL, exe_dir, sizeof exe_dir)) return 1;
+    if (albw_win_module_path(NULL, exe_dir, sizeof exe_dir)) return 1;
     for (char *p = exe_dir; *p; p++) if (*p == '\\') *p = '/';
     char *sl = strrchr(exe_dir, '/');
     if (sl) *sl = 0;

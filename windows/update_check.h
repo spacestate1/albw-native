@@ -45,6 +45,20 @@
 #define ALBW_PATH_MAX (MAX_PATH * 4)
 #endif
 
+/* ALBW_MODPATH_BLOCK_BEGIN */
+/* the path of module m (NULL: this program) in out; -1 when the call fails or the path does not fit (Codex F3, PR
+ * #180): GetModuleFileNameA then returns n with the path cut short, and the folder taken from that could be a parent
+ * of the real one */
+static int albw_win_module_path(HMODULE m, char *out, size_t n) {
+    DWORD r = n ? GetModuleFileNameA(m, out, (DWORD)n) : 0;
+    if (r == 0 || r >= n) {
+        if (n) out[0] = 0;
+        return -1;
+    }
+    return 0;
+}
+/* ALBW_MODPATH_BLOCK_END */
+
 /* ---- files (forward slashes are fine for every call used here) */
 
 /* the whole file when it has at most max bytes: malloc'd and 0-terminated, *n its size; NULL otherwise */
@@ -84,7 +98,7 @@ static void albw_win_upd_mkdirs(const char *path, int is_file) {
 static void albw_win_update_cfg_dir(char *out, size_t n) {
     const char *dd = getenv("ALBW_DATA_DIR"), *x = getenv("XDG_CONFIG_HOME"), *h = getenv("HOME");
     char exe[ALBW_PATH_MAX] = "", portable[ALBW_PATH_MAX] = "";
-    if (GetModuleFileNameA(NULL, exe, sizeof exe)) {
+    if (!albw_win_module_path(NULL, exe, sizeof exe)) {
         char *sl = strrchr(exe, '\\');
         if (!sl) sl = strrchr(exe, '/');
         if (sl) *sl = 0;
