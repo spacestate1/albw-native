@@ -9,7 +9,8 @@ lpDefaultChar and lpUsedDefaultChar and only 0 or WC_ERR_INVALID_CHARS as flags,
 A call fails this test when its code page can resolve to UTF-8 (CP_ACP, CP_THREAD_ACP, CP_UTF8, 65001, or a
 variable) and it passes such an argument. A variable code page is accepted only where it cannot be UTF-8: in the
 else-arm of a "<var> == CP_UTF8 ? ... : <call>" holding the call whose condition is that comparison alone (not
-"ok && <var> == CP_UTF8 ? ..."), or as the statement of an "if (<var> != CP_UTF8)" or inside its braced block.
+"ok && <var> == CP_UTF8 ? ..."), or as the statement of an "if (<var> != CP_UTF8)" or inside its braced block,
+and only while nothing between the test and the call assigns the variable or declares another of its name.
 
 A WideCharToMultiByte that cannot run as UTF-8 (a legacy ANSI code page: Windows before 1903, or a guarded
 branch) must pass WC_NO_BEST_FIT_CHARS: without it, characters the code page lacks are replaced by look-alikes and
@@ -109,6 +110,25 @@ def whole_condition(stmt, start):
     return head.endswith('=') and not re.search(r'[=!<>]=$', head)
 
 
+# keywords that can stand before a variable without declaring it ("return cp;")
+NOT_TYPES = {'return', 'case', 'else', 'do', 'sizeof', 'goto'}
+
+
+def cp_changed(seg, cp):
+    """seg (the code between a guard's test and the call) may change what cp holds: it assigns cp (=, op=, ++, --),
+    passes its address, or declares a variable of that name (shadowing it). Errs on the side of "changed"
+    (Codex review 3, PR #180)."""
+    c = re.escape(cp)
+    if re.search(r'\b' + c + r'\s*(?:[-+*/%&|^]|<<|>>)?=(?!=)', seg):
+        return True
+    if re.search(r'(?:\+\+|--)\s*' + c + r'\b|\b' + c + r'\s*(?:\+\+|--)|&\s*' + c + r'\b', seg):
+        return True
+    for d in re.finditer(r'\b([A-Za-z_]\w*)[\s*]+' + c + r'\s*[=;,\[)]', seg):
+        if d.group(1) not in NOT_TYPES:
+            return True
+    return False
+
+
 def in_else_arm(stmt, cp):
     """The end of stmt (the call) is in the else-arm of a "<cp> == CP_UTF8 ? a : b" ternary of stmt."""
     for g in re.finditer(r'\b' + re.escape(cp) + r'\s*==\s*CP_UTF8\s*\?', stmt):
@@ -133,13 +153,14 @@ def in_else_arm(stmt, cp):
                 arm = False        # the else-arm ended: the call is the next argument
                 break
         else:
-            if arm:
+            if arm and not cp_changed(stmt[g.end():], cp):
                 return True
     return False
 
 
-def in_guarded_block(text, pos, guard_re):
-    """pos is inside a braced block (at any depth) whose opening brace follows an "if (<cp> != CP_UTF8)"."""
+def in_guarded_block(text, pos, guard_re, cp):
+    """pos is inside a braced block (at any depth) whose opening brace follows an "if (<cp> != CP_UTF8)", and cp is
+    not changed between that brace and pos."""
     depth = 0
     for i in range(pos - 1, -1, -1):
         c = text[i]
@@ -149,7 +170,7 @@ def in_guarded_block(text, pos, guard_re):
             if depth:
                 depth -= 1
             elif re.fullmatch(guard_re, statement_before(text, i)):
-                return True
+                return not cp_changed(text[i + 1:pos], cp)
     return False
 
 
@@ -176,7 +197,7 @@ def check_source(name, src):
         else:
             stmt = statement_before(text, m.start())
             guard_re = r'\s*(?:else\s+)?if\s*\(\s*' + re.escape(cp) + r'\s*!=\s*CP_UTF8\s*\)\s*'
-            guard = re.fullmatch(guard_re, stmt) or in_guarded_block(text, m.start(), guard_re)
+            guard = re.fullmatch(guard_re, stmt) or in_guarded_block(text, m.start(), guard_re, cp)
             can_be_utf8 = not (guard or in_else_arm(stmt, cp))
         if not can_be_utf8:
             if func == 'WideCharToMultiByte' and not re.search(r'\bWC_NO_BEST_FIT_CHARS\b', args[1]):
@@ -239,6 +260,24 @@ def selftest():
         ('if (cp != CP_UTF8) {\n    x = 1;\n    if (x) { n = WideCharToMultiByte(cp, WC_NO_BEST_FIT_CHARS, w, n, s, k, "?", &lossy); }\n}', 0),
         ('if (cp != CP_UTF8) { x = 1; } WideCharToMultiByte(cp, WC_NO_BEST_FIT_CHARS, w, n, s, k, "?", &lossy);', 1),
         ('if (ok) { WideCharToMultiByte(cp, WC_NO_BEST_FIT_CHARS, w, n, s, k, "?", &lossy); }', 1),
+        # Codex review 3 (PR #180): a guard holds only while the variable is the one it tested: assigned (=, op=,
+        # ++ / --, its address passed) or declared again (shadowed) between the guard and the call, it guards nothing
+        ('if (cp != CP_UTF8) { cp = CP_UTF8; WideCharToMultiByte(cp, WC_NO_BEST_FIT_CHARS, w, n, s, k, "?", &lossy); }',
+         1),
+        ('if (cp != CP_UTF8) { UINT cp = CP_UTF8; WideCharToMultiByte(cp, WC_NO_BEST_FIT_CHARS, w, n, s, k, "?", &lossy);'
+         ' }', 1),
+        ('if (cp != CP_UTF8) {\n    if (x) {\n        unsigned int cp = GetACP();\n'
+         '        n = WideCharToMultiByte(cp, WC_NO_BEST_FIT_CHARS, w, n, s, k, "?", &lossy);\n    }\n}', 1),
+        ('if (cp != CP_UTF8) { cp += 1; WideCharToMultiByte(cp, WC_NO_BEST_FIT_CHARS, w, n, s, k, "?", &lossy); }', 1),
+        ('if (cp != CP_UTF8) { ++cp; WideCharToMultiByte(cp, WC_NO_BEST_FIT_CHARS, w, n, s, k, "?", &lossy); }', 1),
+        ('if (cp != CP_UTF8) { get_cp(&cp); WideCharToMultiByte(cp, WC_NO_BEST_FIT_CHARS, w, n, s, k, "?", &lossy); }',
+         1),
+        ('int nl = cp == CP_UTF8 ? 0 : (cp = CP_UTF8, WideCharToMultiByte(cp, WC_NO_BEST_FIT_CHARS, w, n, s, k, "?",'
+         ' &lossy));', 1),
+        ('if (cp != CP_UTF8) { if (cp == 1252 || cp <= 3) x = cp; WideCharToMultiByte(cp, WC_NO_BEST_FIT_CHARS, w, n, s,'
+         ' k, "?", &lossy); }', 0),
+        ('if (cp != CP_UTF8) { int cpx = 1; f(cpx, cp); WideCharToMultiByte(cp, WC_NO_BEST_FIT_CHARS, w, n, s, k, "?",'
+         ' &lossy); }', 0),
     ]
     fails = 0
     for src, want in cases:
