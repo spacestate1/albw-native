@@ -99,6 +99,29 @@ EOF
 }
 
 # --- 2. Script syntax, gen_ssmap cap test (T6-1), AndroidManifest template + rewrite check (T6-5) ---
+# tools/make_appimage.sh ($1) pins appimagetool: no "continuous" tag, a 64-hex SHA-256, a tagged release URL of
+# APPIMAGETOOL_VER, and the digest checked on the cached tool and on a download
+appimagetool_pin_check() {
+    local mk=$1
+    ! grep -qE 'releases/download/continuous' "$mk" \
+        || { echo "$mk downloads appimagetool from the moving 'continuous' tag: pin a release" >&2; return 1; }
+    grep -qE '^APPIMAGETOOL_SHA256=[0-9a-f]{64}$' "$mk" \
+        || { echo "$mk: no APPIMAGETOOL_SHA256=<64 hex digits>" >&2; return 1; }
+    grep -qE '^APPIMAGETOOL_URL=https://github\.com/AppImage/appimagetool/releases/download/[0-9]+\.[0-9]+\.[0-9]+/' "$mk" \
+        || { echo "$mk: APPIMAGETOOL_URL must name a tagged AppImage/appimagetool release" >&2; return 1; }
+    # the version named is the release the URL downloads
+    local ver url
+    ver=$(sed -n 's/^APPIMAGETOOL_VER=//p' "$mk")
+    url=$(sed -n 's/^APPIMAGETOOL_URL=//p' "$mk")
+    [[ -n $ver && $url == "https://github.com/AppImage/appimagetool/releases/download/$ver/"* ]] \
+        || { echo "$mk: APPIMAGETOOL_VER ($ver) is not the release APPIMAGETOOL_URL downloads ($url)" >&2; return 1; }
+    # both checks: the cached tool before it is used, and a download before it replaces the cache
+    grep -qE '^if ! echo "\$APPIMAGETOOL_SHA256  \$TOOL" \| sha256sum -c --status' "$mk" \
+        || { echo "$mk: the cached appimagetool is not checked against APPIMAGETOOL_SHA256 before use" >&2; return 1; }
+    grep -qE 'echo "\$APPIMAGETOOL_SHA256  \$TOOL\.part" \| sha256sum -c --status' "$mk" \
+        || { echo "$mk: a downloaded appimagetool is not checked against APPIMAGETOOL_SHA256" >&2; return 1; }
+}
+
 suite_scripts_and_metadata() {
     local sh
     for sh in tools/link.sh tools/run_host_tests.sh packaging/android/build_apk.sh packaging/appimage/AppRun \
@@ -114,15 +137,19 @@ suite_scripts_and_metadata() {
     python3 tools/tests/win_codepage_test.py || return 1
     # tools/make_appimage.sh builds the shipped AppImage with appimagetool: a tagged release checked against its
     # SHA-256 before use, never the moving "continuous" build
-    local mk=tools/make_appimage.sh
-    ! grep -qE 'releases/download/continuous' "$mk" \
-        || { echo "$mk downloads appimagetool from the moving 'continuous' tag: pin a release" >&2; return 1; }
-    grep -qE '^APPIMAGETOOL_SHA256=[0-9a-f]{64}$' "$mk" \
-        || { echo "$mk: no APPIMAGETOOL_SHA256=<64 hex digits>" >&2; return 1; }
-    grep -qE '^APPIMAGETOOL_URL=https://github\.com/AppImage/appimagetool/releases/download/[0-9]+\.[0-9]+\.[0-9]+/' "$mk" \
-        || { echo "$mk: APPIMAGETOOL_URL must name a tagged AppImage/appimagetool release" >&2; return 1; }
-    grep -qE 'APPIMAGETOOL_SHA256 +\$TOOL' "$mk" \
-        || { echo "$mk: the appimagetool in use is not checked against APPIMAGETOOL_SHA256" >&2; return 1; }
+    appimagetool_pin_check tools/make_appimage.sh || return 1
+    # the check itself: copies of the script with one safeguard taken out must fail it (Codex F9, PR #180)
+    local mk=tools/make_appimage.sh cut
+    for cut in 's#^APPIMAGETOOL_VER=.*#APPIMAGETOOL_VER=9.9.9#' \
+               's#^if ! echo "\$APPIMAGETOOL_SHA256  \$TOOL" | sha256sum -c --status 2>/dev/null; then#if true; then#' \
+               's#echo "\$APPIMAGETOOL_SHA256  \$TOOL.part" | sha256sum -c --status#true#' \
+               's#releases/download/1#releases/download/continuous/1#'; do
+        sed "$cut" "$mk" > "$TMP/make_appimage_cut.sh"
+        cmp -s "$mk" "$TMP/make_appimage_cut.sh" && { echo "appimagetool_pin_check fixture changed nothing: $cut" >&2; return 1; }
+        if appimagetool_pin_check "$TMP/make_appimage_cut.sh" 2>/dev/null; then
+            echo "appimagetool_pin_check passes $mk with \"$cut\" applied" >&2; return 1
+        fi
+    done
     # gen_ssmap.py on an lld (ARM64) map: padded rows and absolute object paths keep the save ranges
     python3 tools/arm64/map_test.py || return 1
     # build_apk.sh's ARM64 check on the staged libraries: refuses a libmain.so of the other layout (ALBW_ODIN_LAYOUT)
