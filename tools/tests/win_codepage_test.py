@@ -8,8 +8,8 @@ lpDefaultChar and lpUsedDefaultChar and only 0 or WC_ERR_INVALID_CHARS as flags,
 
 A call fails this test when its code page can resolve to UTF-8 (CP_ACP, CP_THREAD_ACP, CP_UTF8, 65001, or a
 variable) and it passes such an argument. A variable code page is accepted only where it cannot be UTF-8: in the
-else-arm of a "<var> == CP_UTF8 ? ... : <call>" holding the call, or as the statement of an
-"if (<var> != CP_UTF8)".
+else-arm of a "<var> == CP_UTF8 ? ... : <call>" holding the call whose condition is that comparison alone (not
+"ok && <var> == CP_UTF8 ? ..."), or as the statement of an "if (<var> != CP_UTF8)" or inside its braced block.
 
 Usage: win_codepage_test.py [FILE ...]   (default: every tracked *.c / *.h / *.cpp file that names either
 function). Selftest: win_codepage_test.py --selftest.
@@ -94,9 +94,21 @@ def statement_before(text, pos):
     return text[k + 1:pos]
 
 
+def whole_condition(stmt, start):
+    """stmt[start:] begins a ternary's condition that is the comparison alone: before it is the start of the
+    statement, an assignment, an opening parenthesis, a comma, ?, : or return. After && or || (which bind tighter
+    than ?:) the comparison is only part of the condition (Codex re-review 4, PR #180)."""
+    head = stmt[:start].rstrip()
+    if not head or head.endswith(('(', ',', '?', ':')) or re.search(r'\breturn$', head):
+        return True
+    return head.endswith('=') and not re.search(r'[=!<>]=$', head)
+
+
 def in_else_arm(stmt, cp):
     """The end of stmt (the call) is in the else-arm of a "<cp> == CP_UTF8 ? a : b" ternary of stmt."""
     for g in re.finditer(r'\b' + re.escape(cp) + r'\s*==\s*CP_UTF8\s*\?', stmt):
+        if not whole_condition(stmt, g.start()):
+            continue
         depth, nested, arm = 0, 0, False
         for c in stmt[g.end():]:
             if c in '([{':
@@ -117,6 +129,21 @@ def in_else_arm(stmt, cp):
                 break
         else:
             if arm:
+                return True
+    return False
+
+
+def in_guarded_block(text, pos, guard_re):
+    """pos is inside a braced block (at any depth) whose opening brace follows an "if (<cp> != CP_UTF8)"."""
+    depth = 0
+    for i in range(pos - 1, -1, -1):
+        c = text[i]
+        if c == '}':
+            depth += 1
+        elif c == '{':
+            if depth:
+                depth -= 1
+            elif re.fullmatch(guard_re, statement_before(text, i)):
                 return True
     return False
 
@@ -143,7 +170,8 @@ def check_source(name, src):
             can_be_utf8 = False
         else:
             stmt = statement_before(text, m.start())
-            guard = re.fullmatch(r'\s*(?:else\s+)?if\s*\(\s*' + re.escape(cp) + r'\s*!=\s*CP_UTF8\s*\)\s*', stmt)
+            guard_re = r'\s*(?:else\s+)?if\s*\(\s*' + re.escape(cp) + r'\s*!=\s*CP_UTF8\s*\)\s*'
+            guard = re.fullmatch(guard_re, stmt) or in_guarded_block(text, m.start(), guard_re)
             can_be_utf8 = not (guard or in_else_arm(stmt, cp))
         if not can_be_utf8:
             continue
@@ -187,6 +215,14 @@ def selftest():
         ('if (cp != CP_UTF8) x = 1; WideCharToMultiByte(cp, 0, w, n, s, k, "?", &lossy);', 1),
         ('WideCharToMultiByte(CP_UTF8, 0, w, -1, s, k, NULL, (BOOL*)0);', 0),
         ('WideCharToMultiByte(CP_UTF8, 0, w, -1, s, k, (const char*)NULL, ( LPBOOL ) 0);', 0),
+        # Codex re-review 4 (PR #180): "ok && cp == CP_UTF8 ? ..." is "(ok && cp == CP_UTF8) ? ...": with ok false the
+        # else-arm runs as UTF-8; a call in a braced block of an if (cp != CP_UTF8) is guarded, after the block not
+        ('int r = ok && cp == CP_UTF8 ? 0 : WideCharToMultiByte(cp, 0, w, n, s, k, NULL, &lossy);', 1),
+        ('int r = (ok && cp == CP_UTF8) ? 0 : WideCharToMultiByte(cp, 0, w, n, s, k, NULL, &lossy);', 1),
+        ('if (cp != CP_UTF8) { WideCharToMultiByte(cp, 0, w, n, s, k, "?", &lossy); }', 0),
+        ('if (cp != CP_UTF8) {\n    x = 1;\n    if (x) { n = WideCharToMultiByte(cp, 0, w, n, s, k, "?", &lossy); }\n}', 0),
+        ('if (cp != CP_UTF8) { x = 1; } WideCharToMultiByte(cp, 0, w, n, s, k, "?", &lossy);', 1),
+        ('if (ok) { WideCharToMultiByte(cp, 0, w, n, s, k, "?", &lossy); }', 1),
     ]
     fails = 0
     for src, want in cases:
