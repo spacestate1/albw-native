@@ -11,6 +11,11 @@ variable) and it passes such an argument. A variable code page is accepted only 
 else-arm of a "<var> == CP_UTF8 ? ... : <call>" holding the call whose condition is that comparison alone (not
 "ok && <var> == CP_UTF8 ? ..."), or as the statement of an "if (<var> != CP_UTF8)" or inside its braced block.
 
+A WideCharToMultiByte that cannot run as UTF-8 (a legacy ANSI code page: Windows before 1903, or a guarded
+branch) must pass WC_NO_BEST_FIT_CHARS: without it, characters the code page lacks are replaced by look-alikes and
+lpUsedDefaultChar stays FALSE (CP1252: fullwidth full stops and reverse solidus become ".." and a backslash),
+so a name is taken for another one (Codex review 3, PR #180).
+
 Usage: win_codepage_test.py [FILE ...]   (default: every tracked *.c / *.h / *.cpp file that names either
 function). Selftest: win_codepage_test.py --selftest.
 """
@@ -174,6 +179,9 @@ def check_source(name, src):
             guard = re.fullmatch(guard_re, stmt) or in_guarded_block(text, m.start(), guard_re)
             can_be_utf8 = not (guard or in_else_arm(stmt, cp))
         if not can_be_utf8:
+            if func == 'WideCharToMultiByte' and not re.search(r'\bWC_NO_BEST_FIT_CHARS\b', args[1]):
+                bad.append(f'{name}:{line}: {func}({cp}, ...) runs in a legacy code page without WC_NO_BEST_FIT_CHARS '
+                           f'(flags {norm(args[1])}): best-fit look-alikes are not reported as lossy')
             continue
         problems = []
         flags = norm(args[1])
@@ -194,10 +202,18 @@ def selftest():
         ('WideCharToMultiByte(CP_ACP, 0, w, n, s, k, NULL, &lossy);', 1),
         ('WideCharToMultiByte(CP_UTF8, 0, w, -1, s, k, NULL, NULL);', 0),
         ('WideCharToMultiByte(65001, WC_NO_BEST_FIT_CHARS, w, -1, s, k, NULL, NULL);', 1),
-        ('WideCharToMultiByte(1252, 0, w, n, s, k, "?", &lossy);', 0),
+        ('WideCharToMultiByte(1252, WC_NO_BEST_FIT_CHARS, w, n, s, k, "?", &lossy);', 0),
+        # Codex review 3 (PR #180): a legacy code page without WC_NO_BEST_FIT_CHARS takes look-alikes as exact
+        ('WideCharToMultiByte(1252, 0, w, n, s, k, "?", &lossy);', 1),
+        ('WideCharToMultiByte(932, WC_COMPOSITECHECK, w, n, s, k, NULL, &lossy);', 1),
+        ('WideCharToMultiByte(1252, WC_COMPOSITECHECK | WC_NO_BEST_FIT_CHARS, w, n, s, k, NULL, &lossy);', 0),
+        ('int nl = acp == CP_UTF8 ? WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, w, n, s, k, NULL, NULL)\n'
+         '                        : WideCharToMultiByte(acp, 0, w, n, s, k, NULL, &lossy);', 1),
+        ('if (cp != CP_UTF8) WideCharToMultiByte(cp, 0, w, n, s, k, NULL, &lossy);', 1),
+        ('MultiByteToWideChar(1252, 0, s, -1, w, k);', 0),
         ('WideCharToMultiByte(cp, 0, w, n, s, k, NULL, &lossy);', 1),
         ('int nl = acp == CP_UTF8 ? WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, w, n, s, k, NULL, NULL)\n'
-         '                        : WideCharToMultiByte(acp, 0, w, n, s, k, NULL, &lossy);', 0),
+         '                        : WideCharToMultiByte(acp, WC_NO_BEST_FIT_CHARS, w, n, s, k, NULL, &lossy);', 0),
         ('int nl = acp == CP_UTF8 ? WideCharToMultiByte(acp, 0, w, n, s, k, NULL, &lossy) : 0;', 1),
         ('MultiByteToWideChar(CP_ACP, MB_PRECOMPOSED, s, -1, w, k);', 1),
         ('MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, w, k);', 0),
@@ -209,20 +225,20 @@ def selftest():
         ('if (ok) foo(); else WideCharToMultiByte(cp, 0, w, n, s, k, NULL, &lossy);', 1),
         ('int n = (cp == CP_UTF8 ? 1 : 2) + WideCharToMultiByte(cp, 0, w, n, s, k, NULL, &lossy);', 1),
         ('g(cp == CP_UTF8 ? 0 : 1, WideCharToMultiByte(cp, 0, w, n, s, k, NULL, &lossy));', 1),
-        ('int nl = cp == CP_UTF8 ? f(1, 2) : WideCharToMultiByte(cp, 0, w, n, s, k, NULL, &lossy);', 0),
-        ('int nl = cp == CP_UTF8 ? f(1, 2) : (k > 0 ? WideCharToMultiByte(cp, 0, w, n, s, k, NULL, &lossy) : 0);', 0),
-        ('if (cp != CP_UTF8) WideCharToMultiByte(cp, 0, w, n, s, k, "?", &lossy);', 0),
-        ('if (cp != CP_UTF8) x = 1; WideCharToMultiByte(cp, 0, w, n, s, k, "?", &lossy);', 1),
+        ('int nl = cp == CP_UTF8 ? f(1, 2) : WideCharToMultiByte(cp, WC_NO_BEST_FIT_CHARS, w, n, s, k, NULL, &lossy);', 0),
+        ('int nl = cp == CP_UTF8 ? f(1, 2) : (k > 0 ? WideCharToMultiByte(cp, WC_NO_BEST_FIT_CHARS, w, n, s, k, NULL, &lossy) : 0);', 0),
+        ('if (cp != CP_UTF8) WideCharToMultiByte(cp, WC_NO_BEST_FIT_CHARS, w, n, s, k, "?", &lossy);', 0),
+        ('if (cp != CP_UTF8) x = 1; WideCharToMultiByte(cp, WC_NO_BEST_FIT_CHARS, w, n, s, k, "?", &lossy);', 1),
         ('WideCharToMultiByte(CP_UTF8, 0, w, -1, s, k, NULL, (BOOL*)0);', 0),
         ('WideCharToMultiByte(CP_UTF8, 0, w, -1, s, k, (const char*)NULL, ( LPBOOL ) 0);', 0),
         # Codex re-review 4 (PR #180): "ok && cp == CP_UTF8 ? ..." is "(ok && cp == CP_UTF8) ? ...": with ok false the
         # else-arm runs as UTF-8; a call in a braced block of an if (cp != CP_UTF8) is guarded, after the block not
         ('int r = ok && cp == CP_UTF8 ? 0 : WideCharToMultiByte(cp, 0, w, n, s, k, NULL, &lossy);', 1),
         ('int r = (ok && cp == CP_UTF8) ? 0 : WideCharToMultiByte(cp, 0, w, n, s, k, NULL, &lossy);', 1),
-        ('if (cp != CP_UTF8) { WideCharToMultiByte(cp, 0, w, n, s, k, "?", &lossy); }', 0),
-        ('if (cp != CP_UTF8) {\n    x = 1;\n    if (x) { n = WideCharToMultiByte(cp, 0, w, n, s, k, "?", &lossy); }\n}', 0),
-        ('if (cp != CP_UTF8) { x = 1; } WideCharToMultiByte(cp, 0, w, n, s, k, "?", &lossy);', 1),
-        ('if (ok) { WideCharToMultiByte(cp, 0, w, n, s, k, "?", &lossy); }', 1),
+        ('if (cp != CP_UTF8) { WideCharToMultiByte(cp, WC_NO_BEST_FIT_CHARS, w, n, s, k, "?", &lossy); }', 0),
+        ('if (cp != CP_UTF8) {\n    x = 1;\n    if (x) { n = WideCharToMultiByte(cp, WC_NO_BEST_FIT_CHARS, w, n, s, k, "?", &lossy); }\n}', 0),
+        ('if (cp != CP_UTF8) { x = 1; } WideCharToMultiByte(cp, WC_NO_BEST_FIT_CHARS, w, n, s, k, "?", &lossy);', 1),
+        ('if (ok) { WideCharToMultiByte(cp, WC_NO_BEST_FIT_CHARS, w, n, s, k, "?", &lossy); }', 1),
     ]
     fails = 0
     for src, want in cases:

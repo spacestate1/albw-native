@@ -485,7 +485,9 @@ static int albw_upd_win_rm(const char *path, int depth) {
         /* the narrow names the A-functions below take: UTF-8 under windows/albw.manifest's activeCodePage
            (Windows 10 1903+), else the ANSI code page. For CP_UTF8 (and CP_ACP resolving to it) the default-char
            pointers must be NULL or the call fails (ERROR_INVALID_PARAMETER), so the UTF-8 path asks for
-           WC_ERR_INVALID_CHARS instead: only a lone surrogate, which no UTF-8 name can spell, fails it */
+           WC_ERR_INVALID_CHARS instead: only a lone surrogate, which no UTF-8 name can spell, fails it. Other code
+           pages get WC_NO_BEST_FIT_CHARS: without it a look-alike is not lossy (CP1252: a folder named with fullwidth
+           ".." and a fullwidth reverse solidus became "..\victim", and its sibling was deleted; Codex review 3) */
         UINT acp = GetACP();
         for (;;) {
             if (!GetFileInformationByHandleEx(h, cls, buf, RM_BUF)) {
@@ -501,7 +503,8 @@ static int albw_upd_win_rm(const char *path, int depth) {
                 int nl = acp == CP_UTF8
                     ? WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, e->FileName, wl, name, (int)sizeof name - 1,
                                           NULL, NULL)
-                    : WideCharToMultiByte(acp, 0, e->FileName, wl, name, (int)sizeof name - 1, NULL, &lossy);
+                    : WideCharToMultiByte(acp, WC_NO_BEST_FIT_CHARS, e->FileName, wl, name, (int)sizeof name - 1, NULL,
+                                          &lossy);
                 /* a name the code page cannot spell would open as "not found" (counted as deleted): a failure */
                 if (nl <= 0 || lossy) rc = -1;
                 else {

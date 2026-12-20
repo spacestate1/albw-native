@@ -1493,7 +1493,9 @@ static int lx_readlink(const char *path, char *buf, size_t n) {
    take (UTF-8 under windows/albw.manifest). WIN32_FIND_DATAA holds MAX_PATH bytes: under UTF-8 a name that needs
    more (86 CJK characters) makes FindFirstFileA / FindNextFileA fail with ERROR_MORE_DATA, which ended the listing
    there. A name the code page cannot spell (a lone surrogate; not UTF-8: any character outside it) is skipped and
-   counted in dropped, so a walk that must see every entry can fail at its end (Codex re-review 2, PR #180). */
+   counted in dropped, so a walk that must see every entry can fail at its end (Codex re-review 2, PR #180). Not
+   UTF-8, WC_NO_BEST_FIT_CHARS: else a look-alike counts as exact (CP1252: fullwidth "A" is "A", two fullwidth full
+   stops are "..", a fullwidth reverse solidus a backslash) and the walk would act on another name (Codex review 3). */
 typedef struct {
     HANDLE h;
     WIN32_FIND_DATAW w;          /* the entry: attributes, sizes */
@@ -1504,7 +1506,7 @@ static int dir_narrow(const WCHAR *w, char *out, int n) {
     UINT acp = GetACP();
     BOOL lossy = FALSE;
     int k = acp == CP_UTF8 ? WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, w, -1, out, n, NULL, NULL)
-                           : WideCharToMultiByte(acp, 0, w, -1, out, n, NULL, &lossy);
+                           : WideCharToMultiByte(acp, WC_NO_BEST_FIT_CHARS, w, -1, out, n, NULL, &lossy);
     return k > 0 && !lossy ? 0 : -1;
 }
 /* 1: the next entry is in d; 0: no more entries (the listing is closed); -1: the listing failed (closed) */
