@@ -56,6 +56,28 @@ static char g_log_path[ALBW_PATH_MAX];   /* albw.log, empty when the output goes
 /* The program has no console (-mwindows), so what it prints is only in albw.log. Show the end of
    it in a message box when the game stops with an error: without this a failed start looks like
    "nothing happens". */
+/* ALBW_CLIP_BLOCK_BEGIN (Codex F5, PR #180) */
+/* s (n bytes in this process's narrow code page: UTF-8 under windows/albw.manifest) as clipboard text: UTF-16 in a
+   GMEM_MOVEABLE block, 0-terminated, for CF_UNICODETEXT. CF_TEXT is read back in the code page of CF_LOCALE (the
+   keyboard's language), not this process's, so UTF-8 log lines came out as mojibake. NULL on failure. */
+static HGLOBAL clip_text_utf16(const char *s, size_t n) {
+    int wn = n ? MultiByteToWideChar(CP_ACP, 0, s, (int)n, NULL, 0) : 0;
+    if (n && wn <= 0) return NULL;
+    HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, ((size_t)wn + 1) * sizeof(WCHAR));
+    WCHAR *w = h ? (WCHAR *)GlobalLock(h) : NULL;
+    if (!w) { if (h) GlobalFree(h); return NULL; }
+    if (wn) MultiByteToWideChar(CP_ACP, 0, s, (int)n, w, wn);
+    w[wn] = 0;
+    GlobalUnlock(h);
+    return h;
+}
+/* bytes to skip at the start of a log tail that may begin inside a UTF-8 sequence (its continuation bytes) */
+static size_t utf8_tail_skip(const char *s, size_t n) {
+    size_t k = 0;
+    if (GetACP() == CP_UTF8) while (k < n && k < 3 && ((unsigned char)s[k] & 0xC0) == 0x80) k++;
+    return k;
+}
+/* ALBW_CLIP_BLOCK_END */
 /* last 60 KB of albw.log (with the version) onto the clipboard, ready to paste into an issue */
 static void copy_log_to_clipboard(void) {
     if (!*g_log_path) return;
@@ -64,16 +86,18 @@ static void copy_log_to_clipboard(void) {
     fseek(f, 0, SEEK_END);
     long n = ftell(f), from = n > 60000 ? n - 60000 : 0;
     fseek(f, from, SEEK_SET);
-    HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)(n - from) + 128);
-    char *p = h ? (char *)GlobalLock(h) : NULL;
-    if (!p) { fclose(f); if (h) GlobalFree(h); return; }
+    char *p = n >= 0 ? (char *)malloc((size_t)(n - from) + 128) : NULL;
+    if (!p) { fclose(f); return; }
     const char *ver = getenv("ALBW_VERSION");
     int k = snprintf(p, 120, "ALBW native port %s | Windows\r\n", ver ? ver : "(version unknown)");
     size_t got = fread(p + k, 1, (size_t)(n - from), f);
-    p[k + got] = 0;
     fclose(f);
-    GlobalUnlock(h);
-    if (OpenClipboard(NULL)) { EmptyClipboard(); if (!SetClipboardData(CF_TEXT, h)) GlobalFree(h); CloseClipboard(); }
+    size_t skip = from ? utf8_tail_skip(p + k, got) : 0;
+    memmove(p + k, p + k + skip, got - skip);
+    HGLOBAL h = clip_text_utf16(p, (size_t)k + got - skip);
+    free(p);
+    if (!h) return;
+    if (OpenClipboard(NULL)) { EmptyClipboard(); if (!SetClipboardData(CF_UNICODETEXT, h)) GlobalFree(h); CloseClipboard(); }
     else GlobalFree(h);
 }
 
