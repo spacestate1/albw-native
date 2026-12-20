@@ -1539,14 +1539,46 @@ static int dir_join(char *out, size_t n, const char *dir, const char *name) {
     }
     return 0;
 }
+/* a link to another file or folder (a junction, a symbolic link: a "name surrogate" reparse point; not a OneDrive
+   placeholder or a deduplicated file, whose reparse points stand for the entry's own data), from its attributes and
+   reparse tag (WIN32_FIND_DATAW dwReserved0) */
+static int dir_is_link(DWORD attr, DWORD tag) {
+    return (attr & FILE_ATTRIBUTE_REPARSE_POINT) && IsReparseTagNameSurrogate(tag);
+}
 /* ALBW_DIRLIST_BLOCK_END */
+
+/* remove(path) as the C library's, except that a link to a folder (a junction, a folder symbolic link: what nftw
+   reports as FTW_SL) is removed as a link, as POSIX remove() unlinks a symbolic link, never what it points to (Codex
+   re-review 1, PR #180). Other folders are refused as before. */
+static int lx_remove(const char *path) {
+    if (!remove(path)) return 0;
+    int e = errno;
+    WCHAR wp[ALBW_PATH_MAX];
+    WIN32_FIND_DATAW w;
+    if (!strpbrk(path, "*?") && MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, path, -1, wp, ALBW_PATH_MAX) > 0) {
+        HANDLE h = FindFirstFileW(wp, &w);   /* the entry itself: its attributes and reparse tag */
+        if (h != INVALID_HANDLE_VALUE) {
+            FindClose(h);
+            if ((w.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && dir_is_link(w.dwFileAttributes, w.dwReserved0) &&
+                RemoveDirectoryW(wp))
+                return 0;
+        }
+    }
+    errno = e;
+    return -1;
+}
 
 /* nftw(dir, cb, fds, flags): depth-first walk (the game deletes directory trees and lists save sets with it).
    Like the updater's delete (update_install.h albw_upd_win_rm), an entry whose path does not fit ALBW_PATH_MAX is
    skipped (a cut path could name another file, which the game's callback would delete) and a subfolder that
    cannot be listed is not walked but still reported (FTW_DP, as before the listing went through DirList); the
    walk goes on with the other entries and returns -1 at the end, since not everything was visited. A callback
-   that returns nonzero, or a top folder that cannot be listed, ends the walk at once with -1. */
+   that returns nonzero, or a top folder that cannot be listed, ends the walk at once with -1.
+   Links (junctions, symbolic links: dir_is_link) are never followed: each is reported as FTW_SL, as Linux nftw
+   does with FTW_PHYS, which every caller passes (native/sdk/fs.c wipe_dir and albw_list_subdirs, the host tests);
+   without FTW_PHYS Linux would walk the target, but this walk has no loop check and a link inside a wiped folder
+   would have the game delete files outside it (Codex re-review 1, PR #180). wipe_dir's callback removes the link
+   (lx_remove), albw_list_subdirs counts only FTW_D / FTW_DP (a link to a folder is no save set, as on Linux). */
 static int nftw_walk(const char *path, void *cb, int level, int *skipped) {
     char pat[ALBW_PATH_MAX];
     DirList dl;
@@ -1558,12 +1590,13 @@ static int nftw_walk(const char *path, void *cb, int level, int *skipped) {
             *skipped = 1;
             continue;
         }
-        if (dl.w.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+        int link = dir_is_link(dl.w.dwFileAttributes, dl.w.dwReserved0);
+        if ((dl.w.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !link) {
             if (nftw_walk(sub, cb, level + 1, skipped)) { dir_close(&dl); return -1; }
         } else {
             uint8_t st[88] = {0};
             int32_t ftw[2] = {(int32_t)(strlen(sub) - strlen(dl.name)), level + 1};
-            uintptr_t a[4] = {(uintptr_t)sub, (uintptr_t)st, 0 /* FTW_F */, (uintptr_t)ftw};
+            uintptr_t a[4] = {(uintptr_t)sub, (uintptr_t)st, link ? 4 /* FTW_SL */ : 0 /* FTW_F */, (uintptr_t)ftw};
             if (call_elf(cb, 4, a)) { dir_close(&dl); return -1; }
         }
     }
@@ -2137,7 +2170,7 @@ static const Imp g_imports[] = {
     I("fcntl", lx_fcntl), I("fdatasync", lx_fdatasync), I("ftruncate", lx_ftruncate), I("fstat", lx_fstat),
     I("fsync", lx_fsync), I("fileno", lx_fileno),
     I("stat", lx_stat), I("lstat", lx_stat), I("access", lx_access), I("mkdir", lx_mkdir), I("rename", lx_rename),
-    I("remove", remove), I("unlink", _unlink), I("readlink", lx_readlink), I("nftw", lx_nftw),
+    I("remove", lx_remove), I("unlink", _unlink), I("readlink", lx_readlink), I("nftw", lx_nftw),
     I("clock_gettime", lx_clock_gettime), I("nanosleep", lx_nanosleep), I("clock_nanosleep", lx_clock_nanosleep),
     I("time", lx_time), I("localtime_r", lx_localtime_r), I("strftime", lx_strftime),
     I("__cxa_atexit", lx_cxa_atexit), I("exit", lx_exit), I("_exit", lx__exit), I("abort", lx_abort),
