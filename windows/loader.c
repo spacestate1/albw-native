@@ -1530,20 +1530,36 @@ static void dir_close(DirList *d) {
     if (d->h != INVALID_HANDLE_VALUE) FindClose(d->h);
     d->h = INVALID_HANDLE_VALUE;
 }
+/* dir + "/" + name into out (n bytes); -1 (out empty) when it does not fit: a cut path could name another file */
+static int dir_join(char *out, size_t n, const char *dir, const char *name) {
+    int r = snprintf(out, n, "%s/%s", dir, name);
+    if (r < 0 || (size_t)r >= n) {
+        if (n) out[0] = 0;
+        return -1;
+    }
+    return 0;
+}
 /* ALBW_DIRLIST_BLOCK_END */
 
-/* nftw(dir, cb, fds, flags): depth-first walk (the game only deletes directory trees with it) */
-static int nftw_walk(const char *path, void *cb, int level) {
+/* nftw(dir, cb, fds, flags): depth-first walk (the game deletes directory trees and lists save sets with it).
+   Like the updater's delete (update_install.h albw_upd_win_rm), an entry whose path does not fit ALBW_PATH_MAX is
+   skipped (a cut path could name another file, which the game's callback would delete) and a subfolder that
+   cannot be listed is not walked but still reported (FTW_DP, as before the listing went through DirList); the
+   walk goes on with the other entries and returns -1 at the end, since not everything was visited. A callback
+   that returns nonzero, or a top folder that cannot be listed, ends the walk at once with -1. */
+static int nftw_walk(const char *path, void *cb, int level, int *skipped) {
     char pat[ALBW_PATH_MAX];
-    snprintf(pat, sizeof pat, "%s/*", path);
     DirList dl;
-    int r;
-    for (r = dir_first(&dl, pat); r > 0; r = dir_next(&dl)) {
+    int r = dir_join(pat, sizeof pat, path, "*") ? -1 : dir_first(&dl, pat);
+    for (; r > 0; r = dir_next(&dl)) {
         if (!strcmp(dl.name, ".") || !strcmp(dl.name, "..")) continue;
         char sub[ALBW_PATH_MAX];
-        snprintf(sub, sizeof sub, "%s/%s", path, dl.name);
+        if (dir_join(sub, sizeof sub, path, dl.name)) {
+            *skipped = 1;
+            continue;
+        }
         if (dl.w.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            if (nftw_walk(sub, cb, level + 1)) { dir_close(&dl); return -1; }
+            if (nftw_walk(sub, cb, level + 1, skipped)) { dir_close(&dl); return -1; }
         } else {
             uint8_t st[88] = {0};
             int32_t ftw[2] = {(int32_t)(strlen(sub) - strlen(dl.name)), level + 1};
@@ -1551,14 +1567,21 @@ static int nftw_walk(const char *path, void *cb, int level) {
             if (call_elf(cb, 4, a)) { dir_close(&dl); return -1; }
         }
     }
-    if (r < 0) return -1;   /* a folder that could not be listed (to its end) is not walked */
+    if (r < 0) {   /* a folder that could not be listed (to its end) */
+        if (level == 0) return -1;
+        *skipped = 1;
+    }
     uint8_t st[88] = {0};
     const char *base = strrchr(path, '/');
     int32_t ftw[2] = {base ? (int32_t)(base + 1 - path) : 0, level};
     uintptr_t a[4] = {(uintptr_t)path, (uintptr_t)st, 5 /* FTW_DP */, (uintptr_t)ftw};
     return call_elf(cb, 4, a) ? -1 : 0;
 }
-static int lx_nftw(const char *dir, void *cb, int fds, int flags) { (void)fds; (void)flags; return nftw_walk(dir, cb, 0); }
+static int lx_nftw(const char *dir, void *cb, int fds, int flags) {
+    (void)fds; (void)flags;
+    int skipped = 0;
+    return nftw_walk(dir, cb, 0, &skipped) || skipped ? -1 : 0;
+}
 
 /* --- time (32-bit time_t, Linux timespec {int32 sec, int32 nsec}) --- */
 typedef struct { int32_t sec, nsec; } LxTs;
@@ -2363,11 +2386,15 @@ static void pick_rom(void) {
             for (int k = 0; k < 2 && best < 3; k++) {
                 char find[ALBW_PATH_MAX];
                 DirList fd;
-                snprintf(find, sizeof find, "%s/%s%s", g_exe_dir, dirs[d], pat[k]);
+                char rel[ALBW_PATH_MAX];
+                snprintf(rel, sizeof rel, "%s%s", dirs[d], pat[k]);
+                if (dir_join(find, sizeof find, g_exe_dir, rel)) continue;   /* a path that does not fit: not searched */
                 for (int r = dir_first(&fd, find); r > 0 && best < 3; r = dir_next(&fd)) {
                     if (fd.w.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
                     char path[ALBW_PATH_MAX];
-                    snprintf(path, sizeof path, "%s/%s%s", g_exe_dir, dirs[d], fd.name);
+                    if (snprintf(rel, sizeof rel, "%s%s", dirs[d], fd.name) >= (int)sizeof rel ||
+                        dir_join(path, sizeof path, g_exe_dir, rel))
+                        continue;   /* a cut name could be another file */
                     int code = rom_is_albw(path);
                     if (!code) {
                         fprintf(stderr, "albw: not using %s: not the European or American A Link Between Worlds\n", path);
@@ -2428,12 +2455,12 @@ static int take_options(int argc, char **argv) {
 static int find_pack_dir(const char *dir, int depth, int *budget, char *out, size_t n) {
     char pat[ALBW_PATH_MAX];
     DirList fd;
-    snprintf(pat, sizeof pat, "%s/*", dir);
+    if (dir_join(pat, sizeof pat, dir, "*")) return 0;   /* paths that do not fit are not searched */
     int found = 0;
     for (int r = dir_first(&fd, pat); r > 0; r = !found && --*budget > 0 ? dir_next(&fd) : 0) {
         if (!(fd.w.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && (!_stricmp(fd.name, "pack.json") || !strncmp(fd.name, "tex1_", 5))) {
-            snprintf(out, n, "%s", dir);
-            found = 1;
+            int l = snprintf(out, n, "%s", dir);
+            found = l >= 0 && (size_t)l < n;
         }
     }
     dir_close(&fd);
@@ -2441,7 +2468,7 @@ static int find_pack_dir(const char *dir, int depth, int *budget, char *out, siz
     for (int r = dir_first(&fd, pat); r > 0; r = !found && --*budget > 0 ? dir_next(&fd) : 0) {
         if ((fd.w.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fd.name[0] != '.') {
             char sub[ALBW_PATH_MAX];
-            snprintf(sub, sizeof sub, "%s/%s", dir, fd.name);
+            if (dir_join(sub, sizeof sub, dir, fd.name)) continue;
             found = find_pack_dir(sub, depth - 1, budget, out, n);
         }
     }
@@ -2510,12 +2537,12 @@ int main(int argc, char **argv) {
        otherwise. A pack zip unpacks into folders inside folders: look for the one that holds pack.json (or the
        tex1_ files), because the game itself cannot list folders */
     if (!getenv("ALBW_TEXTURE_PACK")) {
-        static char tp[ALBW_PATH_MAX + 24], found[ALBW_PATH_MAX];
+        static char tp[ALBW_PATH_MAX + 24], found[ALBW_PATH_MAX + 24];   /* found: tp when no pack folder is found */
         snprintf(tp, sizeof tp, "%s/texture-pack", g_exe_dir);
         if (GetFileAttributesA(tp) != INVALID_FILE_ATTRIBUTES) {
             int budget = 4000;
             if (!find_pack_dir(tp, 6, &budget, found, sizeof found)) snprintf(found, sizeof found, "%s", tp);
-            static char env[ALBW_PATH_MAX + 24];
+            static char env[ALBW_PATH_MAX + 48];
             snprintf(env, sizeof env, "ALBW_TEXTURE_PACK=%s", found);
             slashes(env);
             _putenv(env);
