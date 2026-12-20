@@ -6,7 +6,7 @@
 | Base | `origin/master` @ `090ecbd5`. Every repo claim below was read with `git show origin/master:<path>`. |
 | Reference | world-across (MIT, read only, never built or run): `src/runtime/albw_window.c`, `src/shaders/fsr_easu.frag`, `src/shaders/fsr_rcas.frag`, `third_party/fsr1/` |
 | Upstream algorithm | [GPUOpen-Effects/FidelityFX-FSR](https://github.com/GPUOpen-Effects/FidelityFX-FSR) v1.0.2 (MIT) |
-| Decision owner | Sean |
+| Decision owner | The project owner |
 | **Recommendation** | **Do not build now.** Park it behind a small measurement prototype that has go/no-go gates (Section 15). If it is built, it stays opt-in and off by default, and it is forced off on software GL. |
 
 Line numbers are for `090ecbd5` and will drift; where they disagree, go by the named function.
@@ -297,8 +297,8 @@ or turns it off (Section 6, `render_scale` row). This tension is the main reason
 ## 9. Measurement plan
 
 Ground rules: AGENTS.md section 7 isolation (`HOME`, `XDG_*`, `ALBW_STATE_DIR`, `ALBW_SAVE_DIR`,
-`ALBW_LAYOUT_CFG`, ...). Run one GPU instance at a time. **No runs on Sean's Windows install unless
-Sean runs them himself.** Never change monitor settings; use vsync `off` for headroom
+`ALBW_LAYOUT_CFG`, ...). Run one GPU instance at a time. **Windows desktop runs are started by the maintainer, not by
+agents.** Never change monitor settings; use vsync `off` for headroom
 numbers.
 
 1. **Instrument:** add an opt-in `ALBW_FSR_TIME=1` that wraps pass 0 and the RCAS draws in
@@ -329,7 +329,7 @@ numbers.
 ## 10. Quality review
 
 A blind A/B for each scene: Smooth vs FSR at sharpness indices 0, 1 and 2, at 2.25x (case A) and 4.5x
-(case B). At least 2 reviewers, one of them Sean. Look for text-box glyph edges, UI icons, the
+(case B). At least 2 reviewers, one of them the maintainer. Look for text-box glyph edges, UI icons, the
 triforce/heart HUD, foliage, and halos or "painterly" flat areas at 4.5x (beyond AMD's range). Also
 check frame_rate 120 in-between pictures, where RCAS could make interpolation artefacts more visible.
 
@@ -409,7 +409,7 @@ save-state reasons, and keep the `never_blocks[]` check green. Nothing here touc
 4. It is a parity feature with world-across, and the project's niche is low-end performance, not a
    feature race.
 
-**If Sean wants it anyway,** take these steps in order and stop at the first failed gate:
+**If the project owner wants it anyway,** take these steps in order and stop at the first failed gate:
 
 1. A prototype on a branch: the `texelFetch` F32 port, `ALBW_FSR=1` env only, no menu, timer queries.
    About 1-2 days.
@@ -421,7 +421,7 @@ save-state reasons, and keep the `never_blocks[]` check green. Nothing here touc
    and re-run G1.
 5. If both gates pass, ship it as `linear_filter 2` with sharpness, off by default, forced off on
    llvmpipe, softpipe and SWR. Add the license file, the tests from Section 11, and the UI-baseline updates.
-   The PR is reviewed by a different model family, per Sean's rules.
+   The PR is reviewed by a different model family, per the project's review rule.
 
 A cheaper alternative worth weighing first: RCAS alone after the bilinear blit, as a "sharpen" slider.
 It is one 5-tap pass; atyuwen measured RCAS at 0.9 ms against 5.4 ms for EASU on the same phone. Pixel-art

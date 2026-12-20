@@ -68,13 +68,19 @@ Trouble starting?
   - If the window shows "Not Responding" and stays black: wait 2 minutes, then send albw.log. It lists
     what every part of the game was doing ("albw: watchdog" lines).
 
-Uninstalling: nothing is installed. Delete this folder (with albw.log, bug-reports and any backup-...
-folders from updates), then, if you no longer want them:
+Uninstalling: nothing is installed. BEFORE deleting anything, copy what you want to keep to a place
+outside this folder, because deleting this folder deletes everything in it:
+  - albw-data (if you made one: portable mode keeps your saves, their automatic backups, save
+    states and settings in it);
+  - your .3ds / .cci game file if it is next to ALBW.exe or in roms;
+  - anything else of yours you put here (texture-pack, other files).
+Then delete this folder (with albw.log, bug-reports and any backup-... folders from updates) and,
+if you no longer want them:
   %USERPROFILE%\.local\share\albw-port\   saves, save states, screenshots, save sets, texture pack,
                                            translation folders (portuguese, chinese), romfs overrides
   %USERPROFILE%\.config\albw-port\        settings, the remembered game file (rom_path), compiled
                                            shaders (programs.cache, programs.bin), update.cache
 Deleting the save folder deletes your saves for good: copy it somewhere first if you may play again.
-The game never changes or deletes your .3ds file (but deleting this folder deletes one you keep in roms).
+The game never changes or deletes your .3ds file (but deleting this folder deletes one kept in it).
 With an albw-data folder next to ALBW.exe (portable mode), the first two folders are inside it
 instead, except rom_path.

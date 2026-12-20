@@ -354,10 +354,19 @@ saves, save states, settings, screenshots and the game's own logs are kept in it
 - the AppImage's log folder when it starts without a terminal (`~/.local/state/albw-port/`, or
   `$XDG_STATE_HOME/albw-port/`): `last-run.log`, `last-run.log.1`, `report.txt` and `bug-reports/` (bug
   reports are written next to the log);
-- on Windows, `albw.log`, `albw.log.1` and `bug-reports\`, which stay next to `ALBW.exe` as always.
+- on Windows, `albw.log`, `albw.log.1` and `bug-reports\` (bug reports are written next to the log). They
+  are next to `ALBW.exe` when its folder can be written, else in `%USERPROFILE%\.local\share\albw-port\`
+  (outside `albw-data` in portable mode too). Started with `--console` or from a terminal, the game
+  writes no `albw.log` and bug reports go to the state folder (`%USERPROFILE%\.local\state\albw-port\`,
+  in portable mode `albw-data\state\albw-port\`).
 
 With `ALBW_DATA_DIR` the AppImage puts the ROM path and its log folder in that folder too
 (`config/albw-port/` and `state/albw-port/`); `ALBW.exe` does not.
+
+Settings you give explicitly win over portable mode: an `ALBW_SAVE_DIR` that is already set keeps the
+saves (with `save-sets/` and `save-backup/` next to them) where it says, and `ALBW_STATE_DIR` keeps the
+save states where it says. Give such folders as full paths: a bare name such as `ALBW_SAVE_DIR=custom` is
+relative to the folder the game was started from, and `save-sets/` and `save-backup/` then go inside it.
 
 **Input recording and replay:** `ALBW_RECORD=<file>` records frame-by-frame input (with periodic
 position checkpoints); `ALBW_REPLAY=<file>` plays it back to reproduce runs or bugs. The controller's
@@ -455,22 +464,31 @@ Linux also in `update.release.json` (the release's download list, used to instal
 
 ## Where your files live, and uninstalling
 
-The game installs nothing: to remove it, delete the game itself (the AppImage, the unzipped Windows
-folder, the Android app, or your clone and its `build/`) and the folders below that you no longer want.
-**Deleting `save/` deletes your in-game saves for good** (its `backup/` folder is inside it): copy it
-somewhere first if you may play again. The game never changes or deletes your `.3ds` file (one you
-keep in the Windows `roms\` folder goes with that folder); on Android the app plays its own copy of it.
+The game installs nothing. **Before you delete anything, copy what you want to keep** to a place
+outside the game's folder and the folders below:
+
+- `albw-data/` next to the AppImage or `ALBW.exe`, if you made one: in portable mode it holds your saves,
+  their automatic backups, save states and settings (deleting the unzipped Windows folder deletes it);
+- `save/` (your in-game saves; its `backup/` folder is inside it), and `save-sets/` and `save-backup/` if
+  you use [save sets](#save-sets-speed-runs): **deleting `save/` deletes your saves for good**;
+- your `.3ds` / `.cci` file, if it is next to `ALBW.exe` or in its `roms\` folder (deleting the Windows
+  folder deletes it), and anything else of yours you put in that folder (`texture-pack\`, other files).
+
+Then delete the game itself (the AppImage, the unzipped Windows folder, the Android app, or your clone
+and its `build/`) and the folders below that you no longer want. The game never changes or deletes your
+`.3ds` file; on Android the app plays its own copy of it.
 
 **Linux (AppImage, `./run.sh`)**. When `XDG_DATA_HOME`, `XDG_CONFIG_HOME` or `XDG_STATE_HOME` is set,
 the game uses it in place of `~/.local/share`, `~/.config` or `~/.local/state`, except for the saves:
 `save/`, `save-sets/` and `save-backup/` always stay in `~/.local/share/albw-port/`. Only
-`ALBW_SAVE_DIR=<folder>` (which names the `save` folder; `save-sets/` and `save-backup/` go next to it)
-and portable mode move them.
+`ALBW_SAVE_DIR=<folder>` (which names the `save` folder; `save-sets/` and `save-backup/` go next to it;
+use a full path, see the **Portable mode** paragraph above) and portable mode move them; an `ALBW_SAVE_DIR`
+that is set wins over portable mode.
 
 | Folder | What is in it |
 |---|---|
 | `~/.local/share/albw-port/` | `save/` (the saves: `savedata/`, and `backup/` with `latest/`, `auto-01`..`auto-10`, `damaged-<time>/`, `reset-<time>/`); `save-sets/` and `save-backup/` ([Save sets](#save-sets-speed-runs)); `states/` and `states-usa/` (save states); `screenshots/`; `texture-pack/`, `portuguese/`, `chinese/` and `romfs/` (files you added) |
-| `~/.config/albw-port/` | `layout.cfg` (display, screens, language, update settings), `input.cfg` (bindings), `rom_path` (and `rom_path_usa` for `./run.sh`), `programs.cache` and `programs.bin` (compiled shaders: safe to delete, the game records them again), `update.cache` and `update.release.json`; `gamecontrollerdb.txt` if you added one |
+| `~/.config/albw-port/` | `layout.cfg` (display, screens, language, update settings), `input.cfg` (bindings), `rom_path` (and `rom_path_usa` for `./run.sh`), `programs.cache` and `programs.bin` (compiled shaders: safe to delete, the game records them again), `update.cache` and `update.release.json`; `gamecontrollerdb.txt` if you added one; **if you build the Android APK yourself**, `android-signing.keystore` (always here, `XDG_CONFIG_HOME` is not used for it; `ALBW_APK_KEYSTORE` names another file): **back it up**, because later APKs signed with another key cannot install over the app, and uninstalling the app deletes its saves |
 | `~/.local/state/albw-port/` | `last-run.log` and `last-run.log.1` (AppImage started without a terminal, or `Esc > Advanced` logging), `report.txt` (the end of the log when the game stopped with an error), `bug-reports/`, `crash.log` (what the game printed when it crashed) |
 | next to the AppImage | `<AppImage name>.backup` (the version before the last update), `albw-data/` (portable mode) |
 
@@ -478,21 +496,25 @@ and portable mode move them.
 
 | Folder | What is in it |
 |---|---|
-| the game's folder | `albw.log` and `albw.log.1`, `bug-reports\`, `backup-<version>\` (the versions before the last updates, at most two), `roms\` and `texture-pack\` (files you added), `albw-data\` (portable mode) |
-| `%USERPROFILE%\.local\share\albw-port\` | the same as Linux `~/.local/share/albw-port/` (saves, save sets, save states, screenshots, texture pack, translations, RomFS overrides); `albw.log` here if the game's folder cannot be written |
+| the game's folder | `albw.log` and `albw.log.1` and `bug-reports\` (when the folder can be written), `backup-<version>\` (the versions before the last updates, at most two), `roms\` and `texture-pack\` (files you added), `albw-data\` (portable mode) |
+| `%USERPROFILE%\.local\share\albw-port\` | the same as Linux `~/.local/share/albw-port/` (saves, save sets, save states, screenshots, texture pack, translations, RomFS overrides); `albw.log`, `albw.log.1` and `bug-reports\` here if the game's folder cannot be written (in portable mode too) |
+| `%USERPROFILE%\.local\state\albw-port\` | only when the game was started with `--console` or from a terminal (no `albw.log` then): `bug-reports\`, and `last-run.log` / `last-run.log.1` if you turn on `Esc > Advanced` logging; in portable mode this is `albw-data\state\albw-port\` |
 | `%USERPROFILE%\.config\albw-port\` | `layout.cfg`, `input.cfg`, `rom_path`, `programs.cache`, `programs.bin`, `update.cache` |
 
-**Android:** everything is in the app's folder,
+**Android:** the game's files are in the app's folder,
 `Android/data/io.github.spacestate1.albwnative/files/` (the app's internal storage when Android gives it
 no such folder): `rom.3ds` (the copy of your game), `albw.log` and `albw.log.1`, `bug-reports/`, and the Linux
 folders under it (`.local/share/albw-port/` with the saves and save states, `.config/albw-port/` with the
 settings). Uninstalling the app makes Android delete that folder, saves included: copy
 `.local/share/albw-port/save` to a PC first if you want to keep them. A texture folder chosen under
-`Azahar textures` is only read, never moved or deleted.
+`Azahar textures` is only read, never moved or deleted; the choice itself (and Android's permission to
+read that folder) is kept in the app's private settings, not in that folder, and goes when the app is
+uninstalled (or `Use default` forgets the choice).
 
 **Portable mode** puts the Linux folders in `albw-data/share/albw-port/`, `albw-data/config/albw-port/` and
 `albw-data/state/albw-port/` (Windows too), the saves, save sets and save backups included, except the
-files listed in the **Portable mode** paragraph above.
+files listed in the **Portable mode** paragraph above and folders you named with `ALBW_SAVE_DIR` or
+`ALBW_STATE_DIR`, which win over it.
 
 ## Reporting a problem
 

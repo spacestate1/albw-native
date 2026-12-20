@@ -41,7 +41,7 @@ Two gaps follow:
 | `ALBW_ROUTE` | `native/platform/platform.c:2526-2551` (doc), `:2581-2757` (`route_step`) | Closed-loop steps: `at`, `wait`, `press`, `goto` (steers by Link's real position, prints `route: reached` / `blocked` / `FAILED`, `:2701-2733`), `save`/`load` state (`:2735-2738`), `log` (course / scene / position, `:2739-2749`), `quit` (`:2750-2753`). Setting it also skips name entry (`native/sdk/services.c:413`). |
 | `ALBW_SHOT` | `native/platform/platform.c:2983-3030` | Both canonical screen targets as PPM at chosen frames. |
 | `ALBW_INTERP_HASH` | `native/render/interp.h:446-452`, `native/render/interp.c:109-110`, `:2816-2830`, summary `:2957` | One line per sealed frame, `<submission> <top hash> <bottom hash>` (FNV-1a over RGBA, `interp.c:2810-2813`), works without `ALBW_INTERP`; `hash-summary ... status=COMPLETE|INCOMPLETE`. |
-| `tools/route_vane.sh` | `:1-17` (doc), `:31` walk, `:37-43` slow path from a new game | The only checked-in closed-loop route that reaches an **in-game save** (answers "Save" at the weather vane, `:43`). Not isolated: it reads `$HOME`'s fixture (`:22`) and writes it back (`:55-58`), and sets no `HOME` / `XDG_*` / `ALBW_STATE_DIR`. |
+| `tools/route_vane.sh` | `:1-17` (doc), `:31` walk, `:37-43` slow path from a new game | The only checked-in closed-loop route that reaches an **in-game save** (answers "Save" at the weather vane, `:43`). Not isolated: its fixture lives under `$HOME` (`:22`); an existing fixture is copied to a temp save folder (`:33-36`), and the fixture is created there only when absent (`:55-58`). It sets no `HOME` / `XDG_*` / `ALBW_STATE_DIR`, so the save state it makes lands in the user's own state folder. |
 | `tools/robust_battery.sh` | `:10-21` | Crash battery from a fixture save. Reads `~/.config/albw-port/rom_path` (`:10`), no `HOME` / `XDG_*` isolation, prints crashes only; no reference. |
 | `tools/item_save.py` | `:7-17` | `Save_0.bin` layout (5636 bytes; item offsets, rupees, block-1 CRC at `0xDFC`). A writer of test saves, not a reader / comparer. |
 | `docs/research/save-layout-notes.md` | `:21-22` files and CRC blocks, `:34-52` field table, `:143-150` event-flag remap | The field map a save compare needs. |
@@ -50,7 +50,7 @@ Two gaps follow:
 | World-across `tools/routes_check.sh` | `:1-27` (doc), `:54-74` (route), `:87-117` (save / check) | Prior art: `save` / `check` modes, four routes chained from one route's save, frames **and** save files compared byte for byte (`diff -rq`, `:110`). It assumes a deterministic emulator (`:17-19`); albw is not deterministic under load, so it cannot be copied as is. |
 | World-across `tools/routes/*.press`, `tools/contact_sheet.py` | `opening.press:1`, `gulley.press:1`, `items.press:1`, `quit.press:1`; `contact_sheet.py:1-6`, `:22-41` | Route-as-data files chained from one save; a contact sheet of dumped frames for a human look. |
 
-## 3. Experiment (2026-12-19, WSL `mac-recomp`, a separate clone at `9d00a063`)
+## 3. Experiment (2026-12-19, the WSL build environment, a separate clone at `9d00a063`)
 
 **Setup.** `./build.sh` with `ALBW_JOBS=6` (warm template, link only). Each run: `env -i`, its own
 `HOME`, `XDG_*`, `ALBW_DATA_DIR`, `ALBW_SAVE_DIR` (empty), `ALBW_STATE_DIR`, `ALBW_LAYOUT_CFG`,
@@ -231,7 +231,7 @@ to against the Linux reference.
 
 This is stricter than `SPEC-perf-metrics.md:409-410`, which plans to commit whole saves as
 `binary` under `tools/bench/`. Those are inputs (a bench cannot start without them); the gate's
-saves are outputs (any build regenerates them from the route). If Sean accepts committing bench
+saves are outputs (any build regenerates them from the route). If the project owner accepts committing bench
 saves, nothing changes here, but 4.6 should note the block-2 names and the area key and add a
 `.gitignore` exception: `*.bin` is ignored repo-wide (`.gitignore:6`).
 
@@ -255,9 +255,9 @@ paths.
   `--variant` pair doubles the processes but not the wall time, at the risk of more class splits
   (r4 split under load).
 - Build first: an incremental `./build.sh` (AGENTS.md section 9: 20 to 33 s with no change).
-- **WSL only.** Not GitHub Actions: Sean declined Actions offload for builds (runner minutes), and
+- **WSL only.** Not GitHub Actions: the project owner declined Actions offload for builds (runner minutes), and
   the gate needs the ROM, which never goes to CI. Windows: the save compare can read saves from a
-  Windows run, but launching the game on Windows stays a manual step of Sean's
+  Windows run, but launching the game on Windows stays a manual step
   (`tools/smoke_release_windows.ps1` refuses while `ALBW*` runs; AGENTS.md section 7).
 - Load: two concurrent albw processes took about 230 % CPU each (llvmpipe threads, `ps` during
   r3 / r4). Under `ALBW_JOBS=6` builds of other agents, expect class splits; the class list makes
@@ -267,8 +267,8 @@ paths.
 
 What is known: issue #70 lists two fissure items, the missing stop-and-invert effect when merging
 into a fissure and fissures missing from the map (`ISSUES_TRIAGE.md:15`). This week's report
-(fissures visible too early in the story) is the owner's own observation on a Pixel 8 Pro while testing
-the ARM64 build, not an external user report. Note for Sean: it is not yet in a GitHub issue
+(fissures visible too early in the story) was seen during ARM64 testing on a Pixel 8 Pro; it is not an
+external user report and is not yet in a GitHub issue
 (searched 2026-12-19). Fissures are stage objects whose collectible flag is event 801..857 (or 390 for
 FieldLight1 UNQ 34), `save-layout-notes.md:174`.
 
@@ -297,8 +297,8 @@ FieldLight1 UNQ 34), `save-layout-notes.md:174`.
   from a fixture save is a few-minute addition, but a fixture save at that story point is an
   input, which brings 4.4's commit question back.
 
-**Recommendation for that report**: one diagnostic run, not gate work: Sean copies `Save_N.bin`
-off the Pixel 8 Pro at the moment fissures show, and it is decoded against
+**Recommendation for that report**: one diagnostic run, not gate work: copy `Save_N.bin`
+off the device at the moment fissures show, and it is decoded against
 a reference save at the same story point (`save_inspect.py` or 4.3's decoder). Flag set early =
 written wrong (gate-catchable from then on with a route through that point); flags right =
 read / render side (gate cannot catch, needs a device check).
