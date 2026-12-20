@@ -201,8 +201,8 @@ static void describe_blocker(uintptr_t base, size_t size, char *out, size_t n) {
     for (uintptr_t a = base; a < base + size; ) {
         if (!VirtualQuery((void *)a, &mi, sizeof mi)) return;
         if (mi.State != MEM_FREE) {
-            char mod[MAX_PATH] = "";
-            if (mi.AllocationBase) GetModuleFileNameA((HMODULE)mi.AllocationBase, mod, sizeof mod);
+            char mod[ALBW_PATH_MAX] = "";   /* empty when the path does not fit */
+            if (mi.AllocationBase) albw_win_module_path((HMODULE)mi.AllocationBase, mod, sizeof mod);
             snprintf(out, n, "\nIn the way: %#x (+%#x bytes, %s) %s", (unsigned)(uintptr_t)mi.BaseAddress, (unsigned)mi.RegionSize,
                      mi.Type == MEM_IMAGE ? "a DLL" : mi.Type == MEM_MAPPED ? "a mapped file" : "private memory", mod);
             return;
@@ -214,8 +214,10 @@ static void describe_blocker(uintptr_t base, size_t size, char *out, size_t n) {
    keep one address until the next reboot, so when it lands inside a range the game needs, starting
    again does not help (issue 10: "In the way: 0x57f60000 ... apphelp.dll", fine on the second start).
    This program needs no compatibility fixes, so that one DLL is unloaded. Only apphelp.dll is touched:
-   unloading an unknown DLL (antivirus hooks, overlays) could crash. Returns 1 if the DLL is gone. */
-static char g_unloaded[MAX_PATH];   /* logged once the log file is open */
+   unloading an unknown DLL (antivirus hooks, overlays) could crash. A module path that does not fit is no match:
+   cut short, another DLL's path could end in "\apphelp.dll" (Codex re-review 3, PR #180). Returns 1 if the DLL is
+   gone. */
+static char g_unloaded[ALBW_PATH_MAX];   /* logged once the log file is open */
 static int unload_blockers(uintptr_t base, size_t size) {
     MEMORY_BASIC_INFORMATION mi;
     int freed = 0;
@@ -223,9 +225,8 @@ static int unload_blockers(uintptr_t base, size_t size) {
         if (!VirtualQuery((void *)a, &mi, sizeof mi)) break;
         if (mi.State != MEM_FREE && mi.Type == MEM_IMAGE && mi.AllocationBase) {
             HMODULE m = (HMODULE)mi.AllocationBase;
-            char mod[MAX_PATH] = "";
-            GetModuleFileNameA(m, mod, sizeof mod);
-            const char *leaf = strrchr(mod, '\\');
+            char mod[ALBW_PATH_MAX];
+            const char *leaf = albw_win_module_path(m, mod, sizeof mod) ? NULL : strrchr(mod, '\\');
             if (leaf && !_stricmp(leaf + 1, "apphelp.dll")) {
                 for (int n = 0; n < 8; n++) {   /* the load count may be above 1 */
                     if (!FreeLibrary(m)) break;
@@ -681,9 +682,9 @@ static void where_is(uint32_t a, char *out, size_t n) {
         return;
     }
     HMODULE mod = NULL;
-    char path[MAX_PATH] = "";
+    char path[ALBW_PATH_MAX] = "";
     if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)(uintptr_t)a, &mod) &&
-        GetModuleFileNameA(mod, path, sizeof path)) {
+        !albw_win_module_path(mod, path, sizeof path)) {
         const char *b = strrchr(path, '\\');
         snprintf(out, n, "%#x %s+%#x", a, b ? b + 1 : path, (unsigned)(a - (uint32_t)(uintptr_t)mod));
     } else {
@@ -1005,7 +1006,7 @@ static const char *prof_export_below(uintptr_t base, uint32_t size, uint32_t rva
     return best && rva - bv < 0x10000 ? best : NULL;
 }
 #define PROF_MOD_MAX 256
-static struct { HMODULE mod; uintptr_t base, size; char path[MAX_PATH]; } g_prof_mod[PROF_MOD_MAX];
+static struct { HMODULE mod; uintptr_t base, size; char path[ALBW_PATH_MAX]; } g_prof_mod[PROF_MOD_MAX];
 static int g_prof_nmod;
 static int prof_module(uint32_t pc) {   /* index into g_prof_mod (pinned for this dump), -1 when no module holds pc */
     for (int i = 0; i < g_prof_nmod; i++)
@@ -1030,8 +1031,8 @@ static int prof_module(uint32_t pc) {   /* index into g_prof_mod (pinned for thi
     g_prof_mod[g_prof_nmod].mod = m;
     g_prof_mod[g_prof_nmod].base = b;
     g_prof_mod[g_prof_nmod].size = nt->OptionalHeader.SizeOfImage;
-    if (!GetModuleFileNameA(m, g_prof_mod[g_prof_nmod].path, MAX_PATH))
-        snprintf(g_prof_mod[g_prof_nmod].path, MAX_PATH, "module@%08x", (unsigned)b);
+    if (albw_win_module_path(m, g_prof_mod[g_prof_nmod].path, sizeof g_prof_mod[g_prof_nmod].path))
+        snprintf(g_prof_mod[g_prof_nmod].path, sizeof g_prof_mod[g_prof_nmod].path, "module@%08x", (unsigned)b);
     slashes(g_prof_mod[g_prof_nmod].path);
     return g_prof_nmod++;
 }
