@@ -1491,11 +1491,13 @@ static int lx_readlink(const char *path, char *buf, size_t n) {
 /* Entries of a folder through FindFirstFileW / FindNextFileW, each name in the narrow code page the A-functions
    take (UTF-8 under windows/albw.manifest). WIN32_FIND_DATAA holds MAX_PATH bytes: under UTF-8 a name that needs
    more (86 CJK characters) makes FindFirstFileA / FindNextFileA fail with ERROR_MORE_DATA, which ended the listing
-   there. A name the code page cannot spell (a lone surrogate; not UTF-8: any character outside it) is skipped. */
+   there. A name the code page cannot spell (a lone surrogate; not UTF-8: any character outside it) is skipped and
+   counted in dropped, so a walk that must see every entry can fail at its end (Codex re-review 2, PR #180). */
 typedef struct {
     HANDLE h;
     WIN32_FIND_DATAW w;          /* the entry: attributes, sizes */
     char name[ALBW_PATH_MAX];    /* its name, narrow */
+    int dropped;                 /* entries skipped since dir_first: names the code page cannot spell */
 } DirList;
 static int dir_narrow(const WCHAR *w, char *out, int n) {
     UINT acp = GetACP();
@@ -1514,16 +1516,19 @@ static int dir_next(DirList *d) {
             return r;
         }
         if (!dir_narrow(d->w.cFileName, d->name, (int)sizeof d->name)) return 1;
+        d->dropped++;
     }
 }
 /* the first entry matching pattern (narrow, as the A-functions take it): as dir_next; 0 also when none match */
 static int dir_first(DirList *d, const char *pattern) {
     WCHAR wp[ALBW_PATH_MAX];
     d->h = INVALID_HANDLE_VALUE;
+    d->dropped = 0;
     if (MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, pattern, -1, wp, ALBW_PATH_MAX) <= 0) return -1;
     d->h = FindFirstFileW(wp, &d->w);
     if (d->h == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND ? 0 : -1;
     if (!dir_narrow(d->w.cFileName, d->name, (int)sizeof d->name)) return 1;
+    d->dropped++;
     return dir_next(d);
 }
 static void dir_close(DirList *d) {
@@ -1570,7 +1575,8 @@ static int lx_remove(const char *path) {
 
 /* nftw(dir, cb, fds, flags): depth-first walk (the game deletes directory trees and lists save sets with it).
    Like the updater's delete (update_install.h albw_upd_win_rm), an entry whose path does not fit ALBW_PATH_MAX is
-   skipped (a cut path could name another file, which the game's callback would delete) and a subfolder that
+   skipped (a cut path could name another file, which the game's callback would delete), so is an entry whose name
+   the code page cannot spell (DirList dropped), and a subfolder that
    cannot be listed is not walked but still reported (FTW_DP, as before the listing went through DirList); the
    walk goes on with the other entries and returns -1 at the end, since not everything was visited. A callback
    that returns nonzero, or a top folder that cannot be listed, ends the walk at once with -1.
@@ -1603,6 +1609,8 @@ static int nftw_walk(const char *path, void *cb, int level, int *skipped) {
     if (r < 0) {   /* a folder that could not be listed (to its end) */
         if (level == 0) return -1;
         *skipped = 1;
+    } else if (dl.dropped) {
+        *skipped = 1;   /* entries whose names the code page cannot spell were not visited */
     }
     uint8_t st[88] = {0};
     const char *base = strrchr(path, '/');
