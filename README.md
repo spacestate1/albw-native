@@ -356,7 +356,7 @@ saves, save states, settings, screenshots and the game's own logs are kept in it
   reports are written next to the log);
 - on Windows, `albw.log`, `albw.log.1` and `bug-reports\` (bug reports are written next to the log). They
   are next to `ALBW.exe` when its folder can be written, else in `%USERPROFILE%\.local\share\albw-port\`
-  (outside `albw-data` in portable mode too). Started with `--console` or from a terminal, the game
+  (outside `albw-data` in portable mode too). Started with `--console`, the game
   writes no `albw.log` and bug reports go to the state folder (`%USERPROFILE%\.local\state\albw-port\`,
   in portable mode `albw-data\state\albw-port\`).
 
@@ -498,7 +498,7 @@ that is set wins over portable mode.
 |---|---|
 | the game's folder | `albw.log` and `albw.log.1` and `bug-reports\` (when the folder can be written), `backup-<version>\` (the versions before the last updates, at most two), `roms\` and `texture-pack\` (files you added), `albw-data\` (portable mode) |
 | `%USERPROFILE%\.local\share\albw-port\` | the same as Linux `~/.local/share/albw-port/` (saves, save sets, save states, screenshots, texture pack, translations, RomFS overrides); `albw.log`, `albw.log.1` and `bug-reports\` here if the game's folder cannot be written (in portable mode too) |
-| `%USERPROFILE%\.local\state\albw-port\` | only when the game was started with `--console` or from a terminal (no `albw.log` then): `bug-reports\`, and `last-run.log` / `last-run.log.1` if you turn on `Esc > Advanced` logging; in portable mode this is `albw-data\state\albw-port\` |
+| `%USERPROFILE%\.local\state\albw-port\` | only when the game was started with `--console` (no `albw.log` then): `bug-reports\`, and `last-run.log` / `last-run.log.1` if you turn on `Esc > Advanced` logging; in portable mode this is `albw-data\state\albw-port\` |
 | `%USERPROFILE%\.config\albw-port\` | `layout.cfg`, `input.cfg`, `rom_path`, `programs.cache`, `programs.bin`, `update.cache` |
 
 **Android:** the game's files are in the app's folder,
@@ -507,9 +507,9 @@ no such folder): `rom.3ds` (the copy of your game), `albw.log` and `albw.log.1`,
 folders under it (`.local/share/albw-port/` with the saves and save states, `.config/albw-port/` with the
 settings). Uninstalling the app makes Android delete that folder, saves included: copy
 `.local/share/albw-port/save` to a PC first if you want to keep them. A texture folder chosen under
-`Azahar textures` is only read, never moved or deleted; the choice itself (and Android's permission to
-read that folder) is kept in the app's private settings, not in that folder, and goes when the app is
-uninstalled (or `Use default` forgets the choice).
+`Azahar textures` is only read, never moved or deleted; the choice is kept in the app's private
+settings and Android keeps the read permission; both go when the app is uninstalled. `Use default`
+forgets the choice.
 
 **Portable mode** puts the Linux folders in `albw-data/share/albw-port/`, `albw-data/config/albw-port/` and
 `albw-data/state/albw-port/` (Windows too), the saves, save sets and save backups included, except the
