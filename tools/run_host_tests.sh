@@ -246,7 +246,8 @@ PY
     python3 - "$TMP" tools/check_arm_ptrs.py tools/gen_ssmap.py tools/fallthrough_bin.py tools/prof_report.py \
         tools/build_decomp.py tools/pmf_call_fix.py tools/export_snapshot.py tools/tests/snapshot_hygiene.py \
         tools/tests/stack_arg_hazard.py tools/tests/pmf_snapshot_test.py tools/tests/ghidra_alt_test.py \
-        tools/tests/test_ctor_sweep.py tools/indirect_args_scan.py tools/tests/test_indirect_args_scan.py <<'PY' || return 1
+        tools/tests/test_ctor_sweep.py tools/indirect_args_scan.py tools/tests/test_indirect_args_scan.py \
+        tools/contact_sheet.py tools/tests/contact_sheet_test.py <<'PY' || return 1
 import os, py_compile, sys
 tmp = sys.argv[1]
 for i, src in enumerate(sys.argv[2:]):
@@ -1324,6 +1325,13 @@ suite_indirect_args() {
     [[ ${PIPESTATUS[0]} -eq 0 ]]
 }
 
+# --- 5f. tools/contact_sheet.py: ALBW_SHOT frames (shot_<frame>_top/bottom.ppm) on one PNG, from generated PPMs
+# (standard library only; no ROM, no build) ---
+suite_contact_sheet() {
+    python3 tools/tests/contact_sheet_test.py 2>&1 | tail -4
+    [[ ${PIPESTATUS[0]} -eq 0 ]]
+}
+
 # --- 6. native/core tests ---
 suite_core() {
     if [[ "$NO_32BIT" != 1 ]]; then
@@ -1487,6 +1495,7 @@ run_suite "build_cache (incremental-build cache invalidation: content keys, head
 run_suite "arm64_tools (layout bridge rebuild rules, link.py retry records, golden IR, shared link checks)" suite_arm64_tools
 run_suite "ctor_sweep (pc-relative literal-pool loads)" suite_ctor_sweep
 run_suite "indirect_args (indirect_args_scan.py CFG reaching writes, BOOT_LOG 228)" suite_indirect_args
+run_suite "contact_sheet (tools/contact_sheet.py on generated ALBW_SHOT PPMs)" suite_contact_sheet
 run_suite "native/core" suite_core
 run_suite "native/framework" suite_framework
 run_suite "native/gameplay" suite_gameplay
