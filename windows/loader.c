@@ -238,9 +238,9 @@ static int unload_blockers(uintptr_t base, size_t size) {
                     }
                 }
             }
-            a = (uintptr_t)m + 0x1000;
-            continue;
         }
+        /* past this region, whether its DLL is gone or still mapped: going back to the DLL's start + 0x1000 found
+           the same DLL again and never ended for one that stays (Codex review 3, PR #180) */
         a = (uintptr_t)mi.BaseAddress + mi.RegionSize;
     }
     return freed;
