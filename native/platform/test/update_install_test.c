@@ -9,6 +9,7 @@
  */
 #define ALBW_UPD_HOST_TEST 1
 #include "../../../windows/update_install.h"
+#include <dirent.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -798,6 +799,43 @@ static void write_bytes_long(const char *path, const void *data, size_t len) {
     CHECK(fclose(f) == 0);
 }
 
+/* a game folder of len bytes that albw_upd_txn_apply must refuse: nothing in or beside it changes */
+static void long_dir_refused(const char *name, size_t len) {
+    char base[512], exe_dir[1100], stage[1200], p[1400], err[256];
+    uint8_t old_exe[128], old_elf[128], new_exe[128], new_elf[128];
+    make_fake_pe(old_exe, sizeof old_exe, "EXE-OLD-LONG");
+    make_fake_elf(old_elf, sizeof old_elf, "ELF-OLD-LONG");
+    make_fake_pe(new_exe, sizeof new_exe, "EXE-NEW-LONG");
+    make_fake_elf(new_elf, sizeof new_elf, "ELF-NEW-LONG");
+    snprintf(base, sizeof base, "%s/%s", g_root, name);
+    long_utf8_dir(exe_dir, sizeof exe_dir, base, len);
+    CHECK(strlen(exe_dir) == len);
+    snprintf(p, sizeof p, "%s/ALBW.exe", exe_dir); write_bytes_long(p, old_exe, sizeof old_exe);
+    snprintf(p, sizeof p, "%s/albw", exe_dir); write_bytes_long(p, old_elf, sizeof old_elf);
+    snprintf(stage, sizeof stage, "%s/stage_for_%s", g_root, name);
+    snprintf(p, sizeof p, "%s/ALBW.exe", stage); write_bytes_long(p, new_exe, sizeof new_exe);
+    snprintf(p, sizeof p, "%s/albw", stage); write_bytes_long(p, new_elf, sizeof new_elf);
+    char names[ALBW_UPD_TXN_MAX][128];
+    AlbwUpdTxn txn;
+    CHECK(albw_upd_txn_apply(&txn, exe_dir, stage, "0.2.31", err, sizeof err) != 0);
+    CHECK(!txn.rollback_failed);
+    CHECK(albw_upd_fs_list_top(exe_dir, names, ALBW_UPD_TXN_MAX) == 2);   /* ALBW.exe, albw: no backup, no .old */
+    snprintf(p, sizeof p, "%s/ALBW.exe", exe_dir); CHECK(file_equals(p, old_exe, sizeof old_exe));
+    snprintf(p, sizeof p, "%s/albw", exe_dir); CHECK(file_equals(p, old_elf, sizeof old_elf));
+    snprintf(p, sizeof p, "%s/ALBW.exe", stage); CHECK(file_equals(p, new_exe, sizeof new_exe));
+    snprintf(p, sizeof p, "%s/albw", stage); CHECK(file_equals(p, new_elf, sizeof new_elf));
+    char *up = strrchr(exe_dir, '/');
+    *up = 0;   /* the folder that holds the game folder: only the game folder itself (counted with readdir: the
+                * game folder's own name can be longer than albw_upd_fs_list_top's 128-byte names) */
+    int entries = 0;
+    DIR *dp = opendir(exe_dir);
+    CHECK(dp != NULL);
+    for (struct dirent *e; dp && (e = readdir(dp));)
+        entries += strcmp(e->d_name, ".") && strcmp(e->d_name, "..");
+    if (dp) closedir(dp);
+    CHECK(entries == 1);
+}
+
 static void test_long_utf8_dir_txn(void) {
     char base[512], exe_dir[1100], stage[1200], p[1400], err[256];
     uint8_t old_exe[128], old_elf[128], new_exe[128], new_elf[128];
@@ -843,25 +881,13 @@ static void test_long_utf8_dir_txn(void) {
     snprintf(p, sizeof p, "%s/backup-0.2.31", exe_dir); CHECK(!albw_upd_fs_exists(p));
 
     /* 1030 bytes (the longest folder GetModuleFileNameA leaves room for in 1040 bytes): its own name fits, but
-     * "<dir>/.update-stage/rollback-trash/..." does not. Refused, and nothing in or beside the folder changes */
-    snprintf(base, sizeof base, "%s/long_refused", g_root);
-    long_utf8_dir(exe_dir, sizeof exe_dir, base, 1030);
-    CHECK(strlen(exe_dir) == 1030);
-    snprintf(p, sizeof p, "%s/ALBW.exe", exe_dir); write_bytes_long(p, old_exe, sizeof old_exe);
-    snprintf(p, sizeof p, "%s/albw", exe_dir); write_bytes_long(p, old_elf, sizeof old_elf);
-    snprintf(stage, sizeof stage, "%s/stage_for_refused", g_root);
-    snprintf(p, sizeof p, "%s/ALBW.exe", stage); write_bytes_long(p, new_exe, sizeof new_exe);
-    snprintf(p, sizeof p, "%s/albw", stage); write_bytes_long(p, new_elf, sizeof new_elf);
-    char names[ALBW_UPD_TXN_MAX][128];
-    CHECK(albw_upd_txn_apply(&txn, exe_dir, stage, "0.2.31", err, sizeof err) != 0);
-    CHECK(!txn.rollback_failed);
-    CHECK(albw_upd_fs_list_top(exe_dir, names, ALBW_UPD_TXN_MAX) == 2);   /* ALBW.exe, albw: no backup, no .old */
-    snprintf(p, sizeof p, "%s/ALBW.exe", exe_dir); CHECK(file_equals(p, old_exe, sizeof old_exe));
-    snprintf(p, sizeof p, "%s/albw", exe_dir); CHECK(file_equals(p, old_elf, sizeof old_elf));
-    snprintf(p, sizeof p, "%s/ALBW.exe", stage); CHECK(file_equals(p, new_exe, sizeof new_exe));
-    char *up = strrchr(exe_dir, '/');
-    *up = 0;   /* the folder that holds the game folder: only the game folder itself */
-    CHECK(albw_upd_fs_list_top(exe_dir, names, ALBW_UPD_TXN_MAX) == 1);
+     * "<dir>/ALBW.exe.old" (1043 bytes) and "<dir>/.update-stage/rollback-trash" (1059) do not: refused by the
+     * first check in albw_upd_txn_apply, before the staged files are listed */
+    long_dir_refused("long_refused", 1030);
+    /* 1005 bytes: "<dir>/ALBW.exe.old" (1018), the rollback-trash folder (1034), the backup folder and its
+     * ALBW.exe (1028) all fit, but "<dir>/.update-stage/rollback-trash/ALBW.exe" (1043) does not: refused by the
+     * per-file check of each staged entry's paths, which runs before anything is moved */
+    long_dir_refused("long_refused_entry", 1005);
 }
 
 int main(void) {
