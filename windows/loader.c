@@ -2532,7 +2532,9 @@ static int find_pack_dir(const char *dir, int depth, int *budget, char *out, siz
 int main(int argc, char **argv) {
     argc = take_options(argc, argv);
     if (albw_win_module_path(NULL, g_exe_dir, sizeof g_exe_dir))
-        fatal("The path of ALBW.exe's folder is too long (over %u bytes).\nMove the game folder to a shorter path.",
+        fatal("Could not read the path of ALBW.exe's folder: it is too long (over %u bytes), or it has characters "
+              "this version of Windows cannot pass to the game (Windows 10 before version 1903 uses the system "
+              "code page).\nMove the game folder to a shorter path with plain letters, for example C:\\Games\\ALBW.",
               (unsigned)sizeof g_exe_dir - 10);
     slashes(g_exe_dir);
     char *sl = strrchr(g_exe_dir, '/');

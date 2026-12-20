@@ -11,6 +11,12 @@ variable) and it passes such an argument. A variable code page is accepted only 
 else-arm of a "<var> == CP_UTF8 ? ... : <call>" holding the call whose condition is that comparison alone (not
 "ok && <var> == CP_UTF8 ? ..."), or as the statement of an "if (<var> != CP_UTF8)" or inside its braced block,
 and only while nothing between the test and the call assigns the variable or declares another of its name.
+Only the code between the guard and the call is looked at: an assignment after the call inside an enclosing loop
+is not seen. This is a tripwire for the patterns in this tree, not a C parser.
+
+A WideCharToMultiByte given CP_ACP, CP_OEMCP or CP_THREAD_ACP directly fails the test whatever its flags: on
+Windows before 1903 it runs in the legacy code page and needs WC_NO_BEST_FIT_CHARS, which UTF-8 refuses, so the
+call must pick CP_UTF8 or a code page tested against CP_UTF8 (GetACP()).
 
 A WideCharToMultiByte that cannot run as UTF-8 (a legacy ANSI code page: Windows before 1903, or a guarded
 branch) must pass WC_NO_BEST_FIT_CHARS: without it, characters the code page lacks are replaced by look-alikes and
@@ -26,6 +32,7 @@ import sys
 
 FUNCS = ('WideCharToMultiByte', 'MultiByteToWideChar')
 UTF8_CAPABLE = {'CP_ACP', 'CP_OEMCP', 'CP_THREAD_ACP', 'CP_UTF8', '65001', '0', '1', '3'}   # CP_ACP 0, CP_OEMCP 1, CP_THREAD_ACP 3
+ACP_DYNAMIC = {'CP_ACP', 'CP_OEMCP', 'CP_THREAD_ACP', '0', '1', '3'}
 OTHER_LITERAL = re.compile(r'^\d+$')
 # NULL, 0 or nullptr, bare or cast to a pointer type, in any spacing and parentheses (matched with no whitespace)
 NULLISH = re.compile(r'^\(*(?:\((?:const)?[A-Za-z_]\w*\**\))?(?:NULL|0|nullptr)\)*$')
@@ -126,6 +133,9 @@ def cp_changed(seg, cp):
     for d in re.finditer(r'\b([A-Za-z_]\w*)[\s*]+' + c + r'\s*[=;,\[)]', seg):
         if d.group(1) not in NOT_TYPES:
             return True
+    # a later name in a declaration list ("UINT a, cp;", "int x = 1, *cp = p;")
+    if re.search(r',[\s*]*' + c + r'\s*[=;\[]', seg):
+        return True
     return False
 
 
@@ -212,6 +222,9 @@ def check_source(name, src):
             for idx, what in ((6, 'lpDefaultChar'), (7, 'lpUsedDefaultChar')):
                 if not NULLISH.match(re.sub(r'\s+', '', args[idx])):
                     problems.append(f'{what} {norm(args[idx])}')
+        if func == 'WideCharToMultiByte' and cp in ACP_DYNAMIC:
+            problems.append('a dynamic code page (legacy on Windows before 1903, where look-alikes need '
+                            'WC_NO_BEST_FIT_CHARS; pick CP_UTF8 or a GetACP() result tested against CP_UTF8)')
         if problems:
             bad.append(f'{name}:{line}: {func}({cp}, ...) can run as CP_UTF8 (UTF-8 active code page) but passes '
                        + ', '.join(problems) + ' (must be NULL / 0 / *_ERR_INVALID_CHARS for UTF-8)')
@@ -276,6 +289,12 @@ def selftest():
          ' &lossy));', 1),
         ('if (cp != CP_UTF8) { if (cp == 1252 || cp <= 3) x = cp; WideCharToMultiByte(cp, WC_NO_BEST_FIT_CHARS, w, n, s,'
          ' k, "?", &lossy); }', 0),
+        # checker round 4 (PR #180): CP_ACP itself is legacy before 1903 whatever its flags; a shadowing name later
+        # in a declaration list
+        ('WideCharToMultiByte(CP_ACP, 0, w, -1, s, k, NULL, NULL);', 1),
+        ('WideCharToMultiByte(CP_THREAD_ACP, WC_ERR_INVALID_CHARS, w, -1, s, k, NULL, NULL);', 1),
+        ('if (cp != CP_UTF8) { UINT a, cp; WideCharToMultiByte(cp, WC_NO_BEST_FIT_CHARS, w, n, s, k, "?", &lossy); }',
+         1),
         ('if (cp != CP_UTF8) { int cpx = 1; f(cpx, cp); WideCharToMultiByte(cp, WC_NO_BEST_FIT_CHARS, w, n, s, k, "?",'
          ' &lossy); }', 0),
     ]
