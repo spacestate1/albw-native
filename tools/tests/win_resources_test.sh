@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # ALBW.exe's resources (windows/resources.sh, linked by windows/build_windows.sh): the application manifest
 # says UTF-8 for the ANSI code page (every narrow Win32 / C-library call then takes and returns UTF-8 paths,
-# as the game's Linux code and SDL3 expect), long paths, the Windows versions it was tested on, and nothing
+# as the game's Linux code and SDL3 expect), long paths, the Windows versions it supports, and nothing
 # that changes how the window is scaled (no dpiAware / dpiAwareness: SDL3 manages that) or how files are
 # written (no requestedExecutionLevel: it would turn off UAC file virtualization, which older installs in
 # protected folders rely on).
+# It also carries a VERSIONINFO filled from the VERSION file (product, versions, GPL licence).
 # Needs i686-w64-mingw32-windres (MinGW-w64 binutils); skipped without it.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -74,4 +75,38 @@ PY
 # the resource object is a manifest resource (type 24 = RT_MANIFEST, id 1 = the process manifest)
 i686-w64-mingw32-windres -J coff -O rc -i "$TMP/res.o" -o "$TMP/res.rc"
 grep -qE '^1 24\b' "$TMP/res.rc" || { echo "win_resources_test: no RT_MANIFEST resource with id 1:" >&2; head -5 "$TMP/res.rc" >&2; exit 1; }
+
+# the VERSIONINFO (Properties > Details): numbers and strings from the VERSION file, the GPL named, and no word
+# that makes Windows' installer detection ask for administrator rights (the manifest has no execution level)
+python3 - "$TMP/res.rc" <<'PY'
+import re
+import sys
+
+rc = open(sys.argv[1], encoding='utf-8', errors='replace').read()
+fail = []
+if not re.search(r'^\S+ VERSIONINFO\b', rc, re.M):
+    sys.exit('win_resources_test: no VERSIONINFO resource in:\n' + rc[:400])
+for key in ('FILEVERSION', 'PRODUCTVERSION'):
+    m = re.search(rf'^\s*{key}\s+(\d+),\s*(\d+),\s*(\d+),\s*(\d+)', rc, re.M)
+    if not m or m.groups() != ('1', '2', '3', '0'):
+        fail.append(f'{key} is {m.groups() if m else None}, want 1,2,3,0')
+values = dict(re.findall(r'VALUE\s+"([^"]+)",\s*"([^"]*)"', rc))
+for key in ('FileVersion', 'ProductVersion'):
+    if values.get(key) != '1.2.3':
+        fail.append(f'{key} is {values.get(key)!r}, want 1.2.3')
+for key in ('ProductName', 'FileDescription', 'OriginalFilename', 'InternalName', 'CompanyName'):
+    if not values.get(key):
+        fail.append(f'{key} missing')
+if values.get('OriginalFilename') != 'ALBW.exe':
+    fail.append(f"OriginalFilename is {values.get('OriginalFilename')!r}, want ALBW.exe")
+legal = values.get('LegalCopyright', '')
+if not re.search(r'GPL version 2|GPL-2\.0|GPLv2', legal) or 'MIT' in legal:
+    fail.append(f'LegalCopyright {legal!r} must name the GNU GPL version 2 (and not MIT)')
+for key, val in values.items():
+    if key != 'LegalCopyright' and re.search(r'instal|setup|updat|patch', val, re.I):
+        fail.append(f'{key} {val!r} has an installer-detection keyword')
+if fail:
+    sys.exit('win_resources_test: ' + '; '.join(fail))
+print('win_resources_test: VERSIONINFO ok (' + ', '.join(f'{k}={v!r}' for k, v in sorted(values.items())) + ')')
+PY
 echo "win_resources_test: ok"

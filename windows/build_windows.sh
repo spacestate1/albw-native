@@ -118,8 +118,8 @@ mkdir -p build/win
 #   0x30000000..0x303FFFFF  g_fixed: game data (.albw_ro / _rw / _zi)
 #   0x40000000..0x5BFFFFFF  g_fixed: pmem areas
 # The loader logs where Windows put the exe ("albw: ALBW.exe at ...") and says so if it is ever inside 0x00100000..0x007FFFFF.
-# windows/resources.sh: the application manifest (windows/albw.manifest: UTF-8 code page, long paths, supported
-# Windows versions), checked in the exe below
+# windows/resources.sh: the VERSIONINFO (from VERSION) and the application manifest (windows/albw.manifest:
+# UTF-8 code page, long paths, supported Windows versions), checked in the exe below
 bash windows/resources.sh build/win/albw_res.o
 $CC -O2 -mstackrealign -Wall -Wno-unused-function -I"$ZL/include" windows/loader.c build/win/albw_res.o -o build/win/ALBW.exe \
     -L"$ZL/lib" -lz -lcomdlg32 -lwinmm -lsynchronization -mwindows -static -static-libgcc \
