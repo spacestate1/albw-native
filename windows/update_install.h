@@ -479,7 +479,7 @@ static int albw_upd_win_rm(const char *path, int depth) {
             cls = FileIdBothDirectoryInfo;
             for (size_t off = 0;;) {
                 const FILE_ID_BOTH_DIR_INFO *e = (const FILE_ID_BOTH_DIR_INFO *)(buf + off);
-                char name[MAX_PATH * 3];
+                char name[ALBW_PATH_MAX];
                 BOOL lossy = FALSE;
                 int nl = WideCharToMultiByte(CP_ACP, 0, e->FileName, (int)(e->FileNameLength / sizeof(WCHAR)),
                                              name, (int)sizeof name - 1, NULL, &lossy);
@@ -1157,7 +1157,7 @@ static int albw_upd_txn_is_reserved_name(const char *name) {
 
 static int albw_upd_path_resolves_protected(const char *full_path) {
 #ifndef ALBW_UPD_HOST_TEST
-    char longp[MAX_PATH * 2];
+    char longp[ALBW_PATH_MAX];
     DWORD ln = GetLongPathNameA(full_path, longp, (DWORD)(sizeof longp));
     if (ln > 0 && ln < sizeof longp) {
         const char *leaf = longp;
@@ -1534,7 +1534,7 @@ static void albw_win_upd_ui_destroy(AlbwWinUpdUi *ui) {
 static int albw_win_upd_check_writable(const char *exe_dir) {
     /* CREATE_NEW: a file (or link) already at the probe name is never opened, truncated or deleted; a
        taken name moves on to the next one (review C3) */
-    char probe[MAX_PATH * 2];
+    char probe[ALBW_PATH_MAX];
     HANDLE h = INVALID_HANDLE_VALUE;
     for (unsigned n = 0; n < 64 && h == INVALID_HANDLE_VALUE; n++) {
         snprintf(probe, sizeof probe, "%s/.update-write-test-%lu-%u.tmp", exe_dir,
@@ -1546,7 +1546,7 @@ static int albw_win_upd_check_writable(const char *exe_dir) {
     if (h == INVALID_HANDLE_VALUE) return -1;
     CloseHandle(h);
 
-    char exe_path[MAX_PATH * 2];
+    char exe_path[ALBW_PATH_MAX];
     snprintf(exe_path, sizeof exe_path, "%s/ALBW.exe", exe_dir);
     HANDLE eh = CreateFileA(exe_path, DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                             NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -1816,7 +1816,7 @@ static int albw_win_upd_handle_rollback(AlbwUpdTxn *txn, const char *exe_dir, co
              "Would you like to relaunch %s now?",
              reason, prev, prev);
     if (MessageBoxA(NULL, msg, "A Link Between Worlds - Updater", MB_ICONWARNING | MB_YESNO) == IDYES) {
-        char prev_exe[MAX_PATH * 2], cmd_copy[4096], st_env[256];
+        char prev_exe[ALBW_PATH_MAX], cmd_copy[4096], st_env[256];
         snprintf(prev_exe, sizeof prev_exe, "%s/ALBW.exe", exe_dir);
         albw_upd_copy(cmd_copy, sizeof cmd_copy, orig_cmdline && *orig_cmdline ? orig_cmdline : prev_exe);
         snprintf(st_env, sizeof st_env, "%s=Rolled back to %s", ALBW_UPD_STATUS_ENV, prev);
@@ -1841,8 +1841,8 @@ static int albw_win_upd_handle_rollback(AlbwUpdTxn *txn, const char *exe_dir, co
 /* Main Windows opt-in installer entry point (called by launch_reserved() on authenticated child exit 42).
  * Returns the process exit code for the supervisor to pass to ExitProcess(). */
 static int albw_win_update_run_install(const char *cur_ver, const char *orig_cmdline) {
-    char exe_dir[MAX_PATH], cfg_dir[MAX_PATH * 2], stage_dir[MAX_PATH * 2];
-    char zip_path[MAX_PATH * 2], extract_dir[MAX_PATH * 2], trash_dir[MAX_PATH * 2], boot_marker[MAX_PATH * 2];
+    char exe_dir[ALBW_PATH_MAX], cfg_dir[ALBW_PATH_MAX], stage_dir[ALBW_PATH_MAX];
+    char zip_path[ALBW_PATH_MAX], extract_dir[ALBW_PATH_MAX], trash_dir[ALBW_PATH_MAX], boot_marker[ALBW_PATH_MAX];
     char err[256] = "";
     if (!GetModuleFileNameA(NULL, exe_dir, sizeof exe_dir)) return 1;
     for (char *p = exe_dir; *p; p++) if (*p == '\\') *p = '/';
@@ -1979,8 +1979,8 @@ static int albw_win_update_run_install(const char *cur_ver, const char *orig_cmd
 
     /* 7. F2: Positive first-frame boot-ok handshake (60 s budget, 100 ms polling) */
     albw_win_upd_ui_set(&ui, "Starting updated build...");
-    char new_exe[MAX_PATH * 2], cmd_copy[4096], status_env[256];
-    char boot_token[17], tok_env[64], mrk_env[MAX_PATH * 2 + 32];
+    char new_exe[ALBW_PATH_MAX], cmd_copy[4096], status_env[256];
+    char boot_token[17], tok_env[64], mrk_env[ALBW_PATH_MAX + 32];
     albw_win_upd_gen_nonce(boot_token);
     albw_upd_fs_unlink(boot_marker);
 

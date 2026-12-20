@@ -49,9 +49,9 @@
 
 /* ------------------------------------------------------------------ small helpers */
 
-static char g_exe_dir[MAX_PATH];   /* this loader's directory, forward slashes */
-static char g_elf_path[MAX_PATH];  /* the ELF (exe dir + "/albw") */
-static char g_log_path[MAX_PATH * 2];   /* albw.log, empty when the output goes to a console */
+static char g_exe_dir[ALBW_PATH_MAX];   /* this loader's directory, forward slashes */
+static char g_elf_path[ALBW_PATH_MAX];  /* the ELF (exe dir + "/albw") */
+static char g_log_path[ALBW_PATH_MAX];   /* albw.log, empty when the output goes to a console */
 
 /* The program has no console (-mwindows), so what it prints is only in albw.log. Show the end of
    it in a message box when the game stops with an error: without this a failed start looks like
@@ -229,7 +229,7 @@ static int unload_blockers(uintptr_t base, size_t size) {
    ALBW_LAUNCHED. If anything fails, this process carries on as before (reserve_fixed below). */
 static int g_launched;   /* this process was started by launch_reserved(): the ranges are already reserved */
 static void launch_reserved(const char *cur_ver) {
-    char exe[MAX_PATH];
+    char exe[ALBW_PATH_MAX];
     if (!GetModuleFileNameA(NULL, exe, sizeof exe)) return;
     /* F13e: never offer self-update when launched from a renamed *.old backup executable */
     const char *leaf = strrchr(exe, '\\');
@@ -240,16 +240,16 @@ static void launch_reserved(const char *cur_ver) {
     if (can_self_upd) {
         /* SPEC-update-flow 5.3: a folder the installer could not write (Program Files, read-only media) gets
            "Get vX from GitHub" in the menu instead of an install that fails after the game has closed */
-        char dir[MAX_PATH];
+        char dir[ALBW_PATH_MAX];
         snprintf(dir, sizeof dir, "%.*s", (int)(leaf > exe ? leaf - exe - 1 : 0), exe);
         for (char *p = dir; *p; p++) if (*p == '\\') *p = '/';
         if (!dir[0] || albw_win_upd_check_writable(dir) != 0) can_self_upd = 0;
     }
 
-    char req_token[17] = "", req_file[MAX_PATH * 2] = "";
+    char req_token[17] = "", req_file[ALBW_PATH_MAX] = "";
     _putenv("ALBW_LAUNCHED=1");
     if (can_self_upd) {
-        char cfg_dir[MAX_PATH * 2], tok_env[64], file_env[MAX_PATH * 2 + 32];
+        char cfg_dir[ALBW_PATH_MAX], tok_env[64], file_env[ALBW_PATH_MAX + 32];
         albw_win_update_cfg_dir(cfg_dir, sizeof cfg_dir);
         albw_win_upd_mkdirs(cfg_dir, 0);
         albw_win_upd_gen_nonce(req_token);
@@ -808,7 +808,7 @@ static volatile LONG g_prof_stop;        /* the sampler is asked to end */
 static volatile LONG g_prof_stopping;    /* prof_stop() claimed by one thread */
 static HANDLE g_prof_thread;
 static HANDLE g_prof_done;
-static char g_prof_path[MAX_PATH * 2];
+static char g_prof_path[ALBW_PATH_MAX];
 static uint32_t *g_prof_hist;            /* 16-byte buckets of the game program's text */
 static uint32_t g_prof_lo, g_prof_hi;
 static uint32_t g_prof_total, g_prof_outside, g_prof_idle, g_prof_ticks;
@@ -1021,7 +1021,7 @@ static int prof_cmp_u32(const void *a, const void *b) {
    its text segment: "@ albw <function> <count>". */
 static void prof_dump(void) {
     if (!g_prof_path[0] || !g_prof_hist) return;
-    char tmp[MAX_PATH * 2 + 8];
+    char tmp[ALBW_PATH_MAX + 8];
     snprintf(tmp, sizeof tmp, "%s.tmp", g_prof_path);
     FILE *f = fopen(tmp, "w");
     if (!f) return;
@@ -1318,7 +1318,7 @@ static int lx_setenv(const char *name, const char *value, int overwrite) {
 }
 static FILE *lx_fmemopen(void *buf, size_t size, const char *mode) {
     (void)mode;
-    char tmp[MAX_PATH], name[MAX_PATH];
+    char tmp[ALBW_PATH_MAX], name[ALBW_PATH_MAX];
     GetTempPathA(sizeof tmp, tmp);
     GetTempFileNameA(tmp, "alb", 0, name);
     FILE *f = fopen(name, "w+bD");   /* D: deleted when closed */
@@ -1463,14 +1463,14 @@ static int lx_readlink(const char *path, char *buf, size_t n) {
 }
 /* nftw(dir, cb, fds, flags): depth-first walk (the game only deletes directory trees with it) */
 static int nftw_walk(const char *path, void *cb, int level) {
-    char pat[MAX_PATH * 2];
+    char pat[ALBW_PATH_MAX];
     snprintf(pat, sizeof pat, "%s/*", path);
     WIN32_FIND_DATAA fd;
     HANDLE h = FindFirstFileA(pat, &fd);
     if (h != INVALID_HANDLE_VALUE) {
         do {
             if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..")) continue;
-            char sub[MAX_PATH * 2];
+            char sub[ALBW_PATH_MAX];
             snprintf(sub, sizeof sub, "%s/%s", path, fd.cFileName);
             if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
                 if (nftw_walk(sub, cb, level + 1)) { FindClose(h); return -1; }
@@ -1589,7 +1589,7 @@ static int lx_getpid(void) { return (int)GetCurrentProcessId(); }
    run_host_tests.sh rejects system() in native/). Kept for `mkdir -p '<dir>'` from older builds' code. */
 static int lx_system(const char *cmd) {
     if (cmd && !strncmp(cmd, "mkdir -p '", 10)) {
-        char d[MAX_PATH * 2];
+        char d[ALBW_PATH_MAX];
         snprintf(d, sizeof d, "%s", cmd + 10);
         char *q = strrchr(d, '\'');
         if (q) *q = 0;
@@ -1605,7 +1605,7 @@ static int lx_execv(const char *path, char *const argv[]) {
     (void)path; (void)argv;
     STARTUPINFOA si = {sizeof si};
     PROCESS_INFORMATION pi;
-    char exe[MAX_PATH];
+    char exe[ALBW_PATH_MAX];
     GetModuleFileNameA(NULL, exe, sizeof exe);
     if (!CreateProcessA(exe, GetCommandLineA(), NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) return -1;
     prof_stop();   /* the new process's sampler (if any) first writes 600 frames / 10 s later */
@@ -2185,7 +2185,7 @@ __declspec(dllexport) DWORD NvOptimusEnablement = 1;
 __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 
 static void choose_gl(void) {
-    char mesa[MAX_PATH * 2], what[256] = "";
+    char mesa[ALBW_PATH_MAX], what[256] = "";
     snprintf(mesa, sizeof mesa, "%s/mesa/opengl32.dll", g_exe_dir);
     const char *force = getenv("ALBW_SOFTWARE_GL");
     int soft = force && *force == '1';
@@ -2199,7 +2199,7 @@ static void choose_gl(void) {
                     "A Link Between Worlds (native port)", MB_ICONWARNING | MB_OK);
     if (soft) {
         if (_access(mesa, 0)) fatal("No usable OpenGL driver (%s) and the software renderer %s is missing.\nInstall your graphics driver.", what, mesa);
-        static char env[MAX_PATH * 2 + 32];
+        static char env[ALBW_PATH_MAX + 32];
         snprintf(env, sizeof env, "SDL_OPENGL_LIBRARY=%s", mesa);
         _putenv(env);
         /* mesa-dist-win also holds a Direct3D 12 driver, which Mesa prefers on Windows 10: it runs on
@@ -2213,7 +2213,7 @@ static void choose_gl(void) {
         }
         /* its libgallium_wgl.dll sits next to it: Windows looks for a DLL's dependencies in the
            program's folder, not the DLL's, so add the mesa folder to the search path */
-        char dir[MAX_PATH * 2];
+        char dir[ALBW_PATH_MAX];
         snprintf(dir, sizeof dir, "%s/mesa", g_exe_dir);
         SetDllDirectoryA(dir);
     }
@@ -2251,13 +2251,45 @@ static int rom_rank(int code, int eu_size) {
 }
 /* ALBW_ROMCODE_BLOCK_END */
 
+/* ALBW_UTF8_BLOCK_BEGIN (tools/run_host_tests.sh compiles this block into native/platform/test/loader_utf8_test.c) */
+/* s is well-formed UTF-8 (no overlong forms, surrogates or values past U+10FFFF) */
+static int utf8_valid(const unsigned char *s) {
+    while (*s) {
+        unsigned c = *s, n = c < 0x80 ? 0 : c >= 0xC2 && c <= 0xDF ? 1 : c >= 0xE0 && c <= 0xEF ? 2 : c >= 0xF0 && c <= 0xF4 ? 3 : 9;
+        if (n == 9) return 0;
+        for (unsigned k = 1; k <= n; k++) if ((s[k] & 0xC0) != 0x80) return 0;
+        if ((c == 0xE0 && s[1] < 0xA0) || (c == 0xED && s[1] >= 0xA0) || (c == 0xF0 && s[1] < 0x90) || (c == 0xF4 && s[1] >= 0x90))
+            return 0;
+        s += n + 1;
+    }
+    return 1;
+}
+/* ALBW_UTF8_BLOCK_END */
+/* rom_path saved by a loader without the UTF-8 manifest (v0.7.0 and older) holds the path in the system's own
+   ANSI code page. When this process speaks UTF-8 (windows/albw.manifest, Windows 10 1903+) and the line is not
+   UTF-8, read it as that code page, so a non-ASCII path saved before still opens without the file dialog. The
+   file itself is left as it is (an older ALBW.exe still reads it). */
+static void legacy_ansi_to_utf8(char *s, size_t n) {
+    UINT cp = 0;
+    if (GetACP() != CP_UTF8 || utf8_valid((const unsigned char *)s)) return;
+    if (!GetLocaleInfoW(LOCALE_SYSTEM_DEFAULT, LOCALE_IDEFAULTANSICODEPAGE | LOCALE_RETURN_NUMBER, (LPWSTR)&cp,
+                        sizeof cp / sizeof(WCHAR)) || !cp || cp == CP_UTF8)
+        return;
+    WCHAR w[ALBW_PATH_MAX];
+    char u[ALBW_PATH_MAX];
+    if (MultiByteToWideChar(cp, MB_ERR_INVALID_CHARS, s, -1, w, ALBW_PATH_MAX) <= 0) return;
+    int k = WideCharToMultiByte(CP_UTF8, 0, w, -1, u, (int)sizeof u, NULL, NULL);
+    if (k > 0 && (size_t)k <= n) memcpy(s, u, (size_t)k);
+}
+
 static void pick_rom(void) {
     if (getenv("ALBW_ROM") && *getenv("ALBW_ROM")) return;
-    char cfg[MAX_PATH * 2], line[MAX_PATH * 2] = "";
+    char cfg[ALBW_PATH_MAX], line[ALBW_PATH_MAX] = "";
     const char *home = getenv("HOME");
     snprintf(cfg, sizeof cfg, "%s/.config/albw-port/rom_path", home);
     FILE *f = fopen(cfg, "r");
     if (f) { if (fgets(line, sizeof line, f)) line[strcspn(line, "\r\n")] = 0; fclose(f); }
+    legacy_ansi_to_utf8(line, sizeof line);
     if (!*line || _access(line, 4)) {
         /* no saved choice: a .3ds / .cci file next to ALBW.exe or in its roms folder, in rom_rank order: the
            European or American release with the size of the European dump (748,580,864 bytes), else the first
@@ -2266,14 +2298,14 @@ static void pick_rom(void) {
         int search = !*line, best = 0;   /* a saved choice that cannot be read: no search, the file dialog (as before) */
         for (int d = 0; search && d < 2 && best < 3; d++)
             for (int k = 0; k < 2 && best < 3; k++) {
-                char find[MAX_PATH * 2];
+                char find[ALBW_PATH_MAX];
                 WIN32_FIND_DATAA fd;
                 snprintf(find, sizeof find, "%s/%s%s", g_exe_dir, dirs[d], pat[k]);
                 HANDLE h = FindFirstFileA(find, &fd);
                 if (h == INVALID_HANDLE_VALUE) continue;
                 do {
                     if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-                    char path[MAX_PATH * 2];
+                    char path[ALBW_PATH_MAX];
                     snprintf(path, sizeof path, "%s/%s%s", g_exe_dir, dirs[d], fd.cFileName);
                     int code = rom_is_albw(path);
                     if (!code) {
@@ -2299,12 +2331,12 @@ static void pick_rom(void) {
         ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
         if (!GetOpenFileNameA(&ofn)) ExitProcess(0);
         slashes(line);
-        char dir[MAX_PATH * 2];
+        char dir[ALBW_PATH_MAX];
         snprintf(dir, sizeof dir, "%s/.config", home); _mkdir(dir);
         snprintf(dir, sizeof dir, "%s/.config/albw-port", home); _mkdir(dir);
         if ((f = fopen(cfg, "w"))) { fprintf(f, "%s\n", line); fclose(f); }
     }
-    static char env[MAX_PATH * 2 + 16];
+    static char env[ALBW_PATH_MAX + 16];
     snprintf(env, sizeof env, "ALBW_ROM=%s", line);
     _putenv(env);
 }
@@ -2320,7 +2352,7 @@ static int take_options(int argc, char **argv) {
         else if (!strcmp(argv[i], "--console")) _putenv("ALBW_CONSOLE=1");
         else if (!strcmp(argv[i], "--rom") || !strncmp(argv[i], "--rom=", 6)) {
             const char *v = argv[i][5] == '=' ? argv[i] + 6 : (i + 1 < argc ? argv[++i] : "");
-            static char env[MAX_PATH * 2 + 16];
+            static char env[ALBW_PATH_MAX + 16];
             snprintf(env, sizeof env, "ALBW_ROM=%s", v);
             slashes(env);
             _putenv(env);
@@ -2333,7 +2365,7 @@ static int take_options(int argc, char **argv) {
 
 /* the folder (at most `depth` levels down) that holds pack.json or tex1_*.png files; 0 if none */
 static int find_pack_dir(const char *dir, int depth, int *budget, char *out, size_t n) {
-    char pat[MAX_PATH * 2];
+    char pat[ALBW_PATH_MAX];
     WIN32_FIND_DATAA fd;
     snprintf(pat, sizeof pat, "%s/*", dir);
     HANDLE h = FindFirstFileA(pat, &fd);
@@ -2351,7 +2383,7 @@ static int find_pack_dir(const char *dir, int depth, int *budget, char *out, siz
     if (h == INVALID_HANDLE_VALUE) return 0;
     do {
         if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fd.cFileName[0] != '.') {
-            char sub[MAX_PATH * 2];
+            char sub[ALBW_PATH_MAX];
             snprintf(sub, sizeof sub, "%s/%s", dir, fd.cFileName);
             found = find_pack_dir(sub, depth - 1, budget, out, n);
         }
@@ -2370,7 +2402,7 @@ int main(int argc, char **argv) {
     /* running version (VERSION next to ALBW.exe), needed by both launch_reserved()'s updater and ALBW_VERSION */
     char vb[64] = "";
     {
-        char vp[MAX_PATH * 2];
+        char vp[ALBW_PATH_MAX];
         snprintf(vp, sizeof vp, "%s/VERSION", g_exe_dir);
         FILE *vf = fopen(vp, "rb");
         if (vf) { if (fgets(vb, sizeof vb, vf)) vb[strcspn(vb, "\r\n")] = 0; fclose(vf); }
@@ -2393,7 +2425,7 @@ int main(int argc, char **argv) {
                 ExitProcess(0);
             }
             /* clean up any leftover ALBW.exe.old from a previous self-update silently */
-            char old_exe[MAX_PATH * 2];
+            char old_exe[ALBW_PATH_MAX];
             snprintf(old_exe, sizeof old_exe, "%s/ALBW.exe.old", g_exe_dir);
             DeleteFileA(old_exe);
         }
@@ -2419,12 +2451,12 @@ int main(int argc, char **argv) {
        otherwise. A pack zip unpacks into folders inside folders: look for the one that holds pack.json (or the
        tex1_ files), because the game itself cannot list folders */
     if (!getenv("ALBW_TEXTURE_PACK")) {
-        static char tp[MAX_PATH + 24], found[MAX_PATH];
+        static char tp[ALBW_PATH_MAX + 24], found[ALBW_PATH_MAX];
         snprintf(tp, sizeof tp, "%s/texture-pack", g_exe_dir);
         if (GetFileAttributesA(tp) != INVALID_FILE_ATTRIBUTES) {
             int budget = 4000;
             if (!find_pack_dir(tp, 6, &budget, found, sizeof found)) snprintf(found, sizeof found, "%s", tp);
-            static char env[MAX_PATH + 24];
+            static char env[ALBW_PATH_MAX + 24];
             snprintf(env, sizeof env, "ALBW_TEXTURE_PACK=%s", found);
             slashes(env);
             _putenv(env);
@@ -2433,7 +2465,7 @@ int main(int argc, char **argv) {
 
     /* HOME for the game's ~/.config and ~/.local/share paths */
     if (!getenv("HOME")) {
-        static char env[MAX_PATH + 8];
+        static char env[ALBW_PATH_MAX + 8];
         const char *up = getenv("USERPROFILE");
         snprintf(env, sizeof env, "HOME=%s", up ? up : g_exe_dir);
         slashes(env);
@@ -2448,17 +2480,21 @@ int main(int argc, char **argv) {
     }
     /* the game's log (stderr): albw.log in its data folder, unless run from a console */
     if (getenv("ALBW_CONSOLE") && !GetConsoleWindow()) {
-        if (AllocConsole()) { freopen("CONOUT$", "w", stderr); freopen("CONOUT$", "w", stdout); }
+        if (AllocConsole()) {
+            /* the log's paths are UTF-8 under the manifest (windows/albw.manifest): show them so in this window */
+            if (GetACP() == CP_UTF8) SetConsoleOutputCP(CP_UTF8);
+            freopen("CONOUT$", "w", stderr); freopen("CONOUT$", "w", stdout);
+        }
     } else if (!getenv("ALBW_CONSOLE") && !GetConsoleWindow()) {
-        char dir[MAX_PATH * 2], log[MAX_PATH * 2];
+        char dir[ALBW_PATH_MAX], log[ALBW_PATH_MAX];
         snprintf(dir, sizeof dir, "%s/.local", getenv("HOME")); _mkdir(dir);
         snprintf(dir, sizeof dir, "%s/.local/share", getenv("HOME")); _mkdir(dir);
         snprintf(dir, sizeof dir, "%s/.local/share/albw-port", getenv("HOME")); _mkdir(dir);
         snprintf(log, sizeof log, "%s/albw.log", dir);
         /* the log goes next to ALBW.exe (easy to find and send); the user folder if that is not writable */
-        char beside[MAX_PATH * 2];
+        char beside[ALBW_PATH_MAX];
         snprintf(beside, sizeof beside, "%s/albw.log", g_exe_dir);
-        char old[MAX_PATH * 2 + 4];   /* the previous run's log stays as albw.log.1 (bug reports) */
+        char old[ALBW_PATH_MAX + 4];   /* the previous run's log stays as albw.log.1 (bug reports) */
         snprintf(old, sizeof old, "%s.1", beside);
         const char *bmode = "w";
         if (GetFileAttributesA(beside) != INVALID_FILE_ATTRIBUTES &&
@@ -2475,7 +2511,7 @@ int main(int argc, char **argv) {
             freopen(log, lmode, stderr);
         }
         snprintf(g_log_path, sizeof g_log_path, "%s", log);
-        static char env_log[MAX_PATH * 2 + 20];
+        static char env_log[ALBW_PATH_MAX + 20];
         snprintf(env_log, sizeof env_log, "ALBW_LOG_FILE=%s", log);
         _putenv(env_log);   /* Esc > Support > Copy diagnostic log copies this file */
     }
@@ -2506,7 +2542,7 @@ int main(int argc, char **argv) {
     fprintf(stderr, "albw: stage: choosing OpenGL\n");
     choose_gl();
     fprintf(stderr, "albw: stage: loading SDL3.dll\n");
-    char sdl_path[MAX_PATH * 2];
+    char sdl_path[ALBW_PATH_MAX];
     snprintf(sdl_path, sizeof sdl_path, "%s/SDL3.dll", g_exe_dir);
     g_sdl = LoadLibraryA(sdl_path);
     if (!g_sdl) fatal("cannot load %s (error %lu).\nIf you unzipped a download: right-click the .zip > Properties > tick Unblock,\nthen unzip it again. Keep all files in one folder.", sdl_path, GetLastError());

@@ -102,9 +102,13 @@ EOF
 suite_scripts_and_metadata() {
     local sh
     for sh in tools/link.sh tools/run_host_tests.sh packaging/android/build_apk.sh packaging/appimage/AppRun \
-              packaging/appimage/albw-update.sh tools/tests/appimage_update_test.sh tools/tests/apk_arm64_check_test.sh; do
+              packaging/appimage/albw-update.sh tools/tests/appimage_update_test.sh tools/tests/apk_arm64_check_test.sh \
+              windows/build_windows.sh windows/resources.sh tools/tests/win_resources_test.sh; do
         bash -n "$sh" || return 1
     done
+    # ALBW.exe's resources: the manifest (UTF-8 code page, long paths, supportedOS; no DPI or execution-level
+    # setting) compiles with windres and is embedded as RT_MANIFEST 1 (skipped without MinGW windres)
+    bash tools/tests/win_resources_test.sh || return 1
     # gen_ssmap.py on an lld (ARM64) map: padded rows and absolute object paths keep the save ranges
     python3 tools/arm64/map_test.py || return 1
     # build_apk.sh's ARM64 check on the staged libraries: refuses a libmain.so of the other layout (ALBW_ODIN_LAYOUT)
@@ -827,6 +831,14 @@ EOF
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -I"$TMP/romcode" \
             native/platform/test/rom_discovery_test.c -o "$TMP/rom_discovery_test$m" || return 1
         "$TMP/rom_discovery_test$m" "$TMP/romcode_$m" || return 1
+        # windows/loader.c pick_rom: a rom_path line that is not UTF-8 (saved by an ALBW.exe without the UTF-8
+        # manifest) is read in the system's ANSI code page; utf8_valid decides which
+        sed -n '/ALBW_UTF8_BLOCK_BEGIN/,/ALBW_UTF8_BLOCK_END/p' windows/loader.c > "$TMP/romcode/loader_utf8_block.inc" || return 1
+        grep -q 'static int utf8_valid(const unsigned char \*s)' "$TMP/romcode/loader_utf8_block.inc" \
+            || { echo "windows/loader.c: ALBW_UTF8 block with utf8_valid() not found" >&2; return 1; }
+        clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -I"$TMP/romcode" \
+            native/platform/test/loader_utf8_test.c -o "$TMP/loader_utf8_test$m" || return 1
+        "$TMP/loader_utf8_test$m" || return 1
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror \
             native/platform/qol.c native/platform/test/qol_test.c -lm -lz -o "$TMP/qol_test$m" || return 1
         "$TMP/qol_test$m" || return 1

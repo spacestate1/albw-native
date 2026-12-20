@@ -37,6 +37,14 @@
 #define ALBW_WIN_UPDATE_DELAY_MS 3000
 #endif
 
+/* bytes for a path in the loader and the updater. ALBW.exe's manifest (windows/albw.manifest) makes the narrow
+ * calls speak UTF-8 on Windows 10 1903+: a path of MAX_PATH UTF-16 units takes up to 3 bytes for each, where the
+ * system code page took 1 or 2, so MAX_PATH-sized buffers would cut a long non-ASCII path short. Room for one
+ * such path and a few names joined to it. */
+#ifndef ALBW_PATH_MAX
+#define ALBW_PATH_MAX (MAX_PATH * 4)
+#endif
+
 /* ---- files (forward slashes are fine for every call used here) */
 
 /* the whole file when it has at most max bytes: malloc'd and 0-terminated, *n its size; NULL otherwise */
@@ -55,7 +63,7 @@ static char *albw_win_upd_read(const char *path, size_t max, size_t *n) {
 
 /* every folder of path (not the last part when it is a file name: is_file) */
 static void albw_win_upd_mkdirs(const char *path, int is_file) {
-    char d[MAX_PATH * 2];
+    char d[ALBW_PATH_MAX];
     size_t len = strlen(path);
     if (len >= sizeof d) return;
     memcpy(d, path, len + 1);
@@ -75,7 +83,7 @@ static void albw_win_upd_mkdirs(const char *path, int is_file) {
  * HOME/.config (HOME: set by loader.c from USERPROFILE); + "/albw-port" */
 static void albw_win_update_cfg_dir(char *out, size_t n) {
     const char *dd = getenv("ALBW_DATA_DIR"), *x = getenv("XDG_CONFIG_HOME"), *h = getenv("HOME");
-    char exe[MAX_PATH] = "", portable[MAX_PATH * 2] = "";
+    char exe[ALBW_PATH_MAX] = "", portable[ALBW_PATH_MAX] = "";
     if (GetModuleFileNameA(NULL, exe, sizeof exe)) {
         char *sl = strrchr(exe, '\\');
         if (!sl) sl = strrchr(exe, '/');
@@ -94,7 +102,7 @@ static void albw_win_update_cfg_dir(char *out, size_t n) {
 
 /* layout.cfg says update_check 0 / off? (ALBW_LAYOUT_CFG, as layout.c, else <cfg_dir>/layout.cfg) */
 static int albw_win_update_cfg_enabled(const char *cfg_dir) {
-    char path[MAX_PATH * 2];
+    char path[ALBW_PATH_MAX];
     const char *e = getenv("ALBW_LAYOUT_CFG");
     if (e && *e) snprintf(path, sizeof path, "%s", e);
     else snprintf(path, sizeof path, "%s/layout.cfg", cfg_dir);
@@ -107,7 +115,7 @@ static int albw_win_update_cfg_enabled(const char *cfg_dir) {
 }
 
 static void albw_win_update_cache_load(const char *cfg_dir, AlbwUpdCache *c) {
-    char path[MAX_PATH * 2];
+    char path[ALBW_PATH_MAX];
     size_t n = 0;
     snprintf(path, sizeof path, "%s/update.cache", cfg_dir);
     char *buf = albw_win_upd_read(path, ALBW_UPD_CACHE_MAX, &n);
@@ -117,7 +125,7 @@ static void albw_win_update_cache_load(const char *cfg_dir, AlbwUpdCache *c) {
 
 /* 0 = written (exclusive temp file, then moved over update.cache) */
 static int albw_win_update_cache_save(const char *cfg_dir, const AlbwUpdCache *c) {
-    char path[MAX_PATH * 2], tmp[MAX_PATH * 2 + 48], text[ALBW_UPD_CACHE_MAX];
+    char path[ALBW_PATH_MAX], tmp[ALBW_PATH_MAX + 48], text[ALBW_UPD_CACHE_MAX];
     int len = albw_upd_cache_format(c, text, sizeof text);
     if (len < 0) return -1;
     snprintf(path, sizeof path, "%s/update.cache", cfg_dir);
@@ -295,7 +303,7 @@ done:
 /* ---- the thread */
 
 static struct {
-    char cfg_dir[MAX_PATH * 2];
+    char cfg_dir[ALBW_PATH_MAX];
     char ver[ALBW_UPD_VER_MAX];
 } g_albw_win_upd;
 

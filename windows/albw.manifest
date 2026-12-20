@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- ALBW.exe's application manifest, embedded by windows/resources.sh (checked by tools/tests/win_resources_test.sh).
+     activeCodePage UTF-8 (Windows 10 1903 and later): every narrow Win32 and C-library function (getenv, fopen,
+     GetModuleFileNameA, GetOpenFileNameA, CreateProcessA ...) takes and returns UTF-8, as the game's Linux code and
+     SDL3 expect, so a user name or folder outside the system code page works. Older Windows ignores it and keeps
+     the system code page, as before.
+     longPathAware: paths past 260 characters where the system allows them (Windows 10 1607+, LongPathsEnabled).
+     supportedOS: Windows 7 to 11.
+     Left out on purpose: dpiAware / dpiAwareness (SDL3 sets the window's DPI mode; a manifest value would change
+     how the window is scaled) and requestedExecutionLevel (it would turn off UAC file virtualization, which an
+     install in a protected folder such as Program Files relies on for its log and saves). -->
+<assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
+  <assemblyIdentity type="win32" name="albw-native.ALBW" version="1.0.0.0"/>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+    </windowsSettings>
+  </application>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{35138b9a-5d96-4fbd-8e2d-a2440225f93a}"/>
+      <supportedOS Id="{4a2f28e3-53b9-4441-ba9c-d69d4a4a6e38}"/>
+      <supportedOS Id="{1f676c76-80e1-4239-95bb-83d0f6d0da78}"/>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
+</assembly>
