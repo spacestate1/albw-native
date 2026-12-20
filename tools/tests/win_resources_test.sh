@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # ALBW.exe's resources (windows/resources.sh, linked by windows/build_windows.sh): the application manifest
 # says UTF-8 for the ANSI code page (every narrow Win32 / C-library call then takes and returns UTF-8 paths,
-# as the game's Linux code and SDL3 expect), long paths, the Windows versions it supports, and nothing
-# that changes how the window is scaled (no dpiAware / dpiAwareness: SDL3 manages that) or how files are
-# written (no requestedExecutionLevel: it would turn off UAC file virtualization, which older installs in
-# protected folders rely on).
+# as the game's Linux code and SDL3 expect) and long paths, and nothing that changes how the window is scaled
+# (no dpiAware / dpiAwareness: SDL3 manages that), how files are written (no requestedExecutionLevel: it would
+# turn off UAC file virtualization, which older installs in protected folders rely on) or what version checks
+# report to SDL3.dll and Mesa in the same process (no supportedOS / compatibility section: untested).
 # It also carries a VERSIONINFO filled from the VERSION file (product, versions, GPL licence).
 # Needs i686-w64-mingw32-windres (MinGW-w64 binutils); skipped without it.
 set -euo pipefail
@@ -41,19 +41,14 @@ if acp != ['UTF-8']:
 lpa = [e.text for e in found.get('longPathAware', [])]
 if lpa != ['true']:
     fail.append(f'longPathAware is {lpa}, want [true]')
-for bad in ('dpiAware', 'dpiAwareness', 'requestedExecutionLevel', 'trustInfo'):
+for bad in ('dpiAware', 'dpiAwareness', 'requestedExecutionLevel', 'trustInfo', 'compatibility', 'supportedOS',
+            'maxversiontested'):
     if bad in found:
         fail.append(f'{bad} must not be in the manifest')
-os_ids = {e.get('Id', '').lower() for e in found.get('supportedOS', [])}
-want = {
-    '{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}': 'Windows 10 / 11',
-    '{1f676c76-80e1-4239-95bb-83d0f6d0da78}': 'Windows 8.1',
-    '{4a2f28e3-53b9-4441-ba9c-d69d4a4a6e38}': 'Windows 8',
-    '{35138b9a-5d96-4fbd-8e2d-a2440225f93a}': 'Windows 7',
-}
-for gid, name in want.items():
-    if gid not in os_ids:
-        fail.append(f'supportedOS {name} {gid} missing')
+# only the two settings asked for: anything else in windowsSettings changes the process too
+extra = sorted({local(c.tag) for ws in found.get('windowsSettings', []) for c in ws} - {'activeCodePage', 'longPathAware'})
+if extra:
+    fail.append(f'windowsSettings has {extra}: only activeCodePage and longPathAware')
 # the namespaces Windows looks the settings up in (a wrong one is silently ignored)
 ns = {
     'activeCodePage': 'http://schemas.microsoft.com/SMI/2019/WindowsSettings',
@@ -69,7 +64,7 @@ if raw not in obj:
     fail.append('the manifest is not embedded byte for byte in the resource object')
 if fail:
     sys.exit('win_resources_test: ' + '; '.join(fail))
-print('win_resources_test: manifest ok (UTF-8 code page, long paths, supportedOS, no DPI / execution level)')
+print('win_resources_test: manifest ok (UTF-8 code page, long paths; no supportedOS, DPI or execution level)')
 PY
 
 # the resource object is a manifest resource (type 24 = RT_MANIFEST, id 1 = the process manifest)
