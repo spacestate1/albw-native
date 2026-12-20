@@ -112,12 +112,17 @@ def main():
     if columns < 1 or not math.isfinite(scale) or scale <= 0:
         print('columns must be a whole number >= 1 and scale a finite number > 0', file=sys.stderr)
         return 2
-    # frame number -> the name it was found under (sorted by number; a name is opened as it is, never rebuilt)
+    # frame number -> the name it was found under (sorted by number; a name is opened as it is, never rebuilt).
+    # Two names for one frame (shot_2_top.ppm, shot_002_top.ppm): the one the game writes (unpadded, shot_%ld),
+    # else the shortest, then the first in sort order, so the folder's listing order never decides
     names = {}
     for name in os.listdir(folder):
         m = re.fullmatch(r'shot_(\d+)_top\.ppm', name)
         if m:
-            names.setdefault(int(m.group(1)), m.group(1))
+            frame, digits = int(m.group(1)), m.group(1)
+            had = names.get(frame)
+            if had is None or (digits != str(frame), len(digits), digits) < (had != str(frame), len(had), had):
+                names[frame] = digits
     frames = sorted(names)
     if not frames:
         print(f'no shot_<frame>_top.ppm in {folder}', file=sys.stderr)

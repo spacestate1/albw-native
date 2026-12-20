@@ -141,6 +141,30 @@ def main():
         r = run(padded, out5)
         check(r.returncode == 0 and os.path.exists(out5),
               f'zero-padded frame name: exit {r.returncode} ({r.stderr.strip()[-80:]})')
+        # shot_2_top.ppm and shot_002_top.ppm are both frame 2: the name the game writes (unpadded, shot_%ld) is
+        # used whatever order the folder lists them in (os.listdir order is the file system's)
+        both = os.path.join(d, 'both')
+        os.mkdir(both)
+        canonical, padded_rgb = (10, 200, 10), (200, 10, 10)
+        write_ppm(os.path.join(both, 'shot_2_top.ppm'), 16, 8, canonical)
+        write_ppm(os.path.join(both, 'shot_002_top.ppm'), 16, 8, padded_rgb)
+        listed = ['shot_2_top.ppm', 'shot_002_top.ppm']
+        for order in (listed, listed[::-1]):
+            out6 = os.path.join(d, 'both.png')
+            code = ('import os, runpy, sys\n'
+                    'order = sys.argv[1].split(",")\n'
+                    'os.listdir = lambda path: list(order)\n'
+                    'sys.argv = [sys.argv[2]] + sys.argv[3:]\n'
+                    'sys.exit(runpy.run_path(sys.argv[0], run_name="__main__"))\n')
+            r = subprocess.run([sys.executable, '-c', code, ','.join(order), TOOL, both, out6, '1', '1'],
+                               capture_output=True, text=True)
+            ok = r.returncode in (0, None) and os.path.exists(out6)
+            got = px(read_png(out6), 15, 14 + 7) if ok else None
+            check(ok and got == canonical,
+                  f'listing {order}: frame 2 drawn from {got}, want shot_2_top.ppm {canonical} '
+                  f'(exit {r.returncode} {r.stderr.strip()[-80:]})')
+            if os.path.exists(out6):
+                os.remove(out6)
 
     if fails:
         print(f'contact_sheet_test: {len(fails)} failure(s)')
