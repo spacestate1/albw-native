@@ -847,10 +847,10 @@ EOF
             native/platform/test/rom_discovery_test.c -o "$TMP/rom_discovery_test$m" || return 1
         "$TMP/rom_discovery_test$m" "$TMP/romcode_$m" || return 1
         # windows/loader.c pick_rom: a rom_path line that is not UTF-8 (saved by an ALBW.exe without the UTF-8
-        # manifest) is read in the system's ANSI code page; utf8_valid decides which
+        # manifest) is read in the system's ANSI code page when that, not the line as it is, names a readable file
         sed -n '/ALBW_UTF8_BLOCK_BEGIN/,/ALBW_UTF8_BLOCK_END/p' windows/loader.c > "$TMP/romcode/loader_utf8_block.inc" || return 1
-        grep -q 'static int utf8_valid(const unsigned char \*s)' "$TMP/romcode/loader_utf8_block.inc" \
-            || { echo "windows/loader.c: ALBW_UTF8 block with utf8_valid() not found" >&2; return 1; }
+        grep -q 'static void rom_path_resolve(char \*s, size_t n' "$TMP/romcode/loader_utf8_block.inc" \
+            || { echo "windows/loader.c: ALBW_UTF8 block with rom_path_resolve() not found" >&2; return 1; }
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -I"$TMP/romcode" \
             native/platform/test/loader_utf8_test.c -o "$TMP/loader_utf8_test$m" || return 1
         "$TMP/loader_utf8_test$m" || return 1

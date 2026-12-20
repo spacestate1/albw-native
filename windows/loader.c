@@ -2297,34 +2297,28 @@ static int rom_rank(int code, int eu_size) {
 /* ALBW_ROMCODE_BLOCK_END */
 
 /* ALBW_UTF8_BLOCK_BEGIN (tools/run_host_tests.sh compiles this block into native/platform/test/loader_utf8_test.c) */
-/* s is well-formed UTF-8 (no overlong forms, surrogates or values past U+10FFFF) */
-static int utf8_valid(const unsigned char *s) {
-    while (*s) {
-        unsigned c = *s, n = c < 0x80 ? 0 : c >= 0xC2 && c <= 0xDF ? 1 : c >= 0xE0 && c <= 0xEF ? 2 : c >= 0xF0 && c <= 0xF4 ? 3 : 9;
-        if (n == 9) return 0;
-        for (unsigned k = 1; k <= n; k++) if ((s[k] & 0xC0) != 0x80) return 0;
-        if ((c == 0xE0 && s[1] < 0xA0) || (c == 0xED && s[1] >= 0xA0) || (c == 0xF0 && s[1] < 0x90) || (c == 0xF4 && s[1] >= 0x90))
-            return 0;
-        s += n + 1;
-    }
-    return 1;
+/* rom_path saved by a loader without the UTF-8 manifest (v0.7.0 and older) holds the path in the system's own
+   ANSI code page. When this process speaks UTF-8 (windows/albw.manifest, Windows 10 1903+), legacy() reads such a
+   line as that code page into out (0: done). s is replaced by the result; the file itself is left as it is (an
+   older ALBW.exe still reads it). readable(path): 1 when path names a file that can be read.
+   Being valid UTF-8 does not show a line is UTF-8 (CP936 U+5C0F is D0 A1, UTF-8 U+0421; Codex F6, PR #180): the
+   line as it is wins when it names a readable file, its legacy reading only when that one does. */
+static void rom_path_resolve(char *s, size_t n, int (*readable)(const char *), int (*legacy)(const char *, char *, size_t)) {
+    char u[ALBW_PATH_MAX];
+    if (!*s || readable(s) || legacy(s, u, sizeof u) || strlen(u) >= n || !readable(u)) return;
+    memcpy(s, u, strlen(u) + 1);
 }
 /* ALBW_UTF8_BLOCK_END */
-/* rom_path saved by a loader without the UTF-8 manifest (v0.7.0 and older) holds the path in the system's own
-   ANSI code page. When this process speaks UTF-8 (windows/albw.manifest, Windows 10 1903+) and the line is not
-   UTF-8, read it as that code page, so a non-ASCII path saved before still opens without the file dialog. The
-   file itself is left as it is (an older ALBW.exe still reads it). */
-static void legacy_ansi_to_utf8(char *s, size_t n) {
+static int rom_readable(const char *path) { return !_access(path, 4); }
+static int rom_from_legacy(const char *s, char *out, size_t n) {
     UINT cp = 0;
-    if (GetACP() != CP_UTF8 || utf8_valid((const unsigned char *)s)) return;
-    if (!GetLocaleInfoW(LOCALE_SYSTEM_DEFAULT, LOCALE_IDEFAULTANSICODEPAGE | LOCALE_RETURN_NUMBER, (LPWSTR)&cp,
+    if (GetACP() != CP_UTF8 ||
+        !GetLocaleInfoW(LOCALE_SYSTEM_DEFAULT, LOCALE_IDEFAULTANSICODEPAGE | LOCALE_RETURN_NUMBER, (LPWSTR)&cp,
                         sizeof cp / sizeof(WCHAR)) || !cp || cp == CP_UTF8)
-        return;
+        return -1;
     WCHAR w[ALBW_PATH_MAX];
-    char u[ALBW_PATH_MAX];
-    if (MultiByteToWideChar(cp, MB_ERR_INVALID_CHARS, s, -1, w, ALBW_PATH_MAX) <= 0) return;
-    int k = WideCharToMultiByte(CP_UTF8, 0, w, -1, u, (int)sizeof u, NULL, NULL);
-    if (k > 0 && (size_t)k <= n) memcpy(s, u, (size_t)k);
+    if (MultiByteToWideChar(cp, MB_ERR_INVALID_CHARS, s, -1, w, ALBW_PATH_MAX) <= 0) return -1;
+    return WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)n, NULL, NULL) > 0 ? 0 : -1;
 }
 
 static void pick_rom(void) {
@@ -2334,7 +2328,7 @@ static void pick_rom(void) {
     snprintf(cfg, sizeof cfg, "%s/.config/albw-port/rom_path", home);
     FILE *f = fopen(cfg, "r");
     if (f) { if (fgets(line, sizeof line, f)) line[strcspn(line, "\r\n")] = 0; fclose(f); }
-    legacy_ansi_to_utf8(line, sizeof line);
+    rom_path_resolve(line, sizeof line, rom_readable, rom_from_legacy);
     if (!*line || _access(line, 4)) {
         /* no saved choice: a .3ds / .cci file next to ALBW.exe or in its roms folder, in rom_rank order: the
            European or American release with the size of the European dump (748,580,864 bytes), else the first
