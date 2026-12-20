@@ -127,6 +127,21 @@ def main():
         r = run()
         check(r.returncode == 2, f'no arguments: exit {r.returncode}, want 2')
 
+        # Codex F10 (PR #180): a bad number is a usage error (exit 2, no traceback, no sheet); a zero-padded name
+        # (not what platform.c writes) is read by its own name, not by the frame number rebuilt from it
+        for args in (('x',), ('8', 'half'), ('8', 'nan'), ('8', 'inf'), ('0',), ('8', '0')):
+            out4 = os.path.join(d, 'bad.png')
+            r = run(empty, out4, *args)
+            check(r.returncode == 2 and 'Traceback' not in r.stderr and not os.path.exists(out4),
+                  f'arguments {args}: exit {r.returncode}, want 2 without a traceback ({r.stderr.strip()[-80:]})')
+        padded = os.path.join(d, 'padded')
+        os.mkdir(padded)
+        write_ppm(os.path.join(padded, 'shot_002_top.ppm'), 4, 2, (10, 20, 30))
+        out5 = os.path.join(d, 'padded.png')
+        r = run(padded, out5)
+        check(r.returncode == 0 and os.path.exists(out5),
+              f'zero-padded frame name: exit {r.returncode} ({r.stderr.strip()[-80:]})')
+
     if fails:
         print(f'contact_sheet_test: {len(fails)} failure(s)')
         return 1

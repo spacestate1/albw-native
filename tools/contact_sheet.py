@@ -34,6 +34,7 @@ is under the MIT License:
 Changes here (GPL-2.0-or-later, as the rest of tools/): our file names, cells sized from the images,
 PPM / PNG and the digit labels done with the standard library. Tested by tools/tests/contact_sheet_test.py.
 """
+import math
 import operator
 import os
 import re
@@ -103,20 +104,28 @@ def main():
         print(__doc__.strip().splitlines()[0], file=sys.stderr)
         return 2
     folder, out = sys.argv[1], sys.argv[2]
-    columns = int(sys.argv[3]) if len(sys.argv) > 3 else 8
-    scale = float(sys.argv[4]) if len(sys.argv) > 4 else 0.5
-    if columns < 1 or scale <= 0:
-        print('columns must be >= 1 and scale > 0', file=sys.stderr)
+    try:
+        columns = int(sys.argv[3]) if len(sys.argv) > 3 else 8
+        scale = float(sys.argv[4]) if len(sys.argv) > 4 else 0.5
+    except ValueError:
+        columns, scale = 0, 0.0
+    if columns < 1 or not math.isfinite(scale) or scale <= 0:
+        print('columns must be a whole number >= 1 and scale a finite number > 0', file=sys.stderr)
         return 2
-    frames = sorted({int(m.group(1)) for name in os.listdir(folder)
-                     for m in [re.fullmatch(r'shot_(\d+)_top\.ppm', name)] if m})
+    # frame number -> the name it was found under (sorted by number; a name is opened as it is, never rebuilt)
+    names = {}
+    for name in os.listdir(folder):
+        m = re.fullmatch(r'shot_(\d+)_top\.ppm', name)
+        if m:
+            names.setdefault(int(m.group(1)), m.group(1))
+    frames = sorted(names)
     if not frames:
         print(f'no shot_<frame>_top.ppm in {folder}', file=sys.stderr)
         return 1
     shots = []
     for frame in frames:
-        top = read_ppm(os.path.join(folder, f'shot_{frame}_top.ppm'))
-        bottom_path = os.path.join(folder, f'shot_{frame}_bottom.ppm')
+        top = read_ppm(os.path.join(folder, f'shot_{names[frame]}_top.ppm'))
+        bottom_path = os.path.join(folder, f'shot_{names[frame]}_bottom.ppm')
         shots.append((frame, top, read_ppm(bottom_path) if os.path.exists(bottom_path) else None))
     # one cell: the widest screen across, top height + bottom height down (400x480 at render scale 1)
     src_w = max(max(t[0], b[0] if b else 0) for _, t, b in shots)
