@@ -104,4 +104,21 @@ if fail:
     sys.exit('win_resources_test: ' + '; '.join(fail))
 print('win_resources_test: VERSIONINFO ok (' + ', '.join(f'{k}={v!r}' for k, v in sorted(values.items())) + ')')
 PY
+# Codex F8 (PR #180): VERSION numbers go into 16-bit FILEVERSION fields as written. A component past 65535 (windres
+# keeps its low 16 bits) or with a leading zero (windres reads it as octal: 010 is 8), or a suffix with an
+# installer-detection keyword, is refused instead of giving numbers or strings that differ from VERSION
+accepted=""
+for bad in 1.2 1.2.3.4 1.2.65536 1.010.3 01.2.3 1.2.3-patch 1.2.3+Setup x1.2.3; do
+    printf '%s\n' "$bad" > "$TMP/VERSION"
+    if bash windows/resources.sh "$TMP/bad.o" "$TMP/VERSION" >/dev/null 2>&1; then accepted+=" $bad"; fi
+done
+[[ -z $accepted ]] || { echo "win_resources_test: windows/resources.sh accepted VERSION$accepted" >&2; exit 1; }
+# the real VERSION: accepted, and its numbers are the ones in the resource
+real=$(head -n1 VERSION | tr -d '\r[:space:]')
+bash windows/resources.sh "$TMP/real.o" VERSION >/dev/null
+i686-w64-mingw32-windres -J coff -O rc -i "$TMP/real.o" -o "$TMP/real.rc"
+want=$(printf '%s' "$real" | sed -E 's/^([0-9]+)\.([0-9]+)\.([0-9]+).*/\1,\2,\3,0/')
+got=$(sed -nE 's/^[[:space:]]*FILEVERSION[[:space:]]+([0-9]+),[[:space:]]*([0-9]+),[[:space:]]*([0-9]+),[[:space:]]*([0-9]+).*/\1,\2,\3,\4/p' "$TMP/real.rc")
+[[ $got == "$want" ]] || { echo "win_resources_test: VERSION $real gives FILEVERSION $got, want $want" >&2; exit 1; }
+grep -q "\"FileVersion\", \"$real\"" "$TMP/real.rc" || { echo "win_resources_test: FileVersion string is not $real" >&2; exit 1; }
 echo "win_resources_test: ok"
