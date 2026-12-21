@@ -15,7 +15,8 @@
  * arrive as UTF-8 (the manifest's code page). The loader's own code then writes under it: win_data_paths
  * (ALBW_DATAPATHS_BLOCK) names the files, and ALBW_LOADERFILES_BLOCK's rom_cfg_write / rom_cfg_open (pick_rom's
  * rom_path, with the move of an older one to XDG_CONFIG_HOME, to another volume too, a read-only one moved writable,
- * and none read when it cannot be moved), log_open (main's albw.log: next to ALBW.exe, the
+ * and none read when it cannot be moved or made writable: an ACL denying its attributes, a moved one that stays
+ * read-only, simulated: probe_set_attrs), log_open (main's albw.log: next to ALBW.exe, the
  * HOME fallback, portable) and win_data_apply (main's portable folders and XDG variables) write and read them,
  * installed and portable, names byte for byte (the wide API lists them with the same names). Not covered: pick_rom's
  * ROM search and file dialog, and the rest of main. */
@@ -33,7 +34,18 @@
 #include "open_block.inc"
 #include "../../windows/update_check.h"   /* ALBW_PATH_MAX, albw_win_upd_mkdirs (as in the loader) */
 #include "datapaths_block.inc"
+/* rom_cfg_open's attribute changes, as on a volume that keeps an older rom_path read-only while it answers success,
+   and refuses the change on the moved one, when g_attr_sim points at its paths (Codex review T1); the probe's own
+   calls are not simulated */
+static const WinDataPaths *g_attr_sim;
+static BOOL WINAPI probe_set_attrs(LPCSTR path, DWORD a) {
+    if (g_attr_sim && !strcmp(path, g_attr_sim->rom_legacy)) return TRUE;
+    if (g_attr_sim && !strcmp(path, g_attr_sim->rom_cfg)) { SetLastError(ERROR_ACCESS_DENIED); return FALSE; }
+    return SetFileAttributesA(path, a);
+}
+#define SetFileAttributesA probe_set_attrs
 #include "loaderfiles_block.inc"          /* log_to, log_open, rom_cfg_open, rom_cfg_write, win_data_apply */
+#undef SetFileAttributesA
 /* the walk's callback is a game (ELF) function in the loader; here a C one (int cb(path, stat, type, FTW *)) */
 uintptr_t call_elf(void *fn, int n, const uintptr_t *a) {
     (void)n;
@@ -418,6 +430,51 @@ static void t_nonascii(void) {
     if (held != INVALID_HANDLE_VALUE) CloseHandle(held);
     DWORD la = GetFileAttributesA(want);
     check(la != INVALID_FILE_ATTRIBUTES && (la & FILE_ATTRIBUTE_READONLY), "the older rom_path that could not be moved is still there, read-only");
+
+    /* a read-only older rom_path whose attributes may not be written (an NTFS ACL that permits the rename but denies
+       FILE_WRITE_ATTRIBUTES; a real deny entry on this probe's own file): it cannot be made writable, so it is not
+       moved and nothing is read. Moved read-only, fs.c's rom_forget could not delete it, and a game file it rejects
+       would be tried on every start (Codex review T1) */
+    PSECURITY_DESCRIPTOR sd_rom = NULL;
+    PACL old_rom = NULL;
+    snprintf(held_xdg, sizeof held_xdg, "%s/xdg-acl", home);
+    check(!win_data_paths(&q, NULL, exe, is_dir, held_xdg, home), "XDG_CONFIG_HOME paths");
+    if (!deny_self(want, FILE_WRITE_ATTRIBUTES, &sd_rom, &old_rom)) {
+        printf("win_probe: FAIL cannot deny writing the older rom_path's attributes (error %lu)\n", GetLastError());
+        fails++;
+    } else {
+        check(!SetFileAttributesA(want, FILE_ATTRIBUTE_NORMAL), "the older rom_path's attributes cannot be written");
+        rom_read(&q, back, sizeof back);
+        la = GetFileAttributesA(want);
+        check(!*back && GetFileAttributesA(q.rom_cfg) == INVALID_FILE_ATTRIBUTES && la != INVALID_FILE_ATTRIBUTES &&
+              (la & FILE_ATTRIBUTE_READONLY),
+              "XDG_CONFIG_HOME: an older rom_path whose attributes may not be written is not moved, not read");
+        /* as it was, wherever it is (a loader without the check moves it) */
+        int moved = !exists(want) && exists(q.rom_cfg);
+        undeny(moved ? q.rom_cfg : want, sd_rom, old_rom);
+        if (moved) {
+            SetFileAttributesA(q.rom_cfg, FILE_ATTRIBUTE_NORMAL);
+            MoveFileExA(q.rom_cfg, want, 0);
+            SetFileAttributesA(want, FILE_ATTRIBUTE_READONLY);
+        }
+    }
+    /* moved, but the moved one stays read-only (simulated: the older one's change answers success and does nothing,
+       the moved one's is refused): it is moved back and nothing is read (Codex review T1) */
+    snprintf(held_xdg, sizeof held_xdg, "%s/xdg-sim", home);
+    check(!win_data_paths(&q, NULL, exe, is_dir, held_xdg, home), "XDG_CONFIG_HOME paths");
+    g_attr_sim = &q;
+    rom_read(&q, back, sizeof back);
+    g_attr_sim = NULL;
+    la = GetFileAttributesA(want);
+    check(!*back && GetFileAttributesA(q.rom_cfg) == INVALID_FILE_ATTRIBUTES && la != INVALID_FILE_ATTRIBUTES &&
+          (la & FILE_ATTRIBUTE_READONLY),
+          "XDG_CONFIG_HOME: an older rom_path that stays read-only once moved is moved back, not read");
+    if (!exists(want) && exists(q.rom_cfg)) {
+        SetFileAttributesA(q.rom_cfg, FILE_ATTRIBUTE_NORMAL);
+        MoveFileExA(q.rom_cfg, want, 0);
+        SetFileAttributesA(want, FILE_ATTRIBUTE_READONLY);
+    }
+
     if (!*g_other) {
         SetFileAttributesA(want, FILE_ATTRIBUTE_NORMAL);
         printf("win_probe: [skip] another volume: no folder on one given, or it cannot be reached\n");

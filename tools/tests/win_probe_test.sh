@@ -11,7 +11,9 @@
 #     folders) writes rom_path and albw.log under it, installed (the HOME fallback and an XDG_CONFIG_HOME move too)
 #     and portable, names byte for byte; an older rom_path moved to an XDG_CONFIG_HOME on another volume (a folder
 #     of this script's in WSL, through \\wsl.localhost), and not read when it cannot be moved (Codex review R3); a
-#     read-only one is moved writable, so fs.c's rom_forget can delete it (Codex review S2).
+#     read-only one is moved writable, so fs.c's rom_forget can delete it (Codex review S2), and one that cannot be
+#     made writable (a deny entry for FILE_WRITE_ATTRIBUTES on the probe's own file; one still read-only once moved,
+#     simulated) is not moved, or moved back, and not read (Codex review T1).
 #     pick_rom's ROM search and file dialog are not covered.
 # Always checked here: the block's CreateFileA call (comments removed) passes CREATE_NEW and
 # FILE_FLAG_OPEN_REPARSE_POINT. The Windows leg needs MinGW-w64 (i686 gcc, windres) and WSL interop; it is skipped
