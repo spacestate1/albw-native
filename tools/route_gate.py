@@ -700,10 +700,12 @@ class Gate:
         if r.hash != 'off' and os.path.isfile(os.path.join(d, 'hash.txt')):
             data = open(os.path.join(d, 'hash.txt'), 'rb').read()
             run.fp = md10(data)
-            if r.hash == 'classes' and not probs:
+            if r.hash == 'classes':   # also after a failed log check: the class is still worth knowing
                 blocks = load_classes(r.name, self.tree)
                 b = blocks.get(run.renderer)
-                if b is None:
+                if probs:
+                    run.cls = classify(data, b, r.lines).cls if b else ''
+                elif b is None:
                     status = SETUP
                     probs.append(f'no classes recorded for renderer "{run.renderer}" '
                                  f'(tools/route_gate.sh save {r.name} --rebaseline)')

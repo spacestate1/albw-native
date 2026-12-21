@@ -954,6 +954,10 @@ fresh-process save / load. Pacing must not change game state. (The headless gate
 `ALBW_SPEED=0`, where the pacer does not wait in real time, so this gate proves that the VRR path leaves
 game state alone, not its timing; the sims and the playtest cover timing.)
 
+Command (since the route gate, SPEC-route-gate): `tools/route_gate.sh check r7000 ss ssfresh --variant
+'ALBW_FPS=120 ALBW_FPS_FORCE=1 ALBW_VRR=1 ALBW_VRR_FORCE=1' --strict-class` in WSL; it isolates each run and
+knows the outcome classes.
+
 ### 10.3 Playtest telemetry and acceptance
 
 The game's own figures say what it asked for; only PresentMon's display durations say what the panel showed.
