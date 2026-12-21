@@ -126,12 +126,15 @@ suite_scripts_and_metadata() {
     local sh
     for sh in tools/link.sh tools/run_host_tests.sh packaging/android/build_apk.sh packaging/appimage/AppRun \
               packaging/appimage/albw-update.sh tools/tests/appimage_update_test.sh tools/tests/apprun_portable_test.sh tools/tests/apk_arm64_check_test.sh \
-              windows/build_windows.sh windows/resources.sh tools/tests/win_resources_test.sh; do
+              windows/build_windows.sh windows/resources.sh tools/tests/win_resources_test.sh tools/tests/win_probe_test.sh; do
         bash -n "$sh" || return 1
     done
     # ALBW.exe's resources: the manifest (UTF-8 code page; no longPathAware, supportedOS, DPI or execution-level
     # setting) compiles with windres and is embedded as RT_MANIFEST 1 (skipped without MinGW windres)
     bash tools/tests/win_resources_test.sh || return 1
+    # windows/loader.c open_linux: O_CREAT | O_EXCL never follows a link at the name (GitHub #122); the Windows leg runs
+    # a MinGW probe on the host Windows through WSL interop (skipped without it)
+    bash tools/tests/win_probe_test.sh || return 1
     # code-page conversions that can run as CP_UTF8 under that manifest (CP_ACP, CP_THREAD_ACP, a variable) pass
     # NULL default-char pointers and UTF-8-legal flags: anything else fails the call on Windows 10 1903+
     python3 tools/tests/win_codepage_test.py || return 1

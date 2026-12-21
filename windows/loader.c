@@ -1374,14 +1374,47 @@ static void lx_qsort(void *base, size_t n, size_t sz, void *cmp) {
 }
 
 /* --- files (Linux flag values) --- */
-static int lx_open(const char *path, int flags, ...) {
-    if (!strcmp(path, "/proc/self/exe")) path = g_elf_path;
+/* ALBW_OPEN_BLOCK_BEGIN (tools/tests/win_probe_test.sh builds this block into a Windows probe) */
+/* open(path, O_CREAT | O_EXCL ...): CREATE_NEW with FILE_FLAG_OPEN_REPARSE_POINT, so anything at the name counts as
+   taken and a link there is never followed: the C library's _open(_O_EXCL) followed a dangling symbolic link and
+   created its target (GitHub #122; as windows/update_install.h's probe file). An existing folder is EEXIST, as on
+   Linux. Binary mode, as _O_BINARY; the handle is not inherited by programs the game starts. */
+static int open_excl(const char *path, int flags) {
+    DWORD access = (flags & 3) == 1 ? GENERIC_WRITE : (flags & 3) == 2 ? GENERIC_READ | GENERIC_WRITE : GENERIC_READ;
+    HANDLE h = CreateFileA(path, access, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_NEW,
+                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD e = GetLastError();
+        if (e == ERROR_FILE_EXISTS || e == ERROR_ALREADY_EXISTS) errno = EEXIST;
+        else if (e == ERROR_ACCESS_DENIED) errno = GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES ? EEXIST : EACCES;
+        else if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND || e == ERROR_INVALID_NAME) errno = ENOENT;
+        else if (e == ERROR_SHARING_VIOLATION || e == ERROR_WRITE_PROTECT) errno = EACCES;
+        else if (e == ERROR_DISK_FULL || e == ERROR_HANDLE_DISK_FULL) errno = ENOSPC;
+        else if (e == ERROR_FILENAME_EXCED_RANGE) errno = ENAMETOOLONG;
+        else errno = EIO;
+        return -1;
+    }
+    int fd = _open_osfhandle((intptr_t)h, ((flags & 3) == 0 ? _O_RDONLY : 0) | (flags & 0x400 ? _O_APPEND : 0));
+    if (fd < 0) {
+        CloseHandle(h);
+        errno = EMFILE;
+    }
+    return fd;
+}
+/* open(path, flags) with Linux flag values */
+static int open_linux(const char *path, int flags) {
+    if ((flags & 0xC0) == 0xC0) return open_excl(path, flags);   /* O_CREAT | O_EXCL (O_TRUNC: nothing to cut) */
     int f = _O_BINARY | ((flags & 3) == 1 ? _O_WRONLY : (flags & 3) == 2 ? _O_RDWR : _O_RDONLY);
     if (flags & 0x40) f |= _O_CREAT;
     if (flags & 0x80) f |= _O_EXCL;
     if (flags & 0x200) f |= _O_TRUNC;
     if (flags & 0x400) f |= _O_APPEND;
     return _open(path, f, _S_IREAD | _S_IWRITE);
+}
+/* ALBW_OPEN_BLOCK_END */
+static int lx_open(const char *path, int flags, ...) {
+    if (!strcmp(path, "/proc/self/exe")) path = g_elf_path;
+    return open_linux(path, flags);
 }
 static int lx_close(int fd) { return _close(fd); }
 static int lx_read(int fd, void *b, size_t n) { return _read(fd, b, n > 0x7fffffffu ? 0x7fffffffu : (unsigned)n); }
