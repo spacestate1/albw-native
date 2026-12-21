@@ -2504,8 +2504,11 @@ static int win_data_paths(WinDataPaths *p, const char *data_dir, const char *exe
     static const char *const var[3][2] = {{"XDG_DATA_HOME", "share"}, {"XDG_CONFIG_HOME", "config"}, {"XDG_STATE_HOME", "state"}};
     memset(p, 0, sizeof *p);
     if (data_dir && *data_dir) {
-        if (snprintf(p->base, sizeof p->base, "%s", data_dir) >= (int)sizeof p->base) return -1;
-        p->portable = 1;
+        p->portable = 1;   /* first: a name that does not fit must stop main, never fall back to the user's folders (F5) */
+        if (snprintf(p->base, sizeof p->base, "%s", data_dir) >= (int)sizeof p->base) {
+            p->base[0] = 0;
+            return -1;
+        }
     } else if (snprintf(p->base, sizeof p->base, "%s/albw-data", exe_dir) < (int)sizeof p->base && is_dir(p->base)) {
         p->portable = 1;
     } else {

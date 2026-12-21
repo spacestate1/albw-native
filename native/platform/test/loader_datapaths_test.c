@@ -75,6 +75,14 @@ int main(void) {
     memset(big, 'a', sizeof big - 20);
     big[sizeof big - 20] = 0;
     if (!win_data_paths(&p, big, exe, fake_is_dir, NULL, home)) { printf("FAIL long ALBW_DATA_DIR: accepted\n"); fails++; }
+    if (!p.portable) { printf("FAIL long ALBW_DATA_DIR: not portable (main would not stop)\n"); fails++; }
+    /* an ALBW_DATA_DIR that does not fit at all: -1 and still portable, so main stops instead of using the user's
+       folders (Codex review F5) */
+    char huge[ALBW_PATH_MAX + 10];
+    memset(huge, 'a', sizeof huge - 1);
+    huge[sizeof huge - 1] = 0;
+    if (!win_data_paths(&p, huge, exe, fake_is_dir, NULL, home)) { printf("FAIL huge ALBW_DATA_DIR: accepted\n"); fails++; }
+    if (!p.portable) { printf("FAIL huge ALBW_DATA_DIR: not portable (main would not stop)\n"); fails++; }
 
     if (fails) return 1;
     printf("loader_datapaths_test: ok\n");
