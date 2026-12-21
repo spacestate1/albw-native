@@ -35,7 +35,8 @@ def forbidden_stubs(text):
     return sorted(set(FORBIDDEN_STUB.findall(text)))
 
 
-# func_A -> why it may keep its stale copy (audited; BOOT_LOG 236 forwarded all 41 of its time, none left)
+# func_A -> why it may keep its stale copy (an audited exception). Empty: BOOT_LOG 236 forwarded all 41 aliases
+# the check found then (native/compilefix/func_<A>.c, stale_thunks.c, native/sdk/memory.c, os.c, gfx.c).
 STALE_THUNK_ALLOW = {}
 
 FUNC = re.compile(r"func_[0-9A-F]{8}$")

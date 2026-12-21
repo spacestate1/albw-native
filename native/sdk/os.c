@@ -1686,6 +1686,12 @@ void *func_0049C008(void *self) {
 /* USA 0049C004 (EU 0049BFDC)  alias entry of the same destructor (a `mov r0,r0` before it). */
 void *func_0049C004(void *self) { return func_0049C008(self); }
 
+/* USA 0048FAF4 (EU 0048FACC)  `b 49BFE0`: a thunk to the destructor above (vtable word 006F5798). The
+ * snapshot built it from a stale copy of the Ghidra 0049C008, which joins the thread with SVC 0x24 / 0x23
+ * instead of the native wait and returns nothing, and exported it as a weak alias of that copy (stale thunk
+ * alias, tools/link_checks.py thunks, BOOT_LOG 236). Confidence: high. */
+void *func_0048FAF4(void *self) { return func_0049C008(self); }
+
 /* ================================================================== save states (savestate.c)
  * Every game thread runs on a fixed stack slot (runtime/pmem.c; slot 0 the main thread) and keeps
  * its SDK TLS block and wait record in the slot's data; kernel objects and scheduler records live in
