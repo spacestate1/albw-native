@@ -4,10 +4,15 @@
  *   win_probe <work folder>     0 = passed, 1 = failed, 77 = cannot run here (skipped)
  * open_linux (ALBW_OPEN_BLOCK): open(O_CREAT | O_EXCL) never follows a link at the name, a dangling symbolic link
  * included (GitHub #122: _open(_O_EXCL) followed it and created its target).
+ * lx_nftw (ALBW_NFTW_BLOCK): a top folder that is a junction is reported as a link and not walked (Codex review F2).
  * Folders named outside ASCII: HOME, USERPROFILE, APPDATA and LOCALAPPDATA are set for this process only (by
- * win_probe_test.sh, through WSLENV) to a folder ...\Zoë\データ; they must arrive as UTF-8 (the manifest's
- * code page), and win_data_paths (ALBW_DATAPATHS_BLOCK) must name rom_path and albw.log under it, installed and
- * portable, with files written and read back through the narrow API and their names the same through the wide one. */
+ * win_probe_test.sh, through WSLENV) to a folder ...\Zoë\データ (APPDATA and LOCALAPPDATA under it); all four must
+ * arrive as UTF-8 (the manifest's code page). The loader's own code then writes under it: win_data_paths
+ * (ALBW_DATAPATHS_BLOCK) names the files, and ALBW_LOADERFILES_BLOCK's rom_cfg_write / rom_cfg_open (pick_rom's
+ * rom_path, with the move of an older one to XDG_CONFIG_HOME), log_open (main's albw.log: next to ALBW.exe, the
+ * HOME fallback, portable) and win_data_apply (main's portable folders and XDG variables) write and read them,
+ * installed and portable, names byte for byte (the wide API lists them with the same names). Not covered: pick_rom's
+ * ROM search and file dialog, and the rest of main. */
 #include <windows.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -16,10 +21,12 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <stdint.h>
+#include <direct.h>
 #include <winioctl.h>
 #include "open_block.inc"
-#define ALBW_PATH_MAX 1040
+#include "../../windows/update_check.h"   /* ALBW_PATH_MAX, albw_win_upd_mkdirs (as in the loader) */
 #include "datapaths_block.inc"
+#include "loaderfiles_block.inc"          /* log_to, log_open, rom_cfg_open, rom_cfg_write, win_data_apply */
 /* the walk's callback is a game (ELF) function in the loader; here a C one (int cb(path, stat, type, FTW *)) */
 uintptr_t call_elf(void *fn, int n, const uintptr_t *a) {
     (void)n;
@@ -164,23 +171,29 @@ static int is_dir(const char *p) {
     DWORD a = GetFileAttributesA(p);
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
 }
-static void mkdirs(const char *path) {   /* every folder of a file's path (windows/update_check.h albw_win_upd_mkdirs) */
-    char d[ALBW_PATH_MAX];
-    snprintf(d, sizeof d, "%s", path);
-    for (char *q = d + 3; *q; q++)
-        if (*q == '/') { *q = 0; CreateDirectoryA(d, NULL); *q = '/'; }
+/* the first line of path into out, "" when it cannot be read */
+static void first_line(const char *path, char *out, size_t n) {
+    FILE *f = fopen(path, "r");
+    out[0] = 0;
+    if (f) { if (fgets(out, (int)n, f)) out[strcspn(out, "\r\n")] = 0; fclose(f); }
 }
-static void put_line(const char *path, const char *line) {
-    mkdirs(path);
-    FILE *f = fopen(path, "w");
-    check(f != NULL, path);
-    if (!f) return;
-    fprintf(f, "%s\n", line);
-    fclose(f);
-    char back[ALBW_PATH_MAX] = "";
-    f = fopen(path, "r");
-    if (f) { if (fgets(back, sizeof back, f)) back[strcspn(back, "\r\n")] = 0; fclose(f); }
-    check(!strcmp(back, line), "a file under the folder reads back as written");
+/* the remembered game file as pick_rom reads it (rom_cfg_open) */
+static void rom_read(const WinDataPaths *p, char *out, size_t n) {
+    FILE *f = rom_cfg_open(p);
+    out[0] = 0;
+    if (f) { if (fgets(out, (int)n, f)) out[strcspn(out, "\r\n")] = 0; fclose(f); }
+}
+/* log_open as main calls it, then a line through stderr: the log is want and holds that line */
+static void log_check(const WinDataPaths *p, const char *exe_dir, const char *home, const char *want, const char *what) {
+    char log[ALBW_PATH_MAX + 16], back[64];
+    log_open(p, exe_dir, home, log, sizeof log);
+    fprintf(stderr, "albw: log started\n");
+    fflush(stderr);
+    first_line(want, back, sizeof back);
+    if (strcmp(log, want) || strcmp(back, "albw: log started")) {
+        printf("win_probe: FAIL %s: albw.log at \"%s\" holding \"%s\", expected \"%s\"\n", what, log, back, want);
+        fails++;
+    }
 }
 /* the last name in path, as the wide API lists it, is the UTF-8 name it was made with */
 static void wide_name(const char *path, const char *name) {
@@ -196,13 +209,14 @@ static void wide_name(const char *path, const char *name) {
     if (strcmp(u, name)) { printf("win_probe: FAIL %s is listed as \"%s\", expected \"%s\"\n", path, u, name); fails++; }
 }
 static void t_nonascii(void) {
-    const char *tail = "\\" ZOE "\\" DATA;
-    const char *vars[] = {"HOME", "USERPROFILE"};
-    for (int i = 0; i < 2; i++) {
-        const char *v = getenv(vars[i]);
-        if (!v || !ends_with(v, tail)) { printf("win_probe: FAIL %s is \"%s\", expected ...%s (UTF-8)\n", vars[i], v ? v : "(unset)", tail); fails++; return; }
+    static const char *const vars[][2] = {{"HOME", "\\" ZOE "\\" DATA}, {"USERPROFILE", "\\" ZOE "\\" DATA},
+                                          {"APPDATA", "\\" ZOE "\\" DATA "\\AppData\\Roaming"},
+                                          {"LOCALAPPDATA", "\\" ZOE "\\" DATA "\\AppData\\Local"}};
+    for (int i = 0; i < 4; i++) {
+        const char *v = getenv(vars[i][0]);
+        if (!v || !ends_with(v, vars[i][1])) { printf("win_probe: FAIL %s is \"%s\", expected ...%s (UTF-8)\n", vars[i][0], v ? v : "(unset)", vars[i][1]); fails++; return; }
     }
-    char home[ALBW_PATH_MAX], exe[ALBW_PATH_MAX], want[ALBW_PATH_MAX + 64], line[ALBW_PATH_MAX];
+    char home[ALBW_PATH_MAX], exe[ALBW_PATH_MAX], want[ALBW_PATH_MAX + 64], line[ALBW_PATH_MAX], back[ALBW_PATH_MAX], xdg[ALBW_PATH_MAX];
     snprintf(home, sizeof home, "%s", getenv("HOME"));
     for (char *q = home; *q; q++) if (*q == '\\') *q = '/';   /* as the loader's slashes() */
     check(is_dir(home), "HOME is a folder (narrow API, UTF-8 name)");
@@ -211,12 +225,14 @@ static void t_nonascii(void) {
     check(CreateDirectoryA(exe, NULL), "make the game folder");
     WinDataPaths p;
 
-    /* installed: rom_path under HOME, a ROM path outside ASCII kept byte for byte */
+    /* installed: rom_path under HOME (pick_rom's writer and reader), a ROM path outside ASCII kept byte for byte */
     check(!win_data_paths(&p, NULL, exe, is_dir, NULL, home) && !p.portable, "installed paths");
     snprintf(want, sizeof want, "%s/.config/albw-port/rom_path", home);
     check(!strcmp(p.rom_cfg, want), "installed: rom_path under HOME");
     snprintf(line, sizeof line, "C:/" GAME "/" ZOE ".3ds");
-    put_line(p.rom_cfg, line);
+    check(!rom_cfg_write(&p, line), "installed: rom_cfg_write");
+    rom_read(&p, back, sizeof back);
+    check(!strcmp(back, line), "installed: rom_path reads back as written");
     wide_name(p.rom_cfg, "rom_path");
     snprintf(want, sizeof want, "%s/.config/albw-port/" DATA ".tmp", home);
     int fd = excl(want);
@@ -224,15 +240,39 @@ static void t_nonascii(void) {
     if (fd >= 0) _close(fd);
     wide_name(want, DATA ".tmp");
 
-    /* portable: an albw-data folder in the game folder; rom_path and albw.log inside it */
+    /* installed albw.log: next to ALBW.exe; in HOME/.local/share/albw-port when that folder cannot be written */
+    snprintf(want, sizeof want, "%s/albw.log", exe);
+    log_check(&p, exe, home, want, "installed, next to ALBW.exe");
+    snprintf(xdg, sizeof xdg, "%s/missing", exe);
+    snprintf(want, sizeof want, "%s/.local/share/albw-port/albw.log", home);
+    log_check(&p, xdg, home, want, "installed, ALBW.exe's folder not writable");
+
+    /* an upgrade with XDG_CONFIG_HOME set: the rom_path above (HOME/.config) moves there (Codex review F4) */
+    snprintf(xdg, sizeof xdg, "%s/xdg", home);
+    snprintf(want, sizeof want, "%s/.config/albw-port/rom_path", home);
+    check(!win_data_paths(&p, NULL, exe, is_dir, xdg, home) && !strcmp(p.rom_legacy, want), "XDG_CONFIG_HOME: the older rom_path named");
+    rom_read(&p, back, sizeof back);
+    check(!strcmp(back, line), "XDG_CONFIG_HOME: the older rom_path is read");
+    check(!is_dir(p.rom_cfg) && GetFileAttributesA(p.rom_cfg) != INVALID_FILE_ATTRIBUTES && GetFileAttributesA(want) == INVALID_FILE_ATTRIBUTES,
+          "XDG_CONFIG_HOME: the older rom_path is moved to XDG_CONFIG_HOME/albw-port");
+    wide_name(p.rom_cfg, "rom_path");
+
+    /* portable: an albw-data folder in the game folder; main's folders and XDG variables, rom_path and albw.log inside */
+    static WinDataPaths pp;   /* static: _putenv keeps pp.env */
     snprintf(want, sizeof want, "%s/albw-data", exe);
     check(CreateDirectoryA(want, NULL), "make albw-data");
-    check(!win_data_paths(&p, "", exe, is_dir, NULL, home) && p.portable && !strcmp(p.base, want), "portable paths");
-    check(ends_with(p.rom_cfg, "/albw-data/config/albw-port/rom_path") && !strncmp(p.rom_cfg, exe, strlen(exe)), "portable: rom_path in albw-data");
-    put_line(p.rom_cfg, line);
-    snprintf(want, sizeof want, "%s/albw.log", p.log_dir);
-    check(!strncmp(want, exe, strlen(exe)), "portable: albw.log in albw-data");
-    put_line(want, "albw: log started");
+    check(!win_data_paths(&pp, "", exe, is_dir, NULL, home) && pp.portable && !strcmp(pp.base, want), "portable paths");
+    win_data_apply(&pp);
+    for (int i = 0; i < 3; i++) {
+        const char *v = strchr(pp.env[i], '=') + 1, *got = getenv(i == 0 ? "XDG_DATA_HOME" : i == 1 ? "XDG_CONFIG_HOME" : "XDG_STATE_HOME");
+        check(got && !strcmp(got, v) && is_dir(v) && !strncmp(v, want, strlen(want)), "portable: XDG folder made in albw-data and set");
+    }
+    check(ends_with(pp.rom_cfg, "/albw-data/config/albw-port/rom_path") && !strncmp(pp.rom_cfg, exe, strlen(exe)), "portable: rom_path in albw-data");
+    check(!rom_cfg_write(&pp, line), "portable: rom_cfg_write");
+    rom_read(&pp, back, sizeof back);
+    check(!strcmp(back, line), "portable: rom_path reads back as written");
+    snprintf(want, sizeof want, "%s/albw-data/state/albw-port/albw.log", exe);
+    log_check(&pp, exe, home, want, "portable");
 }
 
 int main(int argc, char **argv) {

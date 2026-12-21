@@ -4,8 +4,10 @@
 #   - lx_nftw (ALBW_NFTW_BLOCK): a top folder that is a junction is reported as a link and not walked, so the
 #     format's walk deletes nothing in its target (Codex review F2);
 #   - folders named outside ASCII: HOME, USERPROFILE, APPDATA and LOCALAPPDATA point at <temp>/Zoë/データ for the
-#     probe only (WSLENV, set on its command line: nothing of the Windows user's changes), and rom_path / albw.log
-#     (win_data_paths, ALBW_DATAPATHS_BLOCK) land under it, installed and portable, names byte for byte.
+#     probe only (WSLENV, set on its command line: nothing of the Windows user's changes); the loader's own code
+#     (win_data_paths, and ALBW_LOADERFILES_BLOCK: pick_rom's rom_path writer and reader, main's log_open and portable
+#     folders) writes rom_path and albw.log under it, installed (the HOME fallback and an XDG_CONFIG_HOME move too)
+#     and portable, names byte for byte. pick_rom's ROM search and file dialog are not covered.
 # Always checked here: the block's CreateFileA call (comments removed) passes CREATE_NEW and
 # FILE_FLAG_OPEN_REPARSE_POINT. The Windows leg needs MinGW-w64 (i686 gcc, windres) and WSL interop; it is skipped
 # without them (CI), and cases the probe skips are named with [SKIP] lines. The probe runs with ALBW.exe's
@@ -17,6 +19,9 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 sed -n '/ALBW_OPEN_BLOCK_BEGIN/,/ALBW_OPEN_BLOCK_END/p' windows/loader.c > "$TMP/open_block.inc"
 sed -n '/ALBW_DATAPATHS_BLOCK_BEGIN/,/ALBW_DATAPATHS_BLOCK_END/p' windows/loader.c > "$TMP/datapaths_block.inc"
+sed -n '/ALBW_LOADERFILES_BLOCK_BEGIN/,/ALBW_LOADERFILES_BLOCK_END/p' windows/loader.c > "$TMP/loaderfiles_block.inc"
+grep -q 'static void log_open(' "$TMP/loaderfiles_block.inc" && grep -q 'static int rom_cfg_write(' "$TMP/loaderfiles_block.inc" \
+    || { echo "win_probe_test: windows/loader.c ALBW_LOADERFILES block with log_open() and rom_cfg_write() not found" >&2; exit 1; }
 sed -n -e '/ALBW_DIRLIST_BLOCK_BEGIN/,/ALBW_DIRLIST_BLOCK_END/p' -e '/ALBW_NFTW_BLOCK_BEGIN/,/ALBW_NFTW_BLOCK_END/p' windows/loader.c > "$TMP/nftw_block.inc"
 grep -q 'static int lx_nftw(const char \*dir' "$TMP/nftw_block.inc" && grep -q 'static int dir_is_link(' "$TMP/nftw_block.inc" \
     || { echo "win_probe_test: windows/loader.c ALBW_DIRLIST / ALBW_NFTW blocks with dir_is_link() and lx_nftw() not found" >&2; exit 1; }
@@ -65,9 +70,13 @@ if [[ $rc == 77 ]]; then echo "[SKIP] win_probe_test (Windows leg): see above"; 
 # what the probe wrote, seen from here: the same names, the same bytes
 rom_line="C:/"$'\xe3\x82\xb2\xe3\x83\xbc\xe3\x83\xa0'"/Zo"$'\xc3\xab'".3ds"
 game="$ZD/"$'\xe3\x82\xb2\xe3\x83\xbc\xe3\x83\xa0'" Zo"$'\xc3\xab'
-for f in "$ZD/.config/albw-port/rom_path" "$game/albw-data/config/albw-port/rom_path"; do
+for f in "$ZD/xdg/albw-port/rom_path" "$game/albw-data/config/albw-port/rom_path"; do
     [[ -f $f && $(head -n1 "$f" | tr -d '\r') == "$rom_line" ]] \
         || { echo "win_probe_test: $f missing or not as the probe wrote it" >&2; exit 1; }
 done
-[[ -f "$game/albw-data/state/albw-port/albw.log" ]] || { echo "win_probe_test: portable albw.log not in albw-data" >&2; exit 1; }
+[[ ! -e "$ZD/.config/albw-port/rom_path" ]] || { echo "win_probe_test: the older rom_path was not moved to XDG_CONFIG_HOME" >&2; exit 1; }
+for f in "$game/albw.log" "$ZD/.local/share/albw-port/albw.log" "$game/albw-data/state/albw-port/albw.log"; do
+    [[ -f $f && $(head -n1 "$f" | tr -d '\r') == "albw: log started" ]] \
+        || { echo "win_probe_test: $f missing or not as the probe wrote it" >&2; exit 1; }
+done
 echo "  win_probe_test: Windows probe ok"

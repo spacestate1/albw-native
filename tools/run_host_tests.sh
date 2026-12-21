@@ -895,11 +895,12 @@ EOF
         if sed '/ALBW_DATAPATHS_BLOCK_BEGIN/,/ALBW_DATAPATHS_BLOCK_END/d' windows/loader.c | grep -q 'albw-port/rom_path'; then
             echo "windows/loader.c: rom_path named outside win_data_paths (portable mode would miss it)" >&2; return 1
         fi
-        local dp_line log_line
+        local dp_line apply_line log_line
         dp_line=$(grep -n 'win_data_paths(&g_paths' windows/loader.c | head -1 | cut -d: -f1)
-        log_line=$(grep -n 'if (log_to(log))' windows/loader.c | head -1 | cut -d: -f1)
-        [[ -n $dp_line && -n $log_line && $dp_line -lt $log_line ]] \
-            || { echo "windows/loader.c: win_data_paths must run before the log is opened" >&2; return 1; }
+        apply_line=$(grep -n 'win_data_apply(&g_paths)' windows/loader.c | head -1 | cut -d: -f1)
+        log_line=$(grep -n 'log_open(&g_paths' windows/loader.c | head -1 | cut -d: -f1)
+        [[ -n $dp_line && -n $apply_line && -n $log_line && $dp_line -lt $apply_line && $apply_line -lt $log_line ]] \
+            || { echo "windows/loader.c: win_data_paths and win_data_apply must run before the log is opened" >&2; return 1; }
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -I"$TMP/romcode" \
             native/platform/test/loader_datapaths_test.c -o "$TMP/loader_datapaths_test$m" || return 1
         "$TMP/loader_datapaths_test$m" || return 1

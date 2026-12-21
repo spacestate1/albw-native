@@ -166,7 +166,11 @@ With Wine (32-bit support) and a virtual display:
 `ALBW_ROUTE`, `ALBW_SHOT` and the other debug variables work as on Linux (paths as `Z:/...`).
 
 From WSL, `bash tools/tests/win_probe_test.sh` (also run by `tools/run_host_tests.sh`) builds a small MinGW
-probe with ALBW.exe's manifest and runs it on the Windows host: `O_EXCL` opens next to symbolic links (GitHub
-#122) and `rom_path` / `albw.log` under a user folder named `Zoë\データ`, installed and portable. The probe
-works in a new folder under `%TEMP%` (removed afterwards); `HOME`, `USERPROFILE`, `APPDATA` and
-`LOCALAPPDATA` are set for the probe's process only (through `WSLENV`). It skips without MinGW or WSL interop.
+probe with ALBW.exe's manifest and runs it on the Windows host, with the loader's own code cut out of
+`loader.c`: `O_EXCL` opens next to symbolic links (GitHub #122), the save format's folder walk on a junction, and,
+under a user folder named `Zoë\データ`, `rom_path` written and read as `pick_rom` does (including the move of an
+older one to `XDG_CONFIG_HOME`) and `albw.log` opened as `main` does (next to `ALBW.exe`, the user-folder
+fallback, portable mode with its folders and XDG variables). `pick_rom`'s ROM search and file dialog and the rest
+of `main` are not covered. The probe works in a new folder under `%TEMP%` (removed afterwards); `HOME`,
+`USERPROFILE`, `APPDATA` and `LOCALAPPDATA` are set for the probe's process only (through `WSLENV`), and it
+checks all four arrive as UTF-8. It skips without MinGW or WSL interop, and names any case it skips.

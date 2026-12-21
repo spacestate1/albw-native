@@ -2538,17 +2538,77 @@ static int win_is_dir(const char *p) {
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
+/* ALBW_LOADERFILES_BLOCK_BEGIN (tools/tests/win_probe_test.sh builds this block, after ALBW_DATAPATHS, into a Windows
+   probe that writes rom_path and albw.log with it) */
+/* portable mode: the data folder and the game's XDG folders made, the XDG variables set (p->env stays in place:
+   _putenv keeps the string) */
+static void win_data_apply(const WinDataPaths *p) {
+    if (!p->portable) return;
+    _mkdir(p->base);
+    for (int i = 0; i < 3; i++) {
+        _mkdir(strchr(p->env[i], '=') + 1);
+        _putenv(p->env[i]);
+    }
+}
+/* stderr into log, the previous run's log kept as log.1 (bug reports); 0, or -1 (stderr unchanged) when it cannot be
+   written */
+static int log_to(const char *log) {
+    char old[ALBW_PATH_MAX + 24];
+    snprintf(old, sizeof old, "%s.1", log);
+    const char *mode = "w";
+    if (GetFileAttributesA(log) != INVALID_FILE_ATTRIBUTES && !MoveFileExA(log, old, MOVEFILE_REPLACE_EXISTING))
+        mode = "a";   /* rotation failed: preserve the existing log instead of truncating it */
+    FILE *probe = fopen(log, mode);   /* a failed freopen would leave stderr closed */
+    if (!probe) return -1;
+    fclose(probe);
+    return freopen(log, mode, stderr) ? 0 : -1;
+}
+/* stderr into albw.log: in portable mode in the data folder (p->log_dir, as everything else); otherwise next to
+   ALBW.exe (exe_dir: easy to find and send), else in HOME/.local/share/albw-port when that is not writable. log (n
+   bytes) is its path, empty when no log could be opened (stderr unchanged). */
+static void log_open(const WinDataPaths *p, const char *exe_dir, const char *home, char *log, size_t n) {
+    if (p->portable) {
+        _mkdir(p->log_dir);
+        snprintf(log, n, "%s/albw.log", p->log_dir);
+        if (log_to(log)) log[0] = 0;
+        return;
+    }
+    snprintf(log, n, "%s/albw.log", exe_dir);
+    if (!log_to(log)) return;
+    char dir[ALBW_PATH_MAX];
+    snprintf(dir, sizeof dir, "%s/.local", home); _mkdir(dir);
+    snprintf(dir, sizeof dir, "%s/.local/share", home); _mkdir(dir);
+    snprintf(dir, sizeof dir, "%s/.local/share/albw-port", home); _mkdir(dir);
+    snprintf(log, n, "%s/albw.log", dir);
+    if (log_to(log)) log[0] = 0;
+}
+/* the remembered game file (rom_path) for reading, NULL when there is none. On an upgrade with XDG_CONFIG_HOME set,
+   the file an older loader kept in HOME/.config (p->rom_legacy) is moved to p->rom_cfg first, where fs.c reads and
+   forgets it (rom_forget); read in place when it cannot be moved (Codex review F4) */
+static FILE *rom_cfg_open(const WinDataPaths *p) {
+    FILE *f = fopen(p->rom_cfg, "r");
+    if (!f && *p->rom_cfg && *p->rom_legacy && GetFileAttributesA(p->rom_legacy) != INVALID_FILE_ATTRIBUTES) {
+        albw_win_upd_mkdirs(p->rom_cfg, 1);
+        f = MoveFileExA(p->rom_legacy, p->rom_cfg, 0) ? fopen(p->rom_cfg, "r") : fopen(p->rom_legacy, "r");
+    }
+    return f;
+}
+/* the game file chosen in the dialog, remembered in rom_path (its folders made: in portable mode inside the data
+   folder); 0, or -1 when it cannot be written */
+static int rom_cfg_write(const WinDataPaths *p, const char *line) {
+    if (!*p->rom_cfg) return -1;
+    albw_win_upd_mkdirs(p->rom_cfg, 1);
+    FILE *f = fopen(p->rom_cfg, "w");
+    if (!f) return -1;
+    int ok = fprintf(f, "%s\n", line) >= 0;
+    return fclose(f) == 0 && ok ? 0 : -1;
+}
+/* ALBW_LOADERFILES_BLOCK_END */
+
 static void pick_rom(void) {
     if (getenv("ALBW_ROM") && *getenv("ALBW_ROM")) return;
     char line[ALBW_PATH_MAX] = "";
-    const char *cfg = g_paths.rom_cfg;
-    FILE *f = fopen(cfg, "r");
-    if (!f && *cfg && *g_paths.rom_legacy && GetFileAttributesA(g_paths.rom_legacy) != INVALID_FILE_ATTRIBUTES) {
-        /* upgrade with XDG_CONFIG_HOME set: the older loader's file moves where fs.c reads and forgets it (rom_forget);
-           read in place when it cannot be moved */
-        albw_win_upd_mkdirs(cfg, 1);
-        f = MoveFileExA(g_paths.rom_legacy, cfg, 0) ? fopen(cfg, "r") : fopen(g_paths.rom_legacy, "r");
-    }
+    FILE *f = rom_cfg_open(&g_paths);
     if (f) { if (fgets(line, sizeof line, f)) line[strcspn(line, "\r\n")] = 0; fclose(f); }
     rom_path_resolve(line, sizeof line, rom_readable, rom_from_legacy);
     if (!*line || _access(line, 4)) {
@@ -2594,8 +2654,7 @@ static void pick_rom(void) {
         ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
         if (!GetOpenFileNameA(&ofn)) ExitProcess(0);
         slashes(line);
-        albw_win_upd_mkdirs(cfg, 1);   /* in portable mode inside the data folder (g_paths) */
-        if ((f = fopen(cfg, "w"))) { fprintf(f, "%s\n", line); fclose(f); }
+        rom_cfg_write(&g_paths, line);
     }
     static char env[ALBW_PATH_MAX + 16];
     snprintf(env, sizeof env, "ALBW_ROM=%s", line);
@@ -2648,20 +2707,6 @@ static int find_pack_dir(const char *dir, int depth, int *budget, char *out, siz
     dir_close(&fd);
     return found;
 }
-/* stderr into log, the previous run's log kept as log.1 (bug reports); 0, or -1 (stderr unchanged) when it cannot be
-   written */
-static int log_to(const char *log) {
-    char old[ALBW_PATH_MAX + 24];
-    snprintf(old, sizeof old, "%s.1", log);
-    const char *mode = "w";
-    if (GetFileAttributesA(log) != INVALID_FILE_ATTRIBUTES && !MoveFileExA(log, old, MOVEFILE_REPLACE_EXISTING))
-        mode = "a";   /* rotation failed: preserve the existing log instead of truncating it */
-    FILE *probe = fopen(log, mode);   /* a failed freopen would leave stderr closed */
-    if (!probe) return -1;
-    fclose(probe);
-    return freopen(log, mode, stderr) ? 0 : -1;
-}
-
 int main(int argc, char **argv) {
     argc = take_options(argc, argv);
     if (albw_win_module_path(NULL, g_exe_dir, sizeof g_exe_dir))
@@ -2752,13 +2797,7 @@ int main(int argc, char **argv) {
         g_paths.portable)   /* (installed: a user folder too long for rom_path only means no remembered game file) */
         fatal("The data folder's path is too long (ALBW_DATA_DIR or the albw-data folder).\n"
               "Move the game folder, or set ALBW_DATA_DIR, to a shorter path, for example C:\\Games\\ALBW.");
-    if (g_paths.portable) {
-        _mkdir(g_paths.base);
-        for (int i = 0; i < 3; i++) {
-            _mkdir(strchr(g_paths.env[i], '=') + 1);
-            _putenv(g_paths.env[i]);
-        }
-    }
+    win_data_apply(&g_paths);
     /* ALBW_VERSION from the VERSION file next to ALBW.exe, in console mode too (Esc > Support and the
        clipboard copy name it) */
     if (vb[0]) {
@@ -2775,22 +2814,7 @@ int main(int argc, char **argv) {
         }
     } else if (!getenv("ALBW_CONSOLE") && !GetConsoleWindow()) {
         char log[ALBW_PATH_MAX + 16] = "";
-        if (g_paths.portable) {   /* portable mode: in the data folder, as everything else (state/albw-port) */
-            _mkdir(g_paths.log_dir);
-            snprintf(log, sizeof log, "%s/albw.log", g_paths.log_dir);
-            if (log_to(log)) log[0] = 0;
-        } else {
-            /* the log goes next to ALBW.exe (easy to find and send); the user folder if that is not writable */
-            snprintf(log, sizeof log, "%s/albw.log", g_exe_dir);
-            if (log_to(log)) {
-                char dir[ALBW_PATH_MAX];
-                snprintf(dir, sizeof dir, "%s/.local", getenv("HOME")); _mkdir(dir);
-                snprintf(dir, sizeof dir, "%s/.local/share", getenv("HOME")); _mkdir(dir);
-                snprintf(dir, sizeof dir, "%s/.local/share/albw-port", getenv("HOME")); _mkdir(dir);
-                snprintf(log, sizeof log, "%s/albw.log", dir);
-                if (log_to(log)) log[0] = 0;
-            }
-        }
+        log_open(&g_paths, g_exe_dir, getenv("HOME"), log, sizeof log);
         snprintf(g_log_path, sizeof g_log_path, "%s", log);
         if (log[0]) {
             static char env_log[ALBW_PATH_MAX + 40];
