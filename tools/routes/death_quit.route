@@ -13,5 +13,9 @@ hash=record
 timeout=1200
 expect=^route: death at f=
 # at the title the game's player stands at (1000, 1000, 1000) with 13 hearts (observed 2026-12-20; the field
-# behind the title logo is course 0 scene 26 again, so the course line does not tell)
-expect=^route: f=\d+ pos 1000\.000 1000\.000 1000\.000$
+# behind the title logo is course 0 scene 26 again, so the course line does not tell). So, in order: Link in
+# the field (not at the title) before the game's own death action (Game Over: 0 hearts alone satisfies
+# waitdeath); after it, the last log block is the title with a living player, right before quit (other
+# game's other lines, perf ones, may come between)
+expect=^route: f=\d+ pos (?!1000\.000 1000\.000 1000\.000$)[-\d.]+ [-\d.]+ [-\d.]+$[\s\S]*^route: player death \(action 0x98
+expect=^route: player death \(action 0x98[\s\S]*^route: f=(\d+) pos 1000\.000 1000\.000 1000\.000$(?:\n(?!route: )[^\n]*)*\nroute: f=\1 hp [1-9]\d*/\d+ action [^\n]*$(?:\n(?!route: )[^\n]*)*\nroute: quit at f=

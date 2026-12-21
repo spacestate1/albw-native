@@ -240,6 +240,45 @@ class LogChecks(unittest.TestCase):
         self.assertTrue(any('1000.000' in p for p in rg.check_log(log, r, 0)), rg.check_log(log, r, 0))
         self.assertEqual(rg.check_log(log.replace('1000.000 1000.000 1000.000', '6.000 3.000 50.000'), r, 0), [])
 
+    DQ_GOOD = (GL_LINE + 'route: f=3201 course 0 scene 26 (file 27)\n'
+               'route: f=3201 pos 6.000 3.000 50.000\n'
+               'route: f=3201 hp 12/12 action 0\n'
+               'route: hp 0 (was 12/12) at f=3202\n'
+               'route: death at f=3203 hp 0/12 action 0\n'
+               'route: player death (action 0x98, hp 0/12) at f=3204\n'
+               'perf: t=200 fps=24\n'
+               'route: f=4961 course 0 scene 26 (file 27)\n'
+               'route: f=4961 pos 1000.000 1000.000 1000.000\n'
+               'route: f=4961 hp 52/52 action 0x90\n'
+               'route: quit at f=4962\n'
+               'interp-producer: final hash-summary lines=4962 read-failed=0 write-failed=0 unpresented=0 '
+               'status=COMPLETE\n')
+
+    def test_death_quit_needs_field_game_over_and_title_at_the_end(self):
+        # Codex review F4: the title expect matched the f=3200 log of a run that never left the title, and
+        # waitdeath took the injected 0 hearts without a death action: such a run must fail
+        r = rg.load_route('death_quit', ROOT)
+        self.assertEqual(rg.check_log(self.DQ_GOOD, r, 0), [])
+        bad = (GL_LINE + 'route: f=3200 pos 1000.000 1000.000 1000.000\n'
+               'route: hp 0 (was 52/52) at f=3201\n'
+               'route: death at f=3202 hp 0/52 action 0x90\n'
+               'route: f=5000 no player\n'
+               'interp-producer: final hash-summary lines=5001 read-failed=0 write-failed=0 unpresented=0 '
+               'status=COMPLETE\n'
+               'route: quit at f=5001\n')
+        self.assertTrue(rg.check_log(bad, r, 0))
+        # Game Over entered, but the run ends without a player (the title never came)
+        no_player = self.DQ_GOOD.replace('route: f=4961 pos 1000.000 1000.000 1000.000\n'
+                                         'route: f=4961 hp 52/52 action 0x90\n', 'route: f=4961 no player\n')
+        self.assertTrue(rg.check_log(no_player, r, 0))
+        # the title before the death, the field at the end
+        swapped = self.DQ_GOOD.replace('pos 6.000 3.000 50.000', 'pos X').replace(
+            'pos 1000.000 1000.000 1000.000', 'pos 6.000 3.000 50.000').replace('pos X', 'pos 1000.000 1000.000 1000.000')
+        self.assertTrue(rg.check_log(swapped, r, 0))
+        # no Game Over (no death action): 0 hearts alone is not a death
+        self.assertTrue(rg.check_log(self.DQ_GOOD.replace('route: player death (action 0x98, hp 0/12) at f=3204\n', ''),
+                                     r, 0))
+
     def test_judge_classes_without_hash_file_fails(self):
         with tempfile.TemporaryDirectory() as tree:
             os.makedirs(os.path.join(tree, 'tools', 'routes'))
