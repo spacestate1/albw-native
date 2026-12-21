@@ -84,7 +84,8 @@ with `./build.sh`.
    the file dialog on first start).
 3. Double-click `ALBW.exe` (or start with `ALBW.exe --rom path\to\game.3ds`).
 
-The Windows build is fully playable on Windows 10 / 11 hardware (releases up to v0.6.1 named the
+The Windows build is fully playable on Windows 10 version 1903 or later and Windows 11 (the minimum:
+older Windows 10 can pass a non-ASCII user or folder name to the game only if every character is in the system code page; releases up to v0.6.1 named the
 package `-experimental.zip`). It includes dual-motor
 controller rumble, HD texture-pack support, RecompLauncher metadata (`recomplauncher.json`), a
 one-click updater in `Esc > Support` ([Updates](#updates)), and a bundled Mesa software OpenGL fallback for systems
@@ -318,6 +319,9 @@ font and title artwork with your ROM in memory, European or American. No separat
 The 29 translated archives take precedence over loose files at those paths while Arabic is active.
 If the ROM does not match the supported archives, the port logs a warning and falls back to English.
 Use the same Arabic setting when loading a save state. Regular game saves can change languages.
+A player name in Arabic letters shows only while the game language is Arabic. In any other language,
+including the English the port falls back to (a ROM without Arabic support, or Arabic files that fail
+to load), the name appears blank. The save keeps it, and it shows again in Arabic.
 
 **Portuguese (Brazil)** and **Simplified Chinese** use fan translations that are not included: they are
 their makers' work, so you add the files yourself. Put them in the folder below, then choose the language
@@ -540,7 +544,7 @@ the pause menu and QoL features, Wayland + X11 automatic fallback, and Steam Dec
 overlay support. Android: the 32-bit APK in each release since v0.6.1; the ARM64 build is experimental and only on
 `master` (see [Android](#android)).
 
-Known problems: blank dungeon-map floor number labels (#75); fairy-revive blackout circle (#68);
+Known problems: a crash on Continue after a Game Over on Windows (#175); blank dungeon-map floor number labels (#75); fairy-revive blackout circle (#68);
 short splash sound effects (#63); miscellaneous minor visual bugs (#70); and PICA fog follow-ups
 (#74). Full details: [STATUS.md](STATUS.md) and [MISSING.md](MISSING.md).
 Please report what you find.
