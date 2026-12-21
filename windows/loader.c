@@ -1668,7 +1668,9 @@ static int nftw_walk(const char *path, void *cb, int level, int *skipped) {
 /* path itself (not what it points to) is a link (dir_is_link): 1; 0 when it is not; -1 when that cannot be told.
    Its own attributes and reparse tag through a handle to the entry (FILE_FLAG_OPEN_REPARSE_POINT), which needs no
    listing of the folder it is in: FindFirstFileW on its name fails in a folder that may not be listed, though the
-   link itself still lists its target (Codex review R1). */
+   link itself still lists its target (Codex review R1). A file system that does not know FileAttributeTagInfo (FAT,
+   exFAT, some network drivers) has its attributes read on the same handle instead: no reparse point there is no link;
+   a reparse point whose tag cannot be read could be one (-1) (Codex review S1). */
 static int path_is_link(const char *path) {
     WCHAR wp[ALBW_PATH_MAX];
     if (strpbrk(path, "*?") || MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, path, -1, wp, ALBW_PATH_MAX) <= 0)
@@ -1678,9 +1680,12 @@ static int path_is_link(const char *path) {
                            OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (h == INVALID_HANDLE_VALUE) return -1;
     FILE_ATTRIBUTE_TAG_INFO t;
-    BOOL ok = GetFileInformationByHandleEx(h, FileAttributeTagInfo, &t, sizeof t);
+    BY_HANDLE_FILE_INFORMATION bi;
+    int r = -1;
+    if (GetFileInformationByHandleEx(h, FileAttributeTagInfo, &t, sizeof t)) r = dir_is_link(t.FileAttributes, t.ReparseTag);
+    else if (GetFileInformationByHandle(h, &bi) && !(bi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) r = 0;
     CloseHandle(h);
-    return ok ? dir_is_link(t.FileAttributes, t.ReparseTag) : -1;
+    return r;
 }
 /* The top folder is a link (savedata made a junction by the user): reported once as FTW_SL at level 0 and not
    listed, as Linux nftw with FTW_PHYS reports a symbolic link it is given; listing it would list the target, and

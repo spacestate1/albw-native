@@ -7,7 +7,9 @@
  * open_linux (ALBW_OPEN_BLOCK): open(O_CREAT | O_EXCL) never follows a link at the name, a dangling symbolic link
  * included (GitHub #122: _open(_O_EXCL) followed it and created its target).
  * lx_nftw (ALBW_NFTW_BLOCK): a top folder that is a junction is reported as a link and not walked (Codex review F2), also
- * in a folder that may not be listed, and a top folder that cannot be looked at is not walked (Codex review R1).
+ * in a folder that may not be listed, and a top folder that cannot be looked at is not walked (Codex review R1); on a
+ * file system without FileAttributeTagInfo (simulated: probe_info_ex) a plain folder is still walked, a junction not
+ * (Codex review S1).
  * Folders named outside ASCII: HOME, USERPROFILE, APPDATA and LOCALAPPDATA are set for this process only (by
  * win_probe_test.sh, through WSLENV) to a folder ...\Zoë\データ (APPDATA and LOCALAPPDATA under it); all four must
  * arrive as UTF-8 (the manifest's code page). The loader's own code then writes under it: win_data_paths
@@ -38,7 +40,16 @@ uintptr_t call_elf(void *fn, int n, const uintptr_t *a) {
     return (uintptr_t)((int (*)(const char *, const void *, int, const int32_t *))fn)((const char *)a[0], (const void *)a[1],
                                                                                     (int)a[2], (const int32_t *)a[3]);
 }
+/* path_is_link's query of an entry's attributes and reparse tag, failing when g_no_tag_info is set as on a file
+   system that does not know FileAttributeTagInfo (FAT, exFAT and some network drivers: Codex review S1) */
+static int g_no_tag_info;
+static BOOL WINAPI probe_info_ex(HANDLE h, FILE_INFO_BY_HANDLE_CLASS c, LPVOID b, DWORD n) {
+    if (g_no_tag_info && c == FileAttributeTagInfo) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    return GetFileInformationByHandleEx(h, c, b, n);
+}
+#define GetFileInformationByHandleEx probe_info_ex
 #include "nftw_block.inc"   /* ALBW_DIRLIST_BLOCK, then ALBW_NFTW_BLOCK: lx_remove, nftw_walk, lx_nftw */
+#undef GetFileInformationByHandleEx
 
 #define L_RDONLY 0
 #define L_WRONLY 1
@@ -256,6 +267,31 @@ static void t_nftw_unlisted(void) {
     RemoveDirectoryA(at("ulocked"));
 }
 
+/* on a file system that does not know FileAttributeTagInfo, a plain folder is still told from a link by its
+   attributes and walked (the format works on a FAT or exFAT drive); a junction, whose reparse tag cannot be read
+   there, is not walked (Codex review S1) */
+static void t_nftw_no_tag_info(void) {
+    check(CreateDirectoryA(at("ftarget"), NULL), "make a folder");
+    put_file(at("ftarget\\keep.txt"));
+    int junc = make_junction(at("fjunc"), at("ftarget"));
+    check(junc, "make a junction");
+    g_no_tag_info = 1;
+    check(path_is_link(at("ftarget")) == 0, "no FileAttributeTagInfo: a plain folder is no link");
+    if (junc) {
+        g_walk_calls = 0;
+        int r = lx_nftw(at("fjunc"), (void *)count_cb, 16, 0);
+        check(r == -1 && g_walk_calls == 0 && exists(at("ftarget\\keep.txt")),
+              "no FileAttributeTagInfo: a junction is not walked, the target's file survives");
+    }
+    g_top_type = -1;
+    lx_nftw(at("ftarget"), (void *)wipe_cb, 16, 0);
+    check(g_top_type == 5 && !exists(at("ftarget\\keep.txt")), "no FileAttributeTagInfo: nftw on a plain folder deletes its file");
+    g_no_tag_info = 0;
+    if (junc) RemoveDirectoryA(at("fjunc"));
+    DeleteFileA(at("ftarget\\keep.txt"));
+    RemoveDirectoryA(at("ftarget"));
+}
+
 #define ZOE "Zo\xc3\xab"                                   /* Zoë */
 #define DATA "\xe3\x83\x87\xe3\x83\xbc\xe3\x82\xbf"           /* データ */
 #define GAME "\xe3\x82\xb2\xe3\x83\xbc\xe3\x83\xa0"             /* ゲーム */
@@ -421,6 +457,7 @@ int main(int argc, char **argv) {
     t_open_excl();
     t_nftw_link();
     t_nftw_unlisted();
+    t_nftw_no_tag_info();
     t_nonascii();
     printf("win_probe: %s\n", fails ? "FAILED" : "ok");
     return fails != 0;
