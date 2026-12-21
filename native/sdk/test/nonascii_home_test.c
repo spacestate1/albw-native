@@ -7,7 +7,8 @@
  * Covers runtime/entry.c albw_portable_dirs (cut out of entry.c, as for state_dir_test), the save folder, a
  * format, the saves' backup at start and at a commit (sdk/fs.c, sdk/save_guard.h), the save-state folder
  * (runtime/state_dir.h) and layout.cfg (platform/layout.c). No ROM needed. It formats and writes saves: unless HOME
- * is <T>/Zoë/データ and the save folder and layout.cfg are under <T>, it ends (1) before writing anything. */
+ * is <T>/Zoë/データ, no APPIMAGE, ALBW_DATA_DIR, ALBW_SAVE_DIR or XDG folder is set, and the save folder and
+ * layout.cfg are under <T>, it ends (1) before writing anything. */
 #define _GNU_SOURCE
 #include <assert.h>
 #include <dirent.h>
@@ -120,7 +121,11 @@ int main(int argc, char **argv) {
                getenv("HOME") ? getenv("HOME") : "(unset)", home);
         return 1;
     }
-    if (getenv("XDG_DATA_HOME") || getenv("XDG_CONFIG_HOME") || getenv("ALBW_SAVE_DIR") || getenv("ALBW_DATA_DIR")) {
+    /* nor anything that moves the folders elsewhere: APPIMAGE (set inside an AppImage's environment) makes portable
+       setup take the albw-data folder next to that AppImage, a folder of the user's, and albw_save_root makes its
+       folders and writes its test file there before the check below (Codex review R4) */
+    if (getenv("XDG_DATA_HOME") || getenv("XDG_CONFIG_HOME") || getenv("XDG_STATE_HOME") || getenv("ALBW_SAVE_DIR") ||
+        getenv("ALBW_DATA_DIR") || getenv("APPIMAGE")) {
         printf("nonascii_home_test: run with a fresh environment (env -i)\n");
         return 1;
     }

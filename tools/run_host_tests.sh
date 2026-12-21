@@ -1314,6 +1314,17 @@ suite_runtime_ss_compile() {
             env -i PATH=/usr/bin:/bin LANG=C HOME="$na/Zo"$'\xc3\xab'"/"$'\xe3\x83\x87\xe3\x83\xbc\xe3\x82\xbf' \
                 "$TMP/nonascii_home_$m" "$mode" "$na" 2>/dev/null || return 1
         done
+        # run by hand inside an AppImage's environment: APPIMAGE names a folder of the user's that holds albw-data,
+        # which portable setup would take as the data folder; the test ends before any folder is made in it
+        # (Codex review R4)
+        na="$TMP/nonascii_${m}_appimage"
+        rm -rf "$na"; mkdir -p "$na/Zo"$'\xc3\xab'"/"$'\xe3\x83\x87\xe3\x83\xbc\xe3\x82\xbf' "$na/user/albw-data" || return 1
+        if env -i PATH=/usr/bin:/bin LANG=C HOME="$na/Zo"$'\xc3\xab'"/"$'\xe3\x83\x87\xe3\x83\xbc\xe3\x82\xbf' \
+                APPIMAGE="$na/user/albw.AppImage" "$TMP/nonascii_home_$m" portable "$na" >/dev/null 2>&1 \
+                || [[ -n $(ls -A "$na/user/albw-data") ]]; then
+            echo "nonascii_home_test: with APPIMAGE set it ran, or made folders in the AppImage's albw-data" >&2
+            return 1
+        fi
         # --defsym aliases take their function's size, not the padding span (GitHub #79); a
         # misaligned typed access traps (the SYMS trailer is unaligned)
         clang "${cf[@]}" -Werror -fsanitize=alignment -fsanitize-trap=alignment \
