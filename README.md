@@ -353,11 +353,14 @@ Set `ALBW_ARABIC_TRACE=1` to log archive sizes, pane dimensions, wrap decisions 
 saves, save states, settings, screenshots, the game's own logs, the remembered ROM path
 (`albw-data/config/albw-port/rom_path`) and the launcher's log (`albw-data/state/albw-port/`: the AppImage's
 `last-run.log` and `report.txt` when it starts without a terminal, `ALBW.exe`'s `albw.log`, and `bug-reports/`)
-are kept in it. Or start with `ALBW_DATA_DIR=/any/folder`, which works the same way. Nothing else is written
-outside the folder, apart from temporary files the system deletes or that are made again on every start (a
+are kept in it. Or start with `ALBW_DATA_DIR=/any/folder`, which works the same way. The game writes nothing
+else outside the folder, apart from temporary files the system deletes or that are made again on every start (a
 temporary file while a file is read on Windows; the AppImage's fallback-library links in `$XDG_RUNTIME_DIR` or
-`/tmp`, and an update's request folder from `mktemp`). A ROM path remembered before you made the folder is not
-read from the old place: the game finds a ROM next to `ALBW.exe` or in its `roms\` folder again, or asks once.
+`/tmp`, and an update's request folder from `mktemp`) and an update, which replaces the game itself next to the
+folder and keeps the old version there ([Updates](#updates)). Other software keeps its own files as usual: the
+graphics driver its shader cache, Windows the file dialog's recent folders. A ROM path remembered before you
+made the folder is not read from the old place: `ALBW.exe` finds a ROM next to it or in its `roms\` folder
+again, or asks once; the AppImage asks once.
 
 Settings you give explicitly win over portable mode: an `ALBW_SAVE_DIR` that is already set keeps the
 saves (with `save-sets/` and `save-backup/` next to them) where it says, and `ALBW_STATE_DIR` keeps the

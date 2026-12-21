@@ -100,8 +100,8 @@ Command-line flags handled by `ALBW.exe` (and matching environment variables):
   `%USERPROFILE%\.config\albw-port\rom_path` (portable mode: `albw-data\config\albw-port\rom_path`).
 - **Saves, save states, settings, screenshots:** `%USERPROFILE%\.local\share\albw-port\` and
   `%USERPROFILE%\.config\albw-port\` (same layout as on Linux). Create an `albw-data\` folder next
-  to `ALBW.exe` (or set `ALBW_DATA_DIR`) for portable mode: then everything, `rom_path` and `albw.log`
-  included, is kept in that folder.
+  to `ALBW.exe` (or set `ALBW_DATA_DIR`) for portable mode: then everything the game keeps, `rom_path` and
+  `albw.log` included, is in that folder (an update still replaces the files next to `ALBW.exe`).
 - **Texture packs:** place a Citra/Azahar new-hash pack in `texture-pack\` next to `ALBW.exe` (or
   set `ALBW_TEXTURE_PACK`).
 - **RecompLauncher:** `recomplauncher.json` is shipped at the root of the zip.
