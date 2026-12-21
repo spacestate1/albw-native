@@ -1,10 +1,15 @@
 # Windows build
 
 `bash windows/build_windows.sh` (run on Linux after `./build.sh`) makes `build/windows-release/`
-and `build/ALBW-windows.zip`: a self-contained folder that runs on 64-bit and 32-bit Windows 10 / 11
-by double-clicking `ALBW.exe`. It needs the MinGW-w64 i686 toolchain, including
+and `build/ALBW-windows.zip`: a self-contained folder that runs on 64-bit and 32-bit Windows 10 version
+1903 or later and Windows 11 by double-clicking `ALBW.exe`. It needs the MinGW-w64 i686 toolchain, including
 `i686-w64-mingw32-windres` (binutils): `ALBW.exe` embeds `windows/albw.manifest` and a VERSIONINFO
 filled from `VERSION`, both compiled by `windows/resources.sh` into `build/win/albw_res.o`.
+
+**Requirements:** Windows 10 version 1903 or later, or Windows 11. Older Windows is not supported: the
+UTF-8 code page in the manifest (below) needs 1903, and without it names outside the system code page (a
+user folder such as `C:\Users\Zoë`) break. The loader keeps its fallbacks for a legacy code page (an older
+`rom_path`), but it is not rewritten to the wide (`W`) API for older Windows.
 
 **Status:** Fully playable on real Windows 10 / 11 hardware (NVIDIA and AMD GPUs verified). Release
 zips are named `ALBW-windows-v<version>.zip` (`-experimental.zip` up to v0.6.1; the one-click updater
@@ -117,7 +122,7 @@ Command-line flags handled by `ALBW.exe` (and matching environment variables):
 `windows/albw.manifest` sets one thing only: `activeCodePage` UTF-8. On Windows 10
 1903 and later every narrow (`A`) Win32 call and the C library then take and return UTF-8, as the game's
 Linux code and SDL3 expect, so a user name or folder outside the system code page works; older Windows
-ignores it. It has no `dpiAware` (SDL3 sets the window's DPI mode), no `requestedExecutionLevel` (it
+ignores it, which is why 1903 is the minimum supported version. It has no `dpiAware` (SDL3 sets the window's DPI mode), no `requestedExecutionLevel` (it
 would turn off the UAC file virtualization an install in `Program Files` relies on), no `supportedOS`
 (it changes what version checks report to SDL3.dll and Mesa; untested) and no `longPathAware`: with it
 (and `LongPathsEnabled` set), `GetTempPathA`, `GetTempPathW` and `GetTempPath2W` never return when `TMP` /

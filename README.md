@@ -86,7 +86,9 @@ with `./build.sh`.
 3. Double-click `ALBW.exe` (or start with `ALBW.exe --rom path\to\game.3ds`).
 
 The Windows build is fully playable on Windows 10 / 11 hardware (releases up to v0.6.1 named the
-package `-experimental.zip`). It includes dual-motor
+package `-experimental.zip`). It needs Windows 10 version 1903 or later, or Windows 11: older Windows is
+not supported, because file and folder names outside the system code page (a user name such as `Zoë`) break
+there. It includes dual-motor
 controller rumble, HD texture-pack support, RecompLauncher metadata (`recomplauncher.json`), a
 one-click updater in `Esc > Support` ([Updates](#updates)), and a bundled Mesa software OpenGL fallback for systems
 without an OpenGL 3.3 driver.

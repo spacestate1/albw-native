@@ -1,6 +1,8 @@
 A Link Between Worlds - native PC port (Windows)
 ================================================
 
+Needs Windows 10 version 1903 or later, or Windows 11.
+
 You need your own decrypted dump of the European or the American (USA) release. No game data
 is included. The European file:
 
@@ -28,7 +30,8 @@ Saves and save states live in %USERPROFILE%\.local\share\albw-port\ (saves: save
 automatic copies in save\backup\; save states: states\ for the European ROM, states-usa\ for the
 American one). Settings live in %USERPROFILE%\.config\albw-port\ (layout.cfg, input.cfg).
 The game's log is albw.log, next to ALBW.exe (or in %USERPROFILE%\.local\share\albw-port\ if
-this folder cannot be written) - attach it when reporting a problem.
+this folder cannot be written; in portable mode in albw-data\state\albw-port\) - attach it when
+reporting a problem.
 
 Controls: keyboard or any controller (Xbox, PlayStation, Switch Pro ...).
 Esc opens the menu (controls, screen layout, save states, reset).
@@ -87,5 +90,5 @@ if you no longer want them:
                                            shaders (programs.cache, programs.bin), update.cache
 Deleting the save folder deletes your saves for good: copy it somewhere first if you may play again.
 The game never changes or deletes your .3ds file (but deleting this folder deletes one kept in it).
-With an albw-data folder next to ALBW.exe (portable mode), the first two folders are inside it
-instead, except rom_path.
+With an albw-data folder next to ALBW.exe (portable mode), these folders are inside it instead,
+rom_path included, and albw.log is in albw-data\state\albw-port\.
