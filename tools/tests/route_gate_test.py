@@ -1,0 +1,449 @@
+#!/usr/bin/env python3
+"""tools/route_gate.py and tools/save_compare.py on synthetic files: route files, outcome-class verdicts,
+log checks, the save-state stress verdict, the isolated environment, the game-save compare and its CRC
+patcher. Standard library only; no ROM, no build, no game run (the real runs are WSL-only:
+tools/route_gate.sh check)."""
+import hashlib
+import os
+import struct
+import sys
+import tempfile
+import unittest
+import zlib
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(ROOT, 'tools'))
+sys.dont_write_bytecode = True
+
+import route_gate as rg  # noqa: E402
+import save_compare as sc  # noqa: E402
+
+
+def md10(data):
+    return hashlib.md5(data).hexdigest()[:10]
+
+
+def hash_file(n, branch_at=None, tag='b'):
+    """n hash lines; from line branch_at on (1-based) the lines carry another tag (a timing class)"""
+    out = []
+    for i in range(1, n + 1):
+        t = tag if branch_at is not None and i >= branch_at else 'a'
+        out.append(f'{i} {t}{i:08x} {i:08x}\n')
+    return ''.join(out).encode()
+
+
+PREFIX = 2667
+A = hash_file(7001)
+B = hash_file(7001, 2668, 'b')
+C = hash_file(7001, 2669, 'c')
+BLOCK = rg.ClassBlock(renderer='Mesa | llvmpipe', prefix_lines=PREFIX, prefix_md5=md10(b''.join(A.splitlines(True)[:PREFIX])),
+                      classes=[rg.Cls('A', 7001, md10(A), '-'), rg.Cls('B', 7001, md10(B), '2668')])
+GL_LINE = 'GL: Mesa | llvmpipe (LLVM 20.1.2, 256 bits) | 4.5 (Core Profile) Mesa 25.2.8-0ubuntu1 (context 4.5)\n'
+GOOD_LOG = (GL_LINE + 'route: f=7000 course 0 scene 26 (file 27)\n'
+            'interp-producer: hash-summary lines=7001 read-failed=0 write-failed=0 unpresented=0 status=COMPLETE\n'
+            'route: quit at f=7000\n')
+
+
+class RouteFiles(unittest.TestCase):
+    def test_parse_basic(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, 'tools', 'overnight'))
+            with open(os.path.join(d, 'tools', 'overnight', 'p.txt'), 'w') as f:
+                f.write('1:A,2:B,3:START,4:X\n')
+            r = rg.parse_route('# comment\npress=@tools/overnight/p.txt:3\nroute=at 10;log\nroute=quit\n'
+                               'expect=^route: quit at f=\\d+$\nforbid=route: blocked\nhash=classes\nlines=7001\n'
+                               'env=ALBW_SS_AT=5600:save:1\nfrom=vane\nsave=unchanged\ntimeout=900\n'
+                               'save_patch=0xC3=1 0xDA=1\nexperimental=1\n', name='x', root=d)
+        self.assertEqual(r.press, '1:A,2:B,3:START')
+        self.assertEqual(r.route, 'at 10;log;quit')
+        self.assertEqual(r.hash, 'classes')
+        self.assertEqual(r.lines, 7001)
+        self.assertEqual(r.env, {'ALBW_SS_AT': '5600:save:1'})
+        self.assertEqual(r.from_route, 'vane')
+        self.assertEqual(r.save, 'unchanged')
+        self.assertEqual(r.timeout, 900)
+        self.assertEqual(r.save_patch, {0xC3: 1, 0xDA: 1})
+        self.assertTrue(r.experimental)
+        self.assertTrue(any(p.search('route: quit at f=12') for p in r.expect))
+        self.assertTrue(any(p.search('route: blocked goto 1 2') for p in r.forbid))
+
+    def test_unknown_key_and_bad_values_refused(self):
+        for bad in ('colour=red\n', 'hash=maybe\n', 'save=sometimes\n', 'lines=many\n', 'expect=(\n',
+                    'save_patch=0xC3\n', 'noequals\n', 'check=other\n'):
+            with self.assertRaises(rg.RouteError, msg=bad):
+                rg.parse_route(bad, name='bad', root=ROOT)
+
+    def test_hash_classes_needs_lines(self):
+        with self.assertRaises(rg.RouteError):
+            rg.parse_route('route=quit\nhash=classes\n', name='x', root=ROOT)
+
+    def test_committed_routes_parse(self):
+        names = rg.list_routes(ROOT)
+        for need in ('r7000', 'vane', 'ss', 'ssfresh', 'death', 'ssstress'):
+            self.assertIn(need, names)
+        for n in names:
+            r = rg.load_route(n, ROOT)
+            self.assertTrue(r.route.rstrip().endswith('quit'), n)
+            if r.hash == 'classes':
+                blocks = rg.load_classes(n, ROOT)
+                self.assertTrue(blocks, n)
+                for b in blocks.values():
+                    self.assertTrue(all(c.lines == r.lines for c in b.classes), n)
+            if r.save == 'compare':
+                rg.load_save_expect(n, ROOT)   # parses
+
+    def test_sets(self):
+        self.assertEqual(rg.expand_targets(['quick'], ROOT), ['r7000'])
+        self.assertEqual(rg.expand_targets([], ROOT), ['vane'])
+        allr = rg.expand_targets(['all'], ROOT)
+        self.assertIn('vane', allr)
+        self.assertNotIn('death_fairy', allr)   # experimental routes stay out of "all"
+        with self.assertRaises(rg.RouteError):
+            rg.expand_targets(['nosuchroute'], ROOT)
+
+
+class Classes(unittest.TestCase):
+    def test_classes_roundtrip(self):
+        text = rg.format_classes({BLOCK.renderer: BLOCK})
+        got = rg.parse_classes(text)
+        self.assertEqual(got[BLOCK.renderer].prefix_md5, BLOCK.prefix_md5)
+        self.assertEqual([c.name for c in got[BLOCK.renderer].classes], ['A', 'B'])
+
+    def test_listed_class_passes(self):
+        v = rg.classify(A, BLOCK, 7001)
+        self.assertEqual((v.status, v.cls), ('PASS', 'A'))
+        v = rg.classify(B, BLOCK, 7001)
+        self.assertEqual((v.status, v.cls), ('PASS', 'B'))
+
+    def test_prefix_change_fails(self):
+        lines = A.splitlines(True)
+        lines[100] = b'101 deadbeef 0\n'
+        v = rg.classify(b''.join(lines), BLOCK, 7001)
+        self.assertEqual(v.status, 'FAIL')
+        self.assertIn('prefix', v.why)
+
+    def test_unlisted_class_undecided(self):
+        v = rg.classify(C, BLOCK, 7001)
+        self.assertEqual(v.status, 'UNDECIDED')
+        self.assertEqual(v.fp, md10(C))
+
+    def test_wrong_line_count_fails(self):
+        v = rg.classify(A[:-len(A.splitlines(True)[-1])], BLOCK, 7001)
+        self.assertEqual(v.status, 'FAIL')
+        self.assertIn('lines', v.why)
+
+    def test_first_diff_hint(self):
+        self.assertEqual(rg.first_diff(A, B), 2668)
+        self.assertEqual(rg.first_diff(A, A), None)
+
+    def test_renderer_key(self):
+        self.assertEqual(rg.renderer_key(GOOD_LOG), 'Mesa | llvmpipe')
+        self.assertIsNone(rg.renderer_key('no gl here\n'))
+
+    def test_route_decision(self):
+        P, F, U = 'PASS', 'FAIL', 'UNDECIDED'
+        self.assertEqual(rg.route_decision([P]), P)
+        self.assertEqual(rg.route_decision([U, P]), P)   # a rerun landed in a listed class
+        self.assertEqual(rg.route_decision([U, U]), U)
+        self.assertEqual(rg.route_decision([P, F]), F)   # a crash in any run fails the route
+        self.assertEqual(rg.route_decision([F, P]), F)
+        self.assertEqual(rg.route_decision([]), 'SETUP')
+        self.assertEqual(rg.exit_code(['PASS', 'PASS']), 0)
+        self.assertEqual(rg.exit_code(['PASS', 'FAIL']), 1)
+        self.assertEqual(rg.exit_code(['PASS', 'UNDECIDED']), 3)
+        self.assertEqual(rg.exit_code(['PASS', 'SETUP']), 2)
+        self.assertEqual(rg.exit_code(['FAIL', 'SETUP']), 1)
+
+    def test_strict_pairs(self):
+        # baseline / variant pairs: strict needs one same-class pair with identical hash files
+        self.assertTrue(rg.strict_pair_ok([('A', A), ('B', B)], [('A', A)]))
+        self.assertFalse(rg.strict_pair_ok([('B', B)], [('A', A)]))
+        lines = A.splitlines(True)
+        lines[5000] = b'5001 00 00\n'   # same class letter by a fluke is not identity
+        self.assertFalse(rg.strict_pair_ok([('A', A)], [('A', b''.join(lines))]))
+
+    def test_accept_and_rebaseline(self):
+        blocks = {BLOCK.renderer: BLOCK}
+        out = rg.accept_class(blocks, BLOCK.renderer, 'E', C, 7001)
+        b = out[BLOCK.renderer]
+        self.assertEqual([c.name for c in b.classes], ['A', 'B', 'E'])
+        self.assertEqual(b.classes[-1].md5, md10(C))
+        self.assertEqual(b.classes[-1].first_diff, '2669')   # against the previous listed class (B)
+        with self.assertRaises(rg.RouteError):   # a prefix mismatch is never accepted as a class
+            lines = C.splitlines(True)
+            lines[3] = b'x\n'
+            rg.accept_class(blocks, BLOCK.renderer, 'F', b''.join(lines), 7001)
+        with self.assertRaises(rg.RouteError):   # a name in use
+            rg.accept_class(blocks, BLOCK.renderer, 'A', C, 7001)
+        nb = rg.rebaseline({BLOCK.renderer: BLOCK}, 'New | gpu', [A, B, A], 7001, PREFIX)
+        self.assertIn('New | gpu', nb)
+        self.assertIn(BLOCK.renderer, nb)   # other renderers' blocks are kept
+        self.assertEqual([c.name for c in nb['New | gpu'].classes], ['A', 'B'])
+        with self.assertRaises(rg.RouteError):   # runs that disagree before the branch point
+            lines = B.splitlines(True)
+            lines[10] = b'x\n'
+            rg.rebaseline({}, 'New | gpu', [A, b''.join(lines)], 7001, PREFIX)
+
+
+class LogChecks(unittest.TestCase):
+    def route(self, extra=''):
+        return rg.parse_route('route=at 7000;quit\nhash=classes\nlines=7001\n' + extra, name='t', root=ROOT)
+
+    def test_good_log(self):
+        self.assertEqual(rg.check_log(GOOD_LOG, self.route(), 0), [])
+
+    def test_default_forbids(self):
+        for bad in ('\n==== ALBW crash: SIGSEGV\n', 'route: FAILED goto 1 2 at f=9\n',
+                    "route: unknown step 'jump', route stopped\n", 'interp-hash-fail: submission 9: x\n',
+                    'stub func_00123456 called\n', 'savestate: Save state 1 failed: compression\n',
+                    'savestate: Cannot load state 1: not a state file\n', 'savestate: Cannot save state 1 now: x\n'):
+            probs = rg.check_log(GOOD_LOG + bad, self.route(), 0)
+            self.assertTrue(probs, bad)
+
+    def test_blocked_only_where_forbidden(self):
+        log = GOOD_LOG + 'route: blocked goto 1 2 at f=9 pos 0 0 0\n'
+        self.assertEqual(rg.check_log(log, self.route(), 0), [])
+        self.assertTrue(rg.check_log(log, self.route('forbid=^route: blocked\n'), 0))
+
+    def test_exit_quit_expect_summary(self):
+        self.assertTrue(rg.check_log(GOOD_LOG, self.route(), 1))   # exit status
+        self.assertTrue(rg.check_log(GOOD_LOG.replace('route: quit at f=7000\n', ''), self.route(), 0))
+        self.assertTrue(rg.check_log(GOOD_LOG, self.route('expect=^route: reached\n'), 0))
+        self.assertTrue(rg.check_log(GOOD_LOG.replace('status=COMPLETE', 'status=INCOMPLETE'), self.route(), 0))
+        self.assertTrue(rg.check_log(GOOD_LOG.replace('lines=7001', 'lines=7000'), self.route(), 0))
+        self.assertTrue(rg.check_log(GOOD_LOG.replace('interp-producer', 'other'), self.route(), 0))
+        off = rg.parse_route('route=quit\nhash=off\n', name='t', root=ROOT)
+        self.assertEqual(rg.check_log('route: quit at f=5\n', off, 0), [])
+
+    def test_crash_log_tail(self):
+        log = GOOD_LOG + '\n==== ALBW crash: SIGSEGV at 0x1234\n#0 func_00100000\n#1 func_00100004\n'
+        self.assertIn('#0 func_00100000', rg.crash_excerpt(log))
+        self.assertEqual(rg.crash_excerpt(GOOD_LOG), '')
+
+
+class StressVerdict(unittest.TestCase):
+    P = dict(saves=31, loads=1, vm_growth_mb=64, fd_growth=8)
+
+    def log(self, saves=31, loads=1):
+        return ''.join('savestate: Saved state 1 (40 MB)\n' for _ in range(saves)) + \
+            ''.join('savestate: Loaded state 1\n' for _ in range(loads))
+
+    def samples(self, n=31, vm_step=0, fd_step=0):
+        return [rg.Sample(vm_kb=900000 + i * vm_step, rss_kb=500000, fds=40 + i * fd_step) for i in range(n)]
+
+    def test_pass(self):
+        self.assertEqual(rg.stress_verdict(self.log(), self.samples(), ['slot1.state', 'slot1.state.png'], self.P), [])
+
+    def test_missing_save(self):
+        self.assertTrue(rg.stress_verdict(self.log(30), self.samples(30), ['slot1.state'], self.P))
+
+    def test_missing_load(self):
+        self.assertTrue(rg.stress_verdict(self.log(31, 0), self.samples(), ['slot1.state'], self.P))
+
+    def test_growth(self):
+        self.assertTrue(rg.stress_verdict(self.log(), self.samples(vm_step=4096), ['slot1.state'], self.P))
+        self.assertTrue(rg.stress_verdict(self.log(), self.samples(fd_step=1), ['slot1.state'], self.P))
+        # growth is measured from the second save (the first one allocates the buffers)
+        s = self.samples()
+        s[0] = rg.Sample(vm_kb=100, rss_kb=1, fds=3)
+        self.assertEqual(rg.stress_verdict(self.log(), s, ['slot1.state'], self.P), [])
+
+    def test_leftover_tmp_and_missing_samples(self):
+        self.assertTrue(rg.stress_verdict(self.log(), self.samples(), ['slot1.state', 'slot1.state.tmp.12.3'], self.P))
+        self.assertTrue(rg.stress_verdict(self.log(), self.samples(), [], self.P))
+        self.assertTrue(rg.stress_verdict(self.log(), self.samples(3), ['slot1.state'], self.P))
+
+    def test_proc_status_parse(self):
+        s = rg.parse_proc_status('Name:\talbw\nVmPeak:\t 1200 kB\nVmSize:\t 1100 kB\nVmRSS:\t 700 kB\n', 9)
+        self.assertEqual((s.vm_kb, s.rss_kb, s.fds), (1100, 700, 9))
+
+
+class Isolation(unittest.TestCase):
+    def test_env(self):
+        os.environ['ALBW_SECRET_CALLER_VAR'] = 'leak'
+        with tempfile.TemporaryDirectory() as d:
+            env = rg.build_env(d, rom='/r/eu.3ds', tree='/t', extra={'ALBW_SS_AT': '1:save:1'},
+                               hash_file=os.path.join(d, 'hash.txt'), shots='10,20')
+        self.assertNotIn('ALBW_SECRET_CALLER_VAR', env)
+        for k in ('HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'XDG_RUNTIME_DIR',
+                  'ALBW_DATA_DIR', 'ALBW_SAVE_DIR', 'ALBW_STATE_DIR', 'ALBW_LAYOUT_CFG', 'ALBW_PROGRAM_CACHE',
+                  'ALBW_PROGRAM_BIN', 'ALBW_TEXTURE_PACK', 'ALBW_SHOT_DIR'):
+            self.assertTrue(env[k].startswith(d), k)
+        self.assertEqual(env['ALBW_ROM'], '/r/eu.3ds')
+        self.assertEqual(env['SDL_VIDEO_DRIVER'], 'offscreen')
+        self.assertEqual(env['ALBW_SPEED'], '0')
+        self.assertEqual(env['ALBW_SS_AT'], '1:save:1')
+        self.assertEqual(env['ALBW_SHOT'], '10,20')
+        self.assertIn('ALBW_INTERP_HASH', env)
+        del os.environ['ALBW_SECRET_CALLER_VAR']
+
+    def test_extra_env_cannot_break_isolation(self):
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(rg.RouteError):
+                rg.build_env(d, rom='/r', tree='/t', extra={'HOME': '/root'}, hash_file=None, shots=None)
+            with self.assertRaises(rg.RouteError):
+                rg.build_env(d, rom='/r', tree='/t', extra={'ALBW_SAVE_DIR': '/root/x'}, hash_file=None, shots=None)
+
+    def test_rom_lookup(self):
+        with tempfile.TemporaryDirectory() as d:
+            rom = os.path.join(d, 'eu.3ds')
+            open(rom, 'wb').close()
+            cfg = os.path.join(d, 'cfg')
+            os.makedirs(os.path.join(cfg, 'albw-port'))
+            with open(os.path.join(cfg, 'albw-port', 'rom_path'), 'w') as f:
+                f.write(rom + '\n')
+            self.assertEqual(rg.find_rom({'ALBW_ROM': rom}), rom)
+            self.assertEqual(rg.find_rom({'XDG_CONFIG_HOME': cfg}), rom)
+            self.assertIsNone(rg.find_rom({'XDG_CONFIG_HOME': os.path.join(d, 'none'), 'HOME': d}))
+            self.assertIsNone(rg.find_rom({'ALBW_ROM': os.path.join(d, 'missing.3ds')}))
+
+    def test_refusals_exit_2(self):
+        self.assertEqual(rg.main(['check', 'r7000'], platform='win32'), 2)
+        with tempfile.TemporaryDirectory() as d:
+            env = {'HOME': d, 'XDG_CONFIG_HOME': d}
+            self.assertEqual(rg.main(['check', 'r7000', '--bin', os.path.join(d, 'nobin')], platform='linux',
+                                     environ=env), 2)
+
+
+# ---------------------------------------------------------------- save_compare
+
+def make_save(event=b'\x02\x22', slot_id=0x1234, hearts=(12, 12)):
+    b = bytearray(0x1604)
+    b[0x0C:0x0C + 5] = b'house'
+    b[0x40:0x42] = event
+    b[0xC0], b[0xC1] = hearts
+    b[0xE7] = 2
+    struct.pack_into('<H', b, 0x260, slot_id)
+    b[0x1600] = 1
+    sc.fix_crcs(b, 'save')
+    return b
+
+
+def make_common():
+    b = bytearray(0x200)
+    b[0] = 1
+    sc.fix_crcs(b, 'common')
+    return b
+
+
+def write_dir(d, saves=None, common=None, latest=True, fmt='format v1\n'):
+    saves = saves or [make_save(slot_id=0x100 + i) for i in range(3)]
+    common = common or make_common()
+    for sub in (['savedata'] + (['backup/latest'] if latest else [])):
+        os.makedirs(os.path.join(d, sub), exist_ok=True)
+        for i, s in enumerate(saves):
+            with open(os.path.join(d, sub, f'Save_{i}.bin'), 'wb') as f:
+                f.write(s)
+        with open(os.path.join(d, sub, 'SaveCommon.bin'), 'wb') as f:
+            f.write(common)
+    with open(os.path.join(d, 'savedata.format'), 'w') as f:
+        f.write(fmt)
+    os.makedirs(os.path.join(d, 'sharedext', '00000000_f000000b'), exist_ok=True)
+    with open(os.path.join(d, 'sharedext', '00000000_f000000b', 'gamecoin.dat'), 'wb') as f:
+        f.write(os.urandom(20))
+
+
+class SaveCompare(unittest.TestCase):
+    def setUp(self):
+        self.t = tempfile.TemporaryDirectory()
+        self.ref = os.path.join(self.t.name, 'ref')
+        self.new = os.path.join(self.t.name, 'new')
+
+    def tearDown(self):
+        self.t.cleanup()
+
+    def test_valid_and_equal_under_mask(self):
+        write_dir(self.ref)
+        write_dir(self.new, saves=[make_save(slot_id=0x9999 + i) for i in range(3)])   # only 0x260 + CRC differ
+        self.assertEqual(sc.validate_dir(self.new), [])
+        self.assertEqual(sc.compare_dirs(self.ref, self.new), [])
+        self.assertEqual(sc.masked_md5(os.path.join(self.ref, 'savedata', 'Save_0.bin')),
+                         sc.masked_md5(os.path.join(self.new, 'savedata', 'Save_0.bin')))
+
+    def test_event_flag_named(self):
+        write_dir(self.ref)
+        write_dir(self.new, saves=[make_save(event=b'\x02\x23')] + [make_save() for _ in range(2)])
+        diffs = sc.compare_dirs(self.ref, self.new)
+        self.assertTrue(diffs)
+        text = '\n'.join(diffs)
+        self.assertIn('Save_0.bin', text)
+        self.assertIn('event flag bit 8', text)   # 0x41 bit 0 -> saved bit 8
+
+    def test_field_names(self):
+        self.assertIn('hearts', sc.name_offset(0xC0))
+        self.assertIn('rupees', sc.name_offset(0x18E))
+        self.assertIn('course 0', sc.name_offset(0x560))
+        self.assertIn('shared', sc.name_offset(0x560 + 0x20))
+        self.assertIn('bottle', sc.name_offset(0xC3))
+        self.assertIn('course id', sc.name_offset(0x00))
+        self.assertIn('area key', sc.name_offset(0x0C))
+        self.assertIn('event flag bit 0', sc.name_offset(0x40))
+
+    def test_bad_crc_size_latest(self):
+        write_dir(self.new)
+        p = os.path.join(self.new, 'savedata', 'Save_1.bin')
+        b = bytearray(open(p, 'rb').read())
+        b[0x50] ^= 1   # block 1 changed, CRC not
+        open(p, 'wb').write(b)
+        probs = '\n'.join(sc.validate_dir(self.new))
+        self.assertIn('Save_1.bin', probs)
+        self.assertIn('0xDFC', probs)
+        self.assertIn('backup/latest', probs)   # latest no longer equals savedata
+        open(p, 'wb').write(b[:100])
+        self.assertIn('size', '\n'.join(sc.validate_dir(self.new)))
+
+    def test_block_crcs(self):
+        b = make_save()
+        for off, crc_at in ((0x0F00, 0x13FC), (0x1500, 0x15FC)):
+            x = bytearray(b)
+            x[off] ^= 1
+            self.assertIn(f'{crc_at:#06X}'.replace('0X', '0x'), '\n'.join(sc.crc_problems(x, 'save', 'S')))
+        c = make_common()
+        c[3] ^= 1
+        self.assertTrue(sc.crc_problems(c, 'common', 'C'))
+        self.assertEqual(sc.crc_problems(make_save(), 'save', 'S'), [])
+
+    def test_gamecoin_ignored_format_compared(self):
+        write_dir(self.ref)
+        write_dir(self.new)   # random gamecoin bytes in both
+        self.assertEqual(sc.compare_dirs(self.ref, self.new), [])
+        write_dir(self.new, fmt='format v2\n')
+        self.assertTrue(sc.compare_dirs(self.ref, self.new))
+
+    def test_missing_file(self):
+        write_dir(self.ref)
+        write_dir(self.new)
+        os.remove(os.path.join(self.new, 'savedata', 'Save_2.bin'))
+        self.assertTrue(sc.compare_dirs(self.ref, self.new))
+
+    def test_patch_fixes_crcs(self):
+        write_dir(self.new)
+        sc.patch_dir(self.new, {0xC3: 1, 0xDA: 1}, slots=[0])
+        self.assertEqual(sc.validate_dir(self.new), [])
+        b = open(os.path.join(self.new, 'savedata', 'Save_0.bin'), 'rb').read()
+        self.assertEqual((b[0xC3], b[0xDA]), (1, 1))
+        b1 = open(os.path.join(self.new, 'savedata', 'Save_1.bin'), 'rb').read()
+        self.assertEqual(b1[0xC3], 0)
+        with self.assertRaises(ValueError):   # outside block 1: refused (other CRCs not covered by tests)
+            sc.patch_dir(self.new, {0x1600: 0}, slots=[0])
+
+    def test_expect_file(self):
+        write_dir(self.ref)
+        text = sc.make_expect(self.ref)
+        exp = sc.parse_expect(text)
+        self.assertEqual(sc.check_expect(exp, self.ref), [])
+        write_dir(self.new, saves=[make_save(hearts=(8, 12))] + [make_save() for _ in range(2)])
+        probs = '\n'.join(sc.check_expect(exp, self.new))
+        self.assertIn('Save_0.bin', probs)
+        self.assertIn('hearts', probs)
+
+    def test_cli(self):
+        write_dir(self.ref)
+        write_dir(self.new)
+        self.assertEqual(sc.main([self.ref, self.new]), 0)
+        write_dir(self.new, saves=[make_save(event=b'\xff\xff')] + [make_save() for _ in range(2)])
+        self.assertEqual(sc.main([self.ref, self.new]), 1)
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=1)
