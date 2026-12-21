@@ -6,7 +6,8 @@
  *                                      left exactly as it was
  * Covers runtime/entry.c albw_portable_dirs (cut out of entry.c, as for state_dir_test), the save folder, a
  * format, the saves' backup at start and at a commit (sdk/fs.c, sdk/save_guard.h), the save-state folder
- * (runtime/state_dir.h) and layout.cfg (platform/layout.c). No ROM needed. */
+ * (runtime/state_dir.h) and layout.cfg (platform/layout.c). No ROM needed. It formats and writes saves: unless HOME
+ * is <T>/Zoë/データ and the save folder and layout.cfg are under <T>, it ends (1) before writing anything. */
 #define _GNU_SOURCE
 #include <assert.h>
 #include <dirent.h>
@@ -72,6 +73,11 @@ static void make(SgFile *s, int f, uint8_t seed) {
     uint32_t c = sg_crc(s->b, sum);
     memcpy(s->b + sum, &c, 4);
 }
+/* path is under the folder T (a run by hand with the user's own HOME must never get as far as a write) */
+static int under(const char *path, const char *T) {
+    size_t n = strlen(T);
+    return !strncmp(path, T, n) && path[n] == '/';
+}
 static int same(const char *dir, int f, uint8_t seed) { SgFile a, b; make(&a, f, seed); sg_read(dir, f, &b); return b.st == SG_GOOD && !memcmp(a.b, b.b, a.n); }
 
 /* every file under T must be under one of the allowed folders */
@@ -107,7 +113,13 @@ int main(int argc, char **argv) {
     const char *T = argv[2];
     char home[1024], base[1200], want[1400], p[1400];
     snprintf(home, sizeof home, "%s/" ZOE "/" DATA, T);
-    expect("HOME (set for this child only)", getenv("HOME") ? getenv("HOME") : "(unset)", home);
+    /* a mismatch ends the test before anything is written: run by hand with the user's HOME, the format and the
+       saves below would replace the user's own saves and layout.cfg (Codex review F1) */
+    if (!getenv("HOME") || strcmp(getenv("HOME"), home)) {
+        printf("nonascii_home_test: HOME is \"%s\", expected \"%s\": run it as tools/run_host_tests.sh does (env -i)\n",
+               getenv("HOME") ? getenv("HOME") : "(unset)", home);
+        return 1;
+    }
     if (getenv("XDG_DATA_HOME") || getenv("XDG_CONFIG_HOME") || getenv("ALBW_SAVE_DIR") || getenv("ALBW_DATA_DIR")) {
         printf("nonascii_home_test: run with a fresh environment (env -i)\n");
         return 1;
@@ -136,7 +148,10 @@ int main(int argc, char **argv) {
 
     /* the save folder: a format, the saves, the backup at start (mount) and at a commit */
     const char *root = albw_save_root();
-    expect("save folder", root, want);
+    if (strcmp(root, want) || !under(root, T)) {   /* the format below must only ever touch the test's own folder */
+        printf("nonascii_home_test: save folder \"%s\", expected \"%s\": nothing written\n", root, want);
+        return 1;
+    }
     uint32_t h[2];
     assert(!func_003C9950(0, 4, 1, "", 1, 512, 1, 4, 3, 5, 1));
     char data[1500];
@@ -156,7 +171,10 @@ int main(int argc, char **argv) {
 
     /* layout.cfg: written (layout_save makes its folder) and read back */
     snprintf(want, sizeof want, portable ? "%s/config/albw-port/layout.cfg" : "%s/.config/albw-port/layout.cfg", base);
-    expect("layout.cfg", layout_default_path(), want);
+    if (strcmp(layout_default_path(), want) || !under(layout_default_path(), base)) {
+        printf("nonascii_home_test: layout.cfg \"%s\", expected \"%s\": not written\n", layout_default_path(), want);
+        return 1;
+    }
     LayoutConfig c, back;
     layout_defaults(&c);
     if (layout_save(&c, layout_default_path()) || layout_load(&back, layout_default_path())) {
