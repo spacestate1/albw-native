@@ -373,7 +373,9 @@ doing as one PR; not worth more until a route reaches a story point a bug depend
    no verdict: death, death_quit) or `off` (ssstress); `prefix=` per route (ssfresh: 0, it is
    deterministic and compared whole).
 5. **Isolation** adds the bundled SDL3 (`LD_LIBRARY_PATH=build/deps/sdl3-i686/lib`) and `--rom`, which
-   section 3's runs used; a route's `env=` cannot set a variable the isolation owns.
+   section 3's runs used; a route's `env=` cannot set a variable the isolation owns. Only a Linux ELF
+   binary is launched (`--bin` / `ALBW_GATE_BIN` naming a Windows `ALBW.exe` is refused: WSL interop would
+   run it without the isolated folders, on the signed-in user's profile), with `WSLENV` empty.
 6. **Reference store** default `${XDG_DATA_HOME:-~/.local/share}/albw-route-gate/`, a sibling of the
    game's `albw-port` folder, not inside it.
 7. **`--variant`** runs one baseline / variant pair by default (`--pairs N`); four concurrent llvmpipe

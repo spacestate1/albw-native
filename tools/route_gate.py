@@ -52,7 +52,7 @@ DEFAULT_FORBID = [r'==== ALBW crash', r'^route: FAILED', r'^route: unknown step'
 OWNED = {'PATH', 'HOME', 'USER', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME',
          'XDG_RUNTIME_DIR', 'ALBW_DATA_DIR', 'ALBW_ROM', 'ALBW_SAVE_DIR', 'ALBW_STATE_DIR', 'ALBW_LAYOUT_CFG',
          'ALBW_PROGRAM_CACHE', 'ALBW_PROGRAM_BIN', 'ALBW_TEXTURE_PACK', 'ALBW_SHOT_DIR', 'ALBW_INTERP_HASH',
-         'ALBW_PRESS', 'ALBW_ROUTE', 'ALBW_SHOT', 'LD_LIBRARY_PATH', 'LD_PRELOAD'}
+         'ALBW_PRESS', 'ALBW_ROUTE', 'ALBW_SHOT', 'LD_LIBRARY_PATH', 'LD_PRELOAD', 'WSLENV'}
 PASS, FAIL, UNDECIDED, SETUP = 'PASS', 'FAIL', 'UNDECIDED', 'SETUP'
 
 
@@ -519,7 +519,7 @@ def build_env(run, rom, tree, extra, hash_file, shots, press='', route=''):
            'ALBW_PROGRAM_CACHE': j('cache', 'prog'), 'ALBW_PROGRAM_BIN': j('cache', 'progbin'),
            'ALBW_TEXTURE_PACK': j('none'), 'ALBW_SHOT_DIR': j('shots'), 'ALBW_NO_UPDATE_CHECK': '1',
            'ALBW_NO_POPUP': '1', 'ALBW_AUDIO': '0', 'ALBW_PLAYER_NAME': 'Link', 'SDL_VIDEO_DRIVER': 'offscreen',
-           'LIBGL_ALWAYS_SOFTWARE': '1', 'ALBW_SPEED': '0', 'ALBW_RENDER_SCALE': '1'}
+           'LIBGL_ALWAYS_SOFTWARE': '1', 'ALBW_SPEED': '0', 'ALBW_RENDER_SCALE': '1', 'WSLENV': ''}
     sdl = os.path.join(tree, 'build', 'deps', 'sdl3-i686', 'lib')
     if os.path.isdir(sdl):
         env['LD_LIBRARY_PATH'] = sdl
@@ -533,6 +533,16 @@ def build_env(run, rom, tree, extra, hash_file, shots, press='', route=''):
         env['ALBW_ROUTE'] = route
     env.update(extra)
     return env
+
+
+def is_linux_elf(path):
+    """only an ELF file is launched: WSL interop runs a PE file (ALBW.exe) as a Windows process, which gets
+    none of the isolated variables (only WSLENV ones cross) and uses the signed-in user's profile"""
+    try:
+        with open(path, 'rb') as f:
+            return f.read(4) == b'\x7fELF'
+    except OSError:
+        return False
 
 
 def running_instances(binary):
@@ -989,6 +999,10 @@ def main(argv=None, platform=None, environ=None):
     rom = find_rom(environ)
     if not rom:
         print('route-gate: no ROM (set ALBW_ROM, or ~/.config/albw-port/rom_path)')
+        return 2
+    if not is_linux_elf(binary):
+        print(f'route-gate: {binary} is not a Linux ELF binary (a Windows ALBW.exe would run through WSL interop '
+              f'without the isolated folders): refused')
         return 2
     others = running_instances(binary)
     if others:

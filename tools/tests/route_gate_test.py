@@ -366,6 +366,7 @@ class Isolation(unittest.TestCase):
         self.assertEqual(env['ALBW_SS_AT'], '1:save:1')
         self.assertEqual(env['ALBW_SHOT'], '10,20')
         self.assertIn('ALBW_INTERP_HASH', env)
+        self.assertEqual(env['WSLENV'], '')   # nothing crosses to a Windows process (F6)
         del os.environ['ALBW_SECRET_CALLER_VAR']
 
     def test_extra_env_cannot_break_isolation(self):
@@ -400,6 +401,33 @@ class Isolation(unittest.TestCase):
                                          environ=env), 2)
         self.assertIn('Linux (WSL) only', out.getvalue())
         self.assertIn('no ROM', out.getvalue())
+
+    def test_windows_binary_refused(self):
+        # Codex review F6: WSL interop runs a PE file (ALBW.exe) as a Windows process, which gets none of the
+        # isolated HOME / save folders (only WSLENV variables cross) and falls back to the signed-in user's
+        # profile: only a Linux ELF binary may be launched
+        launched = []
+
+        class NoGate:
+            def __init__(self, *a, **k):
+                launched.append(a)
+                raise AssertionError('a run was started')
+        saved = rg.Gate, rg.running_instances
+        rg.Gate, rg.running_instances = NoGate, lambda b: []
+        try:
+            with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()) as out:
+                rom = os.path.join(d, 'eu.3ds')
+                open(rom, 'wb').close()
+                env = {'HOME': d, 'XDG_CONFIG_HOME': d, 'ALBW_ROM': rom}
+                for name, head in (('ALBW.exe', b'MZ\x90\x00' + bytes(60)), ('albw', b'#!/bin/sh\n'), ('empty', b'')):
+                    exe = os.path.join(d, name)
+                    with open(exe, 'wb') as f:
+                        f.write(head)
+                    self.assertEqual(rg.main(['check', 'r7000', '--bin', exe], platform='linux', environ=env), 2, name)
+        finally:
+            rg.Gate, rg.running_instances = saved
+        self.assertEqual(launched, [])
+        self.assertIn('not a Linux ELF', out.getvalue())
 
 
 # ---------------------------------------------------------------- save_compare
