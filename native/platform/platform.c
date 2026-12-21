@@ -2718,6 +2718,12 @@ static uint32_t scripted_keys(void) {
  *   touch X Y [N]   touch the bottom screen at (X, Y) (0..319, 0..239) for N frames (default 6), then
  *                   1 frame off
  *   save S | load S save state slot S
+ *   hp N            set Link's live quarter-hearts (debug; 0 = none left, 12 = three hearts)
+ *   waitdeath [T]   wait until Link dies (a death action or 0 hearts): prints "route: death at f=..."; after T
+ *                   frames (default 1800) "route: FAILED" and the route stops
+ *   waitalive [T]   wait until Link exists with hearts left (after a Continue / revive): "route: alive at f=..."
+ * While a route runs it also prints "route: player death (action 0x..) at f=..." and "route: revive at f=..."
+ * (the fairy's RESURGE action) when Link's action changes to one of them.
  *   zoom P          Esc > Display > Camera zoom out at P percent (100 = off; 200: native/NEIGHBOUR_TERRAIN.md)
  *   log             print Link's position
  *   quit            leave the game
@@ -2733,6 +2739,8 @@ void albw_debug_list_profiles(void);
 int albw_debug_preload(const char *name);
 void albw_debug_list_actors(void);
 void albw_debug_area_check(void);
+int albw_debug_player_hp(int set, int *hp, int *max_hp, int *action);
+static int route_is_death(int a) { return a == 0x98 || a == 0x99 || a == 0x9B; }   /* rumble_hooks.c ids */
 static long g_spawn_wait = 45;   /* ALBW_SPAWN_WAIT: frames between the resource request and the create */
 static const float *route_player_pos(void) {
     /* the game's own player position (00520FC0); the player-update object + 0x30 used before went
@@ -2772,6 +2780,17 @@ static uint32_t route_step(int *pad_x, int *pad_y) {
     if (log_every > 0 && pp && g_plat_frames % log_every == 0)
         fprintf(stderr, "player f=%ld pos %.3f %.3f %.3f obj %p\n", g_plat_frames, pp[0], pp[1], pp[2], albw_dbg_player);
     if (!cur || !*cur) return 0;
+    {   /* death / revive transitions, for routes that test the Game Over and fairy paths */
+        static int last_act = -1;
+        int hp = 0, mx = 0, act = -1;
+        if (!albw_debug_player_hp(-1, &hp, &mx, &act) && act != last_act) {
+            if (route_is_death(act) && !route_is_death(last_act))
+                fprintf(stderr, "route: player death (action %#x, hp %d/%d) at f=%ld\n", act, hp, mx, g_plat_frames);
+            else if (act == 0x9A)
+                fprintf(stderr, "route: revive at f=%ld (hp %d/%d)\n", g_plat_frames, hp, mx);
+            last_act = act;
+        }
+    }
     while (*cur == ';' || *cur == ' ') cur++;
     if (!*cur) return 0;
     char op[16] = {0}, arg[16] = {0};
@@ -2914,6 +2933,26 @@ static uint32_t route_step(int *pad_x, int *pad_y) {
         if (albw_ss_request) albw_ss_request(op[0] == 's' ? 1 : 2, atoi(rest));
         fprintf(stderr, "route: %s at f=%ld\n", step, g_plat_frames);
         done = 1;
+    } else if (!strcmp(op, "hp")) {   /* debug: Link's live quarter-hearts */
+        int hp = 0, mx = 0, act = -1, was = -1;
+        if (!albw_debug_player_hp(-1, &hp, &mx, &act)) was = hp;
+        if (albw_debug_player_hp(atoi(rest), &hp, &mx, &act)) fprintf(stderr, "route: hp: no player at f=%ld\n", g_plat_frames);
+        else fprintf(stderr, "route: hp %d (was %d/%d) at f=%ld\n", hp, was, mx, g_plat_frames);
+        done = 1;
+    } else if (!strcmp(op, "waitdeath") || !strcmp(op, "waitalive")) {
+        long lim = atol(rest) > 0 ? atol(rest) : 1800;
+        int hp = 0, mx = 0, act = -1;
+        int ok = !albw_debug_player_hp(-1, &hp, &mx, &act);
+        if (op[4] == 'd' ? ok && (route_is_death(act) || hp == 0) : ok && hp > 0 && !route_is_death(act)) {
+            fprintf(stderr, "route: %s at f=%ld hp %d/%d action %#x\n", op[4] == 'd' ? "death" : "alive", g_plat_frames,
+                    hp, mx, act & 0xFFFF);
+            done = 1;
+        } else if (el > lim) {
+            fprintf(stderr, "route: FAILED %s at f=%ld (%s)\n", step, g_plat_frames,
+                    ok ? "timeout" : "no player");
+            cur = "";
+            return 0;
+        }
     } else if (!strcmp(op, "log")) {
         {   /* + where: the scene manager's current {course, scene} (004EECD4: +0x18 / +0x1C, scene from 0) */
             extern char data_00709DF8[];
@@ -2924,6 +2963,9 @@ static uint32_t route_step(int *pad_x, int *pad_y) {
         }
         if (pp) fprintf(stderr, "route: f=%ld pos %.3f %.3f %.3f\n", g_plat_frames, pp[0], pp[1], pp[2]);
         else fprintf(stderr, "route: f=%ld no player\n", g_plat_frames);
+        int hp = 0, mx = 0, act = -1;
+        if (!albw_debug_player_hp(-1, &hp, &mx, &act))
+            fprintf(stderr, "route: f=%ld hp %d/%d action %#x\n", g_plat_frames, hp, mx, act & 0xFFFF);
         done = 1;
     } else if (!strcmp(op, "quit")) {
         fprintf(stderr, "route: quit at f=%ld\n", g_plat_frames);
