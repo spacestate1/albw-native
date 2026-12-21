@@ -148,7 +148,9 @@ tools/route_gate.sh save  [ROUTE ...] [--accept-class NAME]
 - **Per run it keeps** the `ALBW_INTERP_HASH` file, the shots, the save folder and the log.
 - **Verdict per run**, in this order: process exit 0 and `route: quit` reached; every `expect=`
   line; `hash-summary ... status=COMPLETE` (`interp.c:4001`) with the route's line count; then the
-  class (4.2) and the save compare (4.3).
+  class (4.2) and the save compare (4.3). As built: `interp-verify-fail:` is a default forbid as well,
+  and a run given `ALBW_INTERP_VERIFY` (by `env=` or `--variant`) needs a last `verify-summary ...
+  status=PASS` line: a verification that never ran (no summary) or did not pass FAILs it.
 - **`--variant`** runs the baseline and the variant at the same time (`SPEC-frame-interpolation`'s
   "run the off and on variants at the same time" practice) `N` times each (default 2): PASS when
   every run of both is in a known class; `--strict-class` also needs one baseline and one variant

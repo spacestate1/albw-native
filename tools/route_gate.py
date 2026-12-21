@@ -47,6 +47,7 @@ ROUTES = os.path.join('tools', 'routes')
 SETS = {'quick': ['r7000'], 'states': ['ss', 'ssfresh'], 'bugs': ['death', 'death_quit', 'ssstress']}
 DEFAULT = ['vane']
 DEFAULT_FORBID = [r'==== ALBW crash', r'^route: FAILED', r'^route: unknown step', r'interp-hash-fail:',
+                  r'interp-verify-fail:',
                   r'stub \S+ called', r'Save state \d+ failed', r'Cannot (save|load) state']
 # variables the isolated environment owns: a route's env= cannot set them
 OWNED = {'PATH', 'HOME', 'USER', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME',
@@ -418,7 +419,22 @@ def hash_summary(log):
     return (int(m.group(1)), m.group(2)) if m else None
 
 
-def check_log(log, r, rc):
+def verify_summary(log):
+    """the last interp verify-summary's status (ALBW_INTERP_VERIFY), None without one"""
+    m = None
+    for m in re.finditer(r'^interp-producer: [^\n]*?verify-summary [^\n]*?status=(\w+)', log, re.M):
+        pass
+    return m.group(1) if m else None
+
+
+def _on(env, k):
+    v = env.get(k)
+    return bool(v) and v != '0'
+
+
+def check_log(log, r, rc, env=None):
+    """env: the variables the run was given (the route's env= and a --variant's; default the route's)"""
+    env = r.env if env is None else env
     probs = []
     if rc != 0:
         probs.append(f'exit status {rc}')
@@ -460,6 +476,11 @@ def check_log(log, r, rc):
                 probs.append(f'hash-summary status={hs[1]}')
             if r.lines and hs[0] != r.lines:
                 probs.append(f'hash-summary lines={hs[0]}, the route makes {r.lines}')
+    if _on(env, 'ALBW_INTERP_VERIFY'):   # Codex review F11: verification asked for must have run and passed
+        vs = verify_summary(log)
+        if vs != 'PASS':
+            probs.append(f'verify-summary status={vs}' if vs else
+                         'no verify-summary line (ALBW_INTERP_VERIFY set, but the verification never ran)')
     return probs
 
 
@@ -665,6 +686,7 @@ class Run:
     unsampled: int = 0
     renderer: str = ''
     hard: list = dataclasses.field(default_factory=list)   # problems that FAIL the run whatever its class
+    env: dict = None   # the route's env= and the --variant's (None: the route's)
     judged: bool = False   # launched and judged (not a setup refusal before the launch)
 
 
@@ -787,6 +809,7 @@ class Gate:
         run = Run(r.name, d)
         extra = dict(r.env)
         extra.update(variant or {})
+        run.env = extra
         try:
             env = build_env(d, self.rom, self.tree, extra, os.path.join(d, 'hash.txt') if r.hash != 'off' else None,
                             r.shots, r.press, r.route)
@@ -825,7 +848,7 @@ class Gate:
         d = run.dir
         log = open(os.path.join(d, 'log.txt'), 'rb').read().decode('utf-8', 'replace')
         run.renderer = renderer_key(log) or ''
-        probs = check_log(log, r, run.rc)
+        probs = check_log(log, r, run.rc, run.env)
         hard = list(probs)   # everything but the class verdict and a missing .save expectation (Codex review F1)
         status = PASS
         if r.hash == 'classes' and not os.path.isfile(os.path.join(d, 'hash.txt')):

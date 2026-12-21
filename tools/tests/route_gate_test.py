@@ -212,6 +212,21 @@ class LogChecks(unittest.TestCase):
             probs = rg.check_log(GOOD_LOG + bad, self.route(), 0)
             self.assertTrue(probs, bad)
 
+    def test_interp_verify(self):
+        # Codex review F11: an interp-verify-fail line passed, and with ALBW_INTERP_VERIFY set a failing (or
+        # missing: verification never ran) verify-summary was not read
+        self.assertTrue(rg.check_log(GOOD_LOG + 'interp-verify-fail: submission 9: MISMATCH\n', self.route(), 0))
+        ok = ('interp-producer: final verify-summary verified=7000 mismatched=0 read-failed=0 unpresented=0 '
+              'probe-fallbacks=0 skin=10/0 status=PASS\n')
+        env = {'ALBW_INTERP': '1', 'ALBW_INTERP_VERIFY': '1'}
+        self.assertEqual(rg.check_log(GOOD_LOG + ok, self.route(), 0, env), [])
+        for bad in (ok.replace('mismatched=0', 'mismatched=2').replace('PASS', 'FAIL'),
+                    ok.replace('unpresented=0', 'unpresented=1').replace('PASS', 'INCOMPLETE'), ''):
+            self.assertTrue(rg.check_log(GOOD_LOG + bad, self.route(), 0, env), bad)
+        # the route's own env= counts as well
+        self.assertTrue(rg.check_log(GOOD_LOG, self.route('env=ALBW_INTERP_VERIFY=1\n'), 0))
+        self.assertEqual(rg.check_log(GOOD_LOG, self.route(), 0, {'ALBW_INTERP_VERIFY': '0'}), [])
+
     def test_blocked_only_where_forbidden(self):
         log = GOOD_LOG + 'route: blocked goto 1 2 at f=9 pos 0 0 0\n'
         self.assertEqual(rg.check_log(log, self.route(), 0), [])
