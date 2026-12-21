@@ -471,21 +471,25 @@ def stress_verdict(log, samples, state_files, p):
         g = stress_growth(samples)
         if g['vm_mb'] > p['vm_growth_mb']:
             probs.append(f'address space grew {g["vm_mb"]:.0f} MB (lowest of saves 2..{g["half"]} -> lowest of the '
-                         f'later saves; limit {p["vm_growth_mb"]} MB)')
+                         f'last {g["tail"]} saves; limit {p["vm_growth_mb"]} MB)')
         if g['fds'] > p['fd_growth']:
             probs.append(f'open files grew {g["fds"]} (limit {p["fd_growth"]})')
     return probs
 
 
 def stress_growth(samples):
-    """steady-state growth over the saves: the lowest value of the later half against the lowest of saves
-    2..half (save 1 allocates the save buffers once). Lowest values, because a sample is read after the
-    "Saved state" line, before or after the save has freed its buffers (a spike of about 10x the state's size
-    in address space); a leak raises the floor. Also the largest spike (peak - floor), for #163."""
+    """steady-state growth over the saves: the lowest value of the last third of the saves (at least 3)
+    against the lowest of saves 2..half (save 1 allocates the save buffers once). Lowest values, because a
+    sample is read after the "Saved state" line, before or after the save has freed its buffers (a spike of
+    about 10x the state's size in address space; runs of up to four spiked saves seen); a leak raises the
+    floor. The last third, not the later half: a leak that starts after the middle keeps the half's lowest
+    value at the old floor (Codex review F8); one that starts in the last third is not seen. Also the
+    largest spike (peak - floor), for #163."""
     half = max(2, len(samples) // 2)
-    early, late = samples[1:half], samples[half:]
+    tail = max(3, (len(samples) - 1) // 3)
+    early, late = samples[1:half], samples[-tail:]
     floor = min(x.vm_kb for x in early)
-    return {'half': half, 'vm_mb': (min(x.vm_kb for x in late) - floor) / 1024,
+    return {'half': half, 'tail': tail, 'vm_mb': (min(x.vm_kb for x in late) - floor) / 1024,
             'fds': min(x.fds for x in late) - min(x.fds for x in early),
             'spike_mb': (max(x.vm_kb for x in samples[1:]) - floor) / 1024,
             'floor_mb': floor / 1024, 'peak_mb': max(x.vm_kb for x in samples) / 1024}

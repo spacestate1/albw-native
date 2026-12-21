@@ -339,6 +339,26 @@ class StressVerdict(unittest.TestCase):
         s[0] = rg.Sample(vm_kb=100, rss_kb=1, fds=3)
         self.assertEqual(rg.stress_verdict(self.log(), s, ['slot1.state'], self.P), [])
 
+    def test_late_persistent_growth(self):
+        # Codex review F8: +128 MB and +20 open files kept from save 21 on; the minimum of the whole later half
+        # still held the old floor (saves 16..20), so it passed
+        s = self.samples()
+        for i in range(20, 31):
+            s[i] = rg.Sample(vm_kb=s[i].vm_kb + 128 * 1024, rss_kb=500000, fds=s[i].fds + 20)
+        probs = '\n'.join(rg.stress_verdict(self.log(), s, ['slot1.state'], self.P))
+        self.assertIn('address space grew', probs)
+        self.assertIn('open files grew', probs)
+
+    def test_real_spike_pattern_is_not_growth(self):
+        # the two WSL ssstress runs (MB / open files): runs of up to four save spikes, the last sample after
+        # the load about 100 MB up
+        for run in ('1972 1744 1744 1744 1973 1745 1745 1745 1745 1745 1745 1745 1745 1745 1746 1745 1745 1746 '
+                    '1745 1745 1745 1745 1745 1974 1974 1975 1745 1745 1745 1746 1847',
+                    '1744 1744 1744 1744 1973 1744 1744 1744 1973 1974 1973 1973 1744 1744 1744 1744 1744 1745 '
+                    '1745 1974 1745 1974 1745 1745 1745 1974 1974 1745 1745 1974 1846'):
+            s = [rg.Sample(vm_kb=int(x) * 1024, rss_kb=0, fds=8) for x in run.split()]
+            self.assertEqual(rg.stress_verdict(self.log(), s, ['slot1.state'], self.P), [], run)
+
     def test_leftover_tmp_and_missing_samples(self):
         self.assertTrue(rg.stress_verdict(self.log(), self.samples(), ['slot1.state', 'slot1.state.tmp.12.3'], self.P))
         self.assertTrue(rg.stress_verdict(self.log(), self.samples(), [], self.P))
