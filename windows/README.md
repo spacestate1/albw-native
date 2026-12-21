@@ -157,3 +157,9 @@ With Wine (32-bit support) and a virtual display:
     WINEPREFIX=/tmp/wp xvfb-run -a wine build/windows-release/ALBW.exe
 
 `ALBW_ROUTE`, `ALBW_SHOT` and the other debug variables work as on Linux (paths as `Z:/...`).
+
+From WSL, `bash tools/tests/win_probe_test.sh` (also run by `tools/run_host_tests.sh`) builds a small MinGW
+probe with ALBW.exe's manifest and runs it on the Windows host: `O_EXCL` opens next to symbolic links (GitHub
+#122) and `rom_path` / `albw.log` under a user folder named `Zoë\データ`, installed and portable. The probe
+works in a new folder under `%TEMP%` (removed afterwards); `HOME`, `USERPROFILE`, `APPDATA` and
+`LOCALAPPDATA` are set for the probe's process only (through `WSLENV`). It skips without MinGW or WSL interop.

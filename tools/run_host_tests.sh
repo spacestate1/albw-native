@@ -1299,6 +1299,19 @@ suite_runtime_ss_compile() {
             native/sdk/test/save_guard_test.c native/sdk/fs.c native/runtime/pmem.c -o "$TMP/save_guard_$m" || return 1
         rm -rf "$TMP/saves_$m"; mkdir "$TMP/saves_$m" || return 1
         "$TMP/save_guard_$m" "$TMP/saves_$m" || return 1
+        # folders named outside ASCII (Zoë/データ): saves, backups, save states and layout.cfg land under HOME, or in
+        # portable mode under albw-data with HOME left as it was, names byte for byte. Each run is a child with a fresh
+        # environment (env -i): HOME is that child's only.
+        clang "${cf[@]}" "${SDL_CFLAGS[@]}" -Wno-unused-function -fms-extensions -ffunction-sections -fdata-sections -Wl,--gc-sections \
+            -I"$TMP/state_dir_$m/inc" native/sdk/test/nonascii_home_test.c native/sdk/fs.c native/runtime/pmem.c \
+            native/platform/layout.c -o "$TMP/nonascii_home_$m" || return 1
+        local mode na
+        for mode in installed portable; do
+            na="$TMP/nonascii_${m}_$mode"
+            rm -rf "$na"; mkdir -p "$na/Zo"$'\xc3\xab'"/"$'\xe3\x83\x87\xe3\x83\xbc\xe3\x82\xbf' || return 1
+            env -i PATH=/usr/bin:/bin LANG=C HOME="$na/Zo"$'\xc3\xab'"/"$'\xe3\x83\x87\xe3\x83\xbc\xe3\x82\xbf' \
+                "$TMP/nonascii_home_$m" "$mode" "$na" 2>/dev/null || return 1
+        done
         # --defsym aliases take their function's size, not the padding span (GitHub #79); a
         # misaligned typed access traps (the SYMS trailer is unaligned)
         clang "${cf[@]}" -Werror -fsanitize=alignment -fsanitize-trap=alignment \

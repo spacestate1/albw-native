@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # windows/loader.c code only Windows can check, run on a real Windows from WSL (tools/tests/win_probe.c):
-#   - open_linux (ALBW_OPEN_BLOCK): open(O_CREAT | O_EXCL) never follows a link at the name (GitHub #122).
+#   - open_linux (ALBW_OPEN_BLOCK): open(O_CREAT | O_EXCL) never follows a link at the name (GitHub #122);
+#   - folders named outside ASCII: HOME, USERPROFILE, APPDATA and LOCALAPPDATA point at <temp>/Zoë/データ for the
+#     probe only (WSLENV, set on its command line: nothing of the Windows user's changes), and rom_path / albw.log
+#     (win_data_paths, ALBW_DATAPATHS_BLOCK) land under it, installed and portable, names byte for byte.
 # Always checked here: the block opens O_EXCL files with CREATE_NEW and FILE_FLAG_OPEN_REPARSE_POINT. The Windows leg
 # needs MinGW-w64 (i686 gcc, windres) and WSL interop; it is skipped without them (CI). The probe runs with ALBW.exe's
 # manifest in a new folder under the Windows user's %TEMP%, removed afterwards; it is not ALBW.exe and changes no
@@ -10,6 +13,7 @@ cd "$(dirname "$0")/../.."
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 sed -n '/ALBW_OPEN_BLOCK_BEGIN/,/ALBW_OPEN_BLOCK_END/p' windows/loader.c > "$TMP/open_block.inc"
+sed -n '/ALBW_DATAPATHS_BLOCK_BEGIN/,/ALBW_DATAPATHS_BLOCK_END/p' windows/loader.c > "$TMP/datapaths_block.inc"
 grep -q 'static int open_linux(const char \*path, int flags)' "$TMP/open_block.inc" \
     || { echo "win_probe_test: windows/loader.c ALBW_OPEN block with open_linux() not found" >&2; exit 1; }
 grep -q 'lx_open(const char \*path, int flags, ...)' windows/loader.c && grep -q 'return open_linux(path, flags);' windows/loader.c \
@@ -36,8 +40,20 @@ trap 'rm -rf "$TMP" "$W"' EXIT
 printf '1.0.0\n' > "$TMP/VERSION"
 bash windows/resources.sh "$TMP/res.o" "$TMP/VERSION" >/dev/null
 "$CC" -O1 -Wall -Wextra -Werror -Wno-unused-function -I"$TMP" tools/tests/win_probe.c "$TMP/res.o" -o "$W/win_probe.exe"
+# the user folder of this run, outside ASCII; made from here, so its name is the UTF-8 one
+ZD="$W/Zo"$'\xc3\xab'"/"$'\xe3\x83\x87\xe3\x83\xbc\xe3\x82\xbf'
+mkdir -p "$ZD/AppData/Roaming" "$ZD/AppData/Local"
 rc=0
-(cd "$W" && ./win_probe.exe "$(wslpath -w "$W")\\work") || rc=$?
+(cd "$W" && WSLENV="HOME/p:USERPROFILE/p:APPDATA/p:LOCALAPPDATA/p${WSLENV:+:$WSLENV}" HOME="$ZD" USERPROFILE="$ZD" \
+    APPDATA="$ZD/AppData/Roaming" LOCALAPPDATA="$ZD/AppData/Local" ./win_probe.exe "$(wslpath -w "$W")\\work") || rc=$?
 if [[ $rc == 77 ]]; then echo "[SKIP] win_probe_test (Windows leg): see above"; exit 0; fi
 [[ $rc == 0 ]] || { echo "win_probe_test: the Windows probe failed (exit $rc)" >&2; exit 1; }
+# what the probe wrote, seen from here: the same names, the same bytes
+rom_line="C:/"$'\xe3\x82\xb2\xe3\x83\xbc\xe3\x83\xa0'"/Zo"$'\xc3\xab'".3ds"
+game="$ZD/"$'\xe3\x82\xb2\xe3\x83\xbc\xe3\x83\xa0'" Zo"$'\xc3\xab'
+for f in "$ZD/.config/albw-port/rom_path" "$game/albw-data/config/albw-port/rom_path"; do
+    [[ -f $f && $(head -n1 "$f" | tr -d '\r') == "$rom_line" ]] \
+        || { echo "win_probe_test: $f missing or not as the probe wrote it" >&2; exit 1; }
+done
+[[ -f "$game/albw-data/state/albw-port/albw.log" ]] || { echo "win_probe_test: portable albw.log not in albw-data" >&2; exit 1; }
 echo "  win_probe_test: Windows probe ok"
