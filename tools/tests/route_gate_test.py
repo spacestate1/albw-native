@@ -519,6 +519,88 @@ class Inputs(unittest.TestCase):
         self.assertEqual(open(self.gate._input_state('ss', 1, 'var'), 'rb').read(), b'var')
 
 
+class SaveCommand(unittest.TestCase):
+    """`tools/route_gate.sh save`: references only from good runs (Codex review F2)"""
+    A = type('A', (), {'accept_class': None, 'rebaseline': False, 'runs': 1})
+
+    def setUp(self):
+        self.t = tempfile.TemporaryDirectory()
+        self.tree = self.t.name
+        self.ref = os.path.join(self.tree, 'ref')
+        self.gate = rg.Gate(self.tree, '/nonexistent', '/nonexistent', self.ref, 'x', out=lambda s: None)
+
+    def tearDown(self):
+        self.t.cleanup()
+
+    def snapshot(self, d):
+        return {os.path.relpath(os.path.join(p, n), d): open(os.path.join(p, n), 'rb').read()
+                for p, _, ns in os.walk(d) for n in ns}
+
+    def test_setup_run_keeps_the_reference(self):
+        # death with no vane save: run_once is SETUP (empty save/ made by build_env); the reference save was
+        # replaced by that empty folder
+        dst = os.path.join(self.ref, 'death', 'save')
+        write_dir(dst)
+        before = self.snapshot(dst)
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = rg._cmd_save(self.A(), self.gate, ['death'], ROOT)
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(self.snapshot(dst), before)
+
+    def fake_runs(self, save_ok=True):
+        os.makedirs(os.path.join(self.tree, 'tools', 'routes'))
+        with open(os.path.join(self.tree, 'tools', 'routes', 't.route'), 'w') as f:
+            f.write('route=at 10;quit\nsave=compare\n')
+
+        def run_once(r, tag, variant=None, side='base'):
+            d = os.path.join(self.gate.base, f'{r.name}-{tag}')
+            while os.path.exists(d):   # one gate for several saves here
+                d += 'x'
+            os.makedirs(d)
+            with open(os.path.join(d, 'log.txt'), 'w') as f:
+                f.write(GL_LINE + 'route: quit at f=10\n')
+            write_dir(os.path.join(d, 'save'))
+            if not save_ok:
+                p = os.path.join(d, 'save', 'savedata', 'Save_0.bin')
+                b = bytearray(open(p, 'rb').read())
+                b[0x50] ^= 1
+                open(p, 'wb').write(b)
+            run = rg.Run(r.name, d)
+            self.gate.judge(r, run)
+            return run
+        self.gate.run_once = run_once
+
+    def test_bad_save_writes_no_expectation(self):
+        self.fake_runs(save_ok=False)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(rg._cmd_save(self.A(), self.gate, ['t'], self.tree), 1)
+        self.assertFalse(os.path.exists(os.path.join(self.tree, 'tools', 'routes', 't.save')))
+        self.assertFalse(os.path.exists(os.path.join(self.ref, 't', 'save')))
+
+    def test_first_save_and_failed_copy(self):
+        # the first `save` of a save=compare route (no .save yet) writes it
+        self.fake_runs()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(rg._cmd_save(self.A(), self.gate, ['t'], self.tree), 0)
+        self.assertTrue(os.path.isfile(os.path.join(self.tree, 'tools', 'routes', 't.save')))
+        dst = os.path.join(self.ref, 't', 'save')
+        before = self.snapshot(dst)
+        self.assertTrue(before)
+        # a copy that fails part-way leaves the old reference whole
+        real = rg.shutil.copytree
+
+        def broken(src, dst, *a, **k):
+            os.makedirs(dst, exist_ok=True)
+            raise OSError('disk full')
+        rg.shutil.copytree = broken
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(OSError):
+                rg._cmd_save(self.A(), self.gate, ['t'], self.tree)
+        finally:
+            rg.shutil.copytree = real
+        self.assertEqual(self.snapshot(dst), before)
+
+
 class Isolation(unittest.TestCase):
     def test_env(self):
         os.environ['ALBW_SECRET_CALLER_VAR'] = 'leak'

@@ -947,6 +947,48 @@ def _order(names, root):
     return out
 
 
+def _why_not_saved(r, run, blocks, rebaseline_on):
+    """'' when the run may become the reference (Codex review F2): it PASSed, or its only problems are an
+    unlisted class or a renderer without classes while a block is (re)written, or a first save of a
+    save=compare route (no .save yet); else the first reason it may not"""
+    if not run.judged:   # refused before the launch: SETUP
+        return f'{run.status}: ' + ('; '.join(run.problems) or 'not run')
+    if run.hard:
+        return run.hard[0]
+    if run.status == PASS:
+        return ''
+    new_block = r.hash == 'classes' and (rebaseline_on or run.renderer not in blocks)
+    for p in run.problems:
+        if not (p.startswith(f'save: no tools/routes/{r.name}.save') or (new_block and _class_only(p))):
+            return p
+    return ''
+
+
+def _swap_dir(src, dst):
+    """dst becomes a copy of src as a whole: copied beside dst first, then renamed into place, so a copy that
+    fails part-way leaves the old dst as it was"""
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    tmp, old = f'{dst}.new-{os.getpid()}', f'{dst}.old-{os.getpid()}'
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        shutil.copytree(src, tmp)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    if os.path.lexists(dst):
+        os.rename(dst, old)
+    os.rename(tmp, dst)
+    shutil.rmtree(old, ignore_errors=True)
+
+
+def _write_file(path, data):
+    """written beside path, then renamed over it"""
+    tmp = f'{path}.new-{os.getpid()}'
+    with open(tmp, 'wb') as f:
+        f.write(data.encode() if isinstance(data, str) else data)
+    os.replace(tmp, path)
+
+
 def _cmd_save(a, gate, names, root):
     rc = 0
     for n in _order(names, root):
@@ -957,43 +999,37 @@ def _cmd_save(a, gate, names, root):
         runs = [gate.run_once(r, f's{i}') for i in range(1, (a.runs if a.rebaseline else 1) + 1)]
         for run in runs:
             gate.report(run)
-        hard = [x for x in runs if any(p.startswith(('forbidden', 'exit status', 'route never', 'expected'))
-                                       for p in x.problems)]
-        if hard:
-            gate.out(f'route-gate: {n}: not saved (the runs failed their log checks)')
+        blocks = load_classes(n, root) if r.hash == 'classes' else {}
+        why = next((f'{x.dir}: {w}' for x in runs for w in [_why_not_saved(r, x, blocks, a.rebaseline)] if w), '')
+        if why:
+            gate.out(f'route-gate: {n}: not saved, the reference is unchanged ({why})')
             rc = 1
             continue
         good = runs[0]
         gate.passed[(n, 'base')] = good
         rd = gate.ref_dir(n, good.renderer)
         os.makedirs(rd, exist_ok=True)
-        if r.hash == 'classes':
+        if r.hash == 'classes' and (a.rebaseline or good.renderer not in blocks):
             datas = [open(os.path.join(x.dir, 'hash.txt'), 'rb').read() for x in runs]
-            blocks = load_classes(n, root)
-            if a.rebaseline or good.renderer not in blocks:
-                blocks = rebaseline(blocks, good.renderer, datas, r.lines, r.prefix)
-                with open(route_path(n, root, '.classes'), 'w', newline='\n') as f:
-                    f.write(format_classes(blocks, CLASSES_HEADER))
-                gate.out(f'route-gate: {n}: classes for "{good.renderer}" written: '
-                         + ' '.join(f'{c.name}={c.md5}' for c in blocks[good.renderer].classes))
-                for c in blocks[good.renderer].classes:
-                    shutil.copy(next(os.path.join(x.dir, 'hash.txt') for x, dd in zip(runs, datas) if md10(dd) == c.md5),
-                                os.path.join(rd, f'hash_{c.name}.txt'))
+            blocks = rebaseline(blocks, good.renderer, datas, r.lines, r.prefix)
+            for c in blocks[good.renderer].classes:
+                _write_file(os.path.join(rd, f'hash_{c.name}.txt'), next(dd for dd in datas if md10(dd) == c.md5))
+            _write_file(route_path(n, root, '.classes'), format_classes(blocks, CLASSES_HEADER))
+            gate.out(f'route-gate: {n}: classes for "{good.renderer}" written: '
+                     + ' '.join(f'{c.name}={c.md5}' for c in blocks[good.renderer].classes))
         if os.path.isdir(os.path.join(good.dir, 'shots')):
-            shutil.copytree(os.path.join(good.dir, 'shots'), os.path.join(rd, 'shots'), dirs_exist_ok=True)
+            _swap_dir(os.path.join(good.dir, 'shots'), os.path.join(rd, 'shots'))
         if r.save != 'off' or os.path.isdir(os.path.join(good.dir, 'save', 'savedata')):
-            dst = os.path.join(gate.ref, n, 'save')
-            shutil.rmtree(dst, ignore_errors=True)
-            shutil.copytree(os.path.join(good.dir, 'save'), dst)
+            _swap_dir(os.path.join(good.dir, 'save'), os.path.join(gate.ref, n, 'save'))
         st = os.path.join(good.dir, 'states')
         if os.path.isdir(st) and os.listdir(st):
-            shutil.copytree(st, os.path.join(gate.ref, n, 'states'), dirs_exist_ok=True)
+            _swap_dir(st, os.path.join(gate.ref, n, 'states'))
         if r.save == 'compare':
             import save_compare
-            with open(route_path(n, root, '.save'), 'w', newline='\n') as f:
-                f.write(f'# {n}: masked md5 (10 hex) of each save file and decoded facts after the route\n'
-                        f'# (tools/save_compare.py; written by `tools/route_gate.sh save {n}`)\n')
-                f.write(save_compare.make_expect(os.path.join(good.dir, 'save')))
+            _write_file(route_path(n, root, '.save'),
+                        f'# {n}: masked md5 (10 hex) of each save file and decoded facts after the route\n'
+                        f'# (tools/save_compare.py; written by `tools/route_gate.sh save {n}`)\n'
+                        + save_compare.make_expect(os.path.join(good.dir, 'save')))
             gate.out(f'route-gate: {n}: {os.path.relpath(route_path(n, root, ".save"), root)} written')
         gate.out(f'route-gate: {n}: reference in {rd}')
     return rc
