@@ -364,6 +364,30 @@ class StressVerdict(unittest.TestCase):
         self.assertTrue(rg.stress_verdict(self.log(), self.samples(), [], self.P))
         self.assertTrue(rg.stress_verdict(self.log(), self.samples(3), ['slot1.state'], self.P))
 
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'runs a shell script as the game')
+    def test_launch_samples_once_per_read_and_drains_after_exit(self):
+        # Codex review F9: two "Saved state" lines read in one chunk gave two /proc samples of one moment, and
+        # a line written just before the process ended was never read (the run then FAILED on the sample count)
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, 'build'))
+            game = os.path.join(d, 'build', 'albw')
+            with open(game, 'w') as f:
+                f.write("#!/bin/sh\nprintf 'savestate: Saved state 1 (1 MB)\\nsavestate: Saved state 1 (1 MB)\\n'\n"
+                        "sleep 1\nprintf 'savestate: Saved state 1 (1 MB)\\n'\n")
+            os.chmod(game, 0o755)
+            log = os.path.join(d, 'log.txt')
+            rc, samples, secs, *more = rg.launch(game, '/nonexistent', {'PATH': '/usr/bin:/bin'}, log, 30, True)
+            self.assertEqual(rc, 0)
+            first = [s for s in samples if getattr(s, 'save', 0) <= 2]
+            self.assertEqual(len(first), 1, samples)   # one read for the chunk with saves 1 and 2
+            unsampled = more[0] if more else 0
+            self.assertEqual(len(samples) + unsampled, 3)   # the last save: sampled, or counted as unsampled
+            text = open(log).read()
+        p = dict(saves=3, loads=0, vm_growth_mb=64, fd_growth=8)
+        self.assertEqual(rg.stress_verdict(text, samples, ['slot1.state'], p, unsampled), [])
+        # a /proc read that failed while the game ran is still a missing sample
+        self.assertTrue(rg.stress_verdict(text, samples[:0], ['slot1.state'], p, 1))
+
     def test_proc_status_parse(self):
         s = rg.parse_proc_status('Name:\talbw\nVmPeak:\t 1200 kB\nVmSize:\t 1100 kB\nVmRSS:\t 700 kB\n', 9)
         self.assertEqual((s.vm_kb, s.rss_kb, s.fds), (1100, 700, 9))

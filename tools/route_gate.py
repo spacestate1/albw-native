@@ -443,6 +443,7 @@ class Sample:
     vm_kb: int
     rss_kb: int
     fds: int
+    save: int = 0   # the save (1, 2, ...) whose "Saved state" line it was read after
 
 
 def parse_proc_status(text, fds):
@@ -452,7 +453,9 @@ def parse_proc_status(text, fds):
     return Sample(kb('VmSize'), kb('VmRSS'), fds)
 
 
-def stress_verdict(log, samples, state_files, p):
+def stress_verdict(log, samples, state_files, p, unsampled=0):
+    """unsampled: saves without a /proc sample of their own (read in one log chunk with a later save, or
+    after the game ended); a /proc read that failed is a missing sample"""
     probs = []
     saved = len(re.findall(r'^savestate: Saved state \d+', log, re.M))
     loaded = len(re.findall(r'^savestate: Loaded state \d+', log, re.M))
@@ -465,8 +468,10 @@ def stress_verdict(log, samples, state_files, p):
         probs.append(f'temp files left in the state folder: {" ".join(tmp)}')
     if not any(f.endswith('.state') for f in state_files):
         probs.append('no .state file in the state folder')
-    if len(samples) < p['saves']:
-        probs.append(f'{len(samples)} /proc samples for {p["saves"]} saves')
+    if len(samples) < p['saves'] - unsampled:
+        probs.append(f'{len(samples)} /proc samples for {p["saves"]} saves ({unsampled} without their own)')
+    elif p['saves'] >= 4 and len(samples) < 4:
+        probs.append(f'{len(samples)} /proc samples for {p["saves"]} saves: too few to judge growth')
     elif len(samples) >= 4:
         g = stress_growth(samples)
         if g['vm_mb'] > p['vm_growth_mb']:
@@ -578,10 +583,42 @@ class Run:
     fp: str = ''
     problems: list = dataclasses.field(default_factory=list)
     samples: list = dataclasses.field(default_factory=list)
+    unsampled: int = 0
     renderer: str = ''
 
 
 STOP_EARLY = re.compile(rb'^(route: FAILED|route: unknown step|==== ALBW crash)', re.M)
+SAVED = re.compile(rb'^savestate: Saved state \d+', re.M)
+
+
+class SaveSampler:
+    """/proc samples for the log's "Saved state" lines: one read per log chunk that has any (the saves in
+    one chunk share the moment: the earlier ones count as unsampled, not as samples of their own), none for
+    lines read after the game ended (unsampled)"""
+
+    def __init__(self, read):
+        self.read, self.samples, self.saves, self.unsampled = read, [], 0, 0
+
+    def feed(self, chunk, alive=True):
+        n = len(SAVED.findall(chunk))
+        if not n:
+            return
+        self.saves += n
+        s = self.read() if alive else None
+        if s is not None:
+            s.save = self.saves
+            self.samples.append(s)
+            self.unsampled += n - 1
+        elif not alive:
+            self.unsampled += n
+
+
+def read_proc(pid):
+    try:
+        st = open(f'/proc/{pid}/status').read()
+        return parse_proc_status(st, len(os.listdir(f'/proc/{pid}/fd')))
+    except OSError:
+        return None
 
 
 def _kill_group(p):
@@ -598,18 +635,20 @@ def _kill_group(p):
 
 
 def launch(binary, rom, env, log_path, timeout, sample_saves=False):
-    """run the game in its own process group. Reads the log as it grows: with sample_saves, /proc on every
-    "Saved state" line; a failed or unknown route step or a crash stops the run 10 s later (the route is over;
-    the crash handler has written its report), the time limit kills it. -> (rc, samples, secs)"""
+    """run the game in its own process group. Reads the log as it grows: with sample_saves, /proc for the
+    "Saved state" lines (SaveSampler; every 50 ms, then the rest of the log after the game ends); a failed or
+    unknown route step or a crash stops the run 10 s later (the route is over; the crash handler has written
+    its report), the time limit kills it. -> (rc, samples, secs, unsampled saves)"""
     t0 = time.time()
-    samples, stop_at, note = [], None, ''
+    stop_at, note = None, ''
     with open(log_path, 'wb') as log:
         p = subprocess.Popen([binary, '--rom', rom], env=env, cwd=os.path.dirname(os.path.dirname(binary)),
                              stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+        sampler = SaveSampler(lambda: read_proc(p.pid))
         pos, rc = 0, None
         while rc is None:
             try:
-                rc = p.wait(timeout=0.25 if sample_saves else 1)
+                rc = p.wait(timeout=0.05 if sample_saves else 1)
             except subprocess.TimeoutExpired:
                 pass
             if rc is not None:
@@ -620,12 +659,7 @@ def launch(binary, rom, env, log_path, timeout, sample_saves=False):
             chunk = chunk[:chunk.rfind(b'\n') + 1]
             pos += len(chunk)
             if sample_saves:
-                for _ in re.finditer(rb'^savestate: Saved state \d+', chunk, re.M):
-                    try:
-                        st = open(f'/proc/{p.pid}/status').read()
-                        samples.append(parse_proc_status(st, len(os.listdir(f'/proc/{p.pid}/fd'))))
-                    except OSError:
-                        pass
+                sampler.feed(chunk)
             if stop_at is None and STOP_EARLY.search(chunk):
                 stop_at = time.time() + 10
             now = time.time()
@@ -633,10 +667,14 @@ def launch(binary, rom, env, log_path, timeout, sample_saves=False):
                 note = f'timeout after {timeout} s' if now - t0 > timeout else 'route over (failed step or crash)'
                 _kill_group(p)
                 rc = 124 if now - t0 > timeout else (p.returncode if p.returncode is not None else 125)
+    if sample_saves:   # what the game wrote after the last read
+        with open(log_path, 'rb') as f:
+            f.seek(pos)
+            sampler.feed(f.read(), alive=False)
     if note:
         with open(log_path, 'ab') as f:
             f.write(f'\n[route-gate: {note}: killed]\n'.encode())
-    return rc, samples, time.time() - t0
+    return rc, sampler.samples, time.time() - t0, sampler.unsampled
 
 
 class Gate:
@@ -699,7 +737,7 @@ class Gate:
         with open(os.path.join(d, 'cmd.txt'), 'w') as f:
             for k in sorted(env):
                 f.write(f"{k}='{env[k]}'\n")
-        run.rc, run.samples, run.secs = launch(self.bin, self.rom, env, os.path.join(d, 'log.txt'),
+        run.rc, run.samples, run.secs, run.unsampled = launch(self.bin, self.rom, env, os.path.join(d, 'log.txt'),
                                                int(r.timeout * self.scale), r.check == 'ssstress')
         self.judge(r, run)
         return run
@@ -754,10 +792,10 @@ class Gate:
             probs += ['save: ' + x for x in sp]
         if r.check == 'ssstress':
             files = sorted(os.listdir(os.path.join(d, 'states')))
-            probs += ['stress: ' + x for x in stress_verdict(log, run.samples, files, r.params)]
+            probs += ['stress: ' + x for x in stress_verdict(log, run.samples, files, r.params, run.unsampled)]
             with open(os.path.join(d, 'samples.txt'), 'w') as f:
                 for i, s in enumerate(run.samples, 1):
-                    f.write(f'save {i}: VmSize {s.vm_kb} kB VmRSS {s.rss_kb} kB fds {s.fds}\n')
+                    f.write(f'save {s.save or i}: VmSize {s.vm_kb} kB VmRSS {s.rss_kb} kB fds {s.fds}\n')
         if probs and status == PASS:
             status = FAIL
         if any(p.startswith(('forbidden', 'exit status', 'route never')) for p in probs):
