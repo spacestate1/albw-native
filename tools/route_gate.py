@@ -697,6 +697,8 @@ class Gate:
         run.renderer = renderer_key(log) or ''
         probs = check_log(log, r, run.rc)
         status = PASS
+        if r.hash == 'classes' and not os.path.isfile(os.path.join(d, 'hash.txt')):
+            probs.append('no hash file (ALBW_INTERP_HASH): the class is not checked')
         if r.hash != 'off' and os.path.isfile(os.path.join(d, 'hash.txt')):
             data = open(os.path.join(d, 'hash.txt'), 'rb').read()
             run.fp = md10(data)

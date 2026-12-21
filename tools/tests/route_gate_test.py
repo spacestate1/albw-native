@@ -227,6 +227,37 @@ class LogChecks(unittest.TestCase):
         off = rg.parse_route('route=quit\nhash=off\n', name='t', root=ROOT)
         self.assertEqual(rg.check_log('route: quit at f=5\n', off, 0), [])
 
+    def test_death_continue_must_not_end_at_the_title(self):
+        # at the title the game has a player (1000, 1000, 1000) with full hearts: waitalive passes there, so a
+        # Continue that lands on the title (or a Quit chosen by mistake) must not pass the death route
+        r = rg.load_route('death', ROOT)
+        log = (GL_LINE + 'route: death at f=3203 hp 0/12 action 0\n'
+               'route: player death (action 0x98, hp 0/12) at f=3204\n'
+               'route: alive at f=4900 hp 52/52 action 0x90\n'
+               'route: f=5200 pos 1000.000 1000.000 1000.000\n'
+               'interp-producer: hash-summary lines=5201 read-failed=0 write-failed=0 unpresented=0 status=COMPLETE\n'
+               'route: quit at f=5201\n')
+        self.assertTrue(any('1000.000' in p for p in rg.check_log(log, r, 0)), rg.check_log(log, r, 0))
+        self.assertEqual(rg.check_log(log.replace('1000.000 1000.000 1000.000', '6.000 3.000 50.000'), r, 0), [])
+
+    def test_judge_classes_without_hash_file_fails(self):
+        with tempfile.TemporaryDirectory() as tree:
+            os.makedirs(os.path.join(tree, 'tools', 'routes'))
+            with open(os.path.join(tree, 'tools', 'routes', 't.classes'), 'w') as f:
+                f.write(rg.format_classes({BLOCK.renderer: BLOCK}))
+            run_dir = os.path.join(tree, 'run')
+            os.makedirs(run_dir)
+            with open(os.path.join(run_dir, 'log.txt'), 'w') as f:
+                f.write(GOOD_LOG)
+            gate = rg.Gate(tree, '/nonexistent', '/nonexistent', os.path.join(tree, 'ref'), 'x', out=lambda s: None)
+            run = rg.Run('t', run_dir)
+            gate.judge(self.route(), run)
+            self.assertEqual(run.status, rg.FAIL, run.problems)
+            with open(os.path.join(run_dir, 'hash.txt'), 'wb') as f:
+                f.write(A)
+            gate.judge(self.route(), run)
+            self.assertEqual((run.status, run.cls), (rg.PASS, 'A'), run.problems)
+
     def test_crash_log_tail(self):
         log = GOOD_LOG + '\n==== ALBW crash: SIGSEGV at 0x1234\n#0 func_00100000\n#1 func_00100004\n'
         self.assertIn('#0 func_00100000', rg.crash_excerpt(log))

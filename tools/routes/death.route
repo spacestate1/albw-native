@@ -17,3 +17,6 @@ timeout=1200
 expect=^route: death at f=
 expect=^route: player death \(action 0x98
 expect=^route: alive at f=
+# the title has a player too (1000, 1000, 1000, full hearts: death_quit), so waitalive passes there: Continue
+# must bring Link back in the field, not on the title
+forbid=^route: f=\d+ pos 1000\.000 1000\.000 1000\.000$
