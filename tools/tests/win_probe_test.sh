@@ -71,8 +71,11 @@ rc=0
 (cd "$W" && WSLENV="HOME/p:USERPROFILE/p:APPDATA/p:LOCALAPPDATA/p${WSLENV:+:$WSLENV}" HOME="$ZD" USERPROFILE="$ZD" \
     APPDATA="$ZD/AppData/Roaming" LOCALAPPDATA="$ZD/AppData/Local" ./win_probe.exe "$(wslpath -w "$W")\\work" ${WVOL:+"$WVOL"}) > "$TMP/probe.out" || rc=$?
 cat "$TMP/probe.out"
-# cases the probe could not run are named here too, so an ok run cannot hide them
+# cases the probe could not run are named here too, so an ok run cannot hide them; a folder wslpath names that
+# Windows cannot reach is skipped by the probe, and nothing is asked of it below (Codex review S3)
+other=${WVOL:+1}
 if grep -q '\[skip\] another volume' "$TMP/probe.out"; then
+    other=""
     echo "[SKIP] win_probe_test (Windows leg): the move of an older rom_path to another volume (no WSL folder Windows can reach)"
 fi
 if grep -q '\[skip\] links' "$TMP/probe.out"; then
@@ -93,11 +96,12 @@ fi
 # what the probe wrote, seen from here: the same names, the same bytes
 rom_line="C:/"$'\xe3\x82\xb2\xe3\x83\xbc\xe3\x83\xa0'"/Zo"$'\xc3\xab'".3ds"
 game="$ZD/"$'\xe3\x82\xb2\xe3\x83\xbc\xe3\x83\xa0'" Zo"$'\xc3\xab'
-for f in "$ZD/xdg/albw-port/rom_path" "$game/albw-data/config/albw-port/rom_path" ${WVOL:+"$VOL/xdg/albw-port/rom_path"}; do
+for f in "$ZD/xdg/albw-port/rom_path" "$game/albw-data/config/albw-port/rom_path" ${other:+"$VOL/xdg/albw-port/rom_path"}; do
     [[ -f $f && $(head -n1 "$f" | tr -d '\r') == "$rom_line" ]] \
         || { echo "win_probe_test: $f missing or not as the probe wrote it" >&2; exit 1; }
 done
-[[ ! -e "$ZD/.config/albw-port/rom_path" ]] || { echo "win_probe_test: the older rom_path was not moved to XDG_CONFIG_HOME" >&2; exit 1; }
+# the last older rom_path is moved only by the other-volume case; without it the probe leaves it in place
+[[ -z $other || ! -e "$ZD/.config/albw-port/rom_path" ]] || { echo "win_probe_test: the older rom_path was not moved to XDG_CONFIG_HOME" >&2; exit 1; }
 for f in "$game/albw.log" "$ZD/.local/share/albw-port/albw.log" "$game/albw-data/state/albw-port/albw.log"; do
     [[ -f $f && $(head -n1 "$f" | tr -d '\r') == "albw: log started" ]] \
         || { echo "win_probe_test: $f missing or not as the probe wrote it" >&2; exit 1; }
