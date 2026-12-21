@@ -316,7 +316,8 @@ read / render side (gate cannot catch, needs a device check).
   Python module that `item_save.py` can import later.
 - **`tools/save_inspect.py`** (planned, `SPEC-progress-tracker.md:158-168`): the compare is a mode
   of it if it lands first; otherwise `save_compare.py` is its first piece (read-only decoder + CRC
-  checks) and `save_inspect.py` grows on it.
+  checks) and `save_inspect.py` grows on it. SPEC-progress-tracker was retired on 2026-12-20
+  ([STATUS.md](../../STATUS.md#road-to-10)), so `save_compare.py` comes first; the decoder may move into it.
 - **`tools/route_vane.sh`**: its route becomes `tools/routes/vane.route`; the script keeps working
   and can read the route file.
 

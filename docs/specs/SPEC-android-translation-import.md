@@ -396,7 +396,7 @@ portrait card (the same measurement as `5ae835c9`).
 Java: no host JVM test harness exists. Keep the Java logic dumb (pre-scan caps, copy, status), and test the limits on
 the device (8.3). D5 asks whether to add a plain-`javac` host test for the name and cap rules.
 
-### 8.2 Builds (WSL `mac-recomp`, `ALBW_JOBS=6`, `setsid -f`)
+### 8.2 Builds (WSL, `ALBW_JOBS=6`, `setsid -f`)
 
 `tools/run_host_tests.sh`; `./build.sh` (desktop unaffected; never_blocks and stubs checks as in GATES.md);
 `windows/build_windows.sh`; armv7 `build_decomp --arch android` + `build_apk.sh`; arm64 `build_decomp --arch

@@ -357,7 +357,7 @@ Codex `gpt-6.2-sol` (high, web search on) reviewed the branch, 12 findings (C1 t
 
 Follow-ups logged, not done here: N1 (the Windows loader's `open(O_EXCL)` maps to the CRT, which follows a dangling symlink; harden `lx_open` for every caller, `layout.c` included) and the comment-only old menu paths (5.6).
 
-### 9.2 Test evidence (`2026-12-12`, WSL `mac-recomp`, `ALBW_LLVM=23`)
+### 9.2 Test evidence (`2026-12-12`, WSL, `ALBW_LLVM=23`)
 
 - `tools/run_host_tests.sh`: `host tests summary: 21 passed, 0 failed (arches: 32 64)`, including `update_ui_test` 435/0, `update_flow_test` 140/0 (32 and 64 bit), `readback_test` all passed and `appimage_update_test` 143/0 as root (145/0 as an unprivileged user, where the read-only-folder cases also run).
 - `./build.sh`: `never_blocks: 582 entries (539 defined, 43 inlined/platform, 0 dups, 0 collisions)`. `bash windows/build_windows.sh`: `270 imports, all provided`.

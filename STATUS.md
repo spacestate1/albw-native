@@ -36,9 +36,9 @@ after 1.0 the port moves to maintenance.
 
 | # | State | What is missing |
 |---|---|---|
-| 1 | Not met | Open: #175 (Windows: crash on Continue after a Game Over), #163 (Bow of Light unusable in the final battle, reported on v0.6.1). The route gate is in progress on its own branch, not on `master` |
+| 1 | Not met | Open: #175 (Windows: crash on Continue after a Game Over). The route gate is in progress on its own branch, not on `master` |
 | 2 | Partly met | `save_guard` and its test shipped in v0.6.2 (PR #160): lost format record, damaged and missing slots, format, full disk. #139 (all saves lost after a crash) is still open, waiting for the reporter's logs |
-| 3 | Partly met | Wrong-size VRAM states (PR #146) and states with a different stack frame (PR #160) are refused with a message. Open: #170 (a state made with a `.3ds` loaded with the `.cxi` of the same release reads the ROM at the wrong offsets). No stress route yet |
+| 3 | Partly met | Wrong-size VRAM states (PR #146) and states with a different stack frame (PR #160) are refused with a message. Open: #170 (a state made with a `.3ds` loaded with the `.cxi` of the same release reads the ROM at the wrong offsets). Unconfirmed report in #163: on v0.6.1, overwriting the same slot about ten times eventually stopped new states being created. No stress route yet |
 | 4 | Partly met | `tools/release.sh` builds the AppImage and the Windows zip only; the APK is built by hand (`packaging/android/build_apk.sh`). A non-ASCII folder probe passed on Windows 11 (PR #180, [windows/README.md](windows/README.md)); Windows 10 1903-22H2 is untested and there is no non-ASCII account smoke run in the release steps |
 | 5 | Not met | The route gate is not built |
 | 6 | Not met | No floor measured or published. Reports: #184 (Samsung Galaxy A03 Core, PowerVR GE8322: low FPS), #163 (Celeron N5100: FPS drops) |
@@ -225,7 +225,7 @@ See [ISSUES_TRIAGE.md](ISSUES_TRIAGE.md) for the full GitHub issue table. Open b
 | Ref | Issue | Notes |
 |---|---|---|
 | #175 | Windows: the game crashes on Continue after a Game Over | **1.0 blocker** (main path, item 1); log attached to the issue |
-| #163 | Bow of Light unusable in the final battle (reported on v0.6.1, Celeron N5100) | **1.0 blocker** if it reproduces on the current build; the reporter also describes FPS drops and save states that stop being created after many overwrites (unconfirmed) |
+| #163 | Opened as "Bow of Light unusable in the final battle" (v0.6.1, Celeron N5100); the reporter found that was not a bug (Link must merge into the wall first) | Still open for two follow-ups from the same reporter: FPS drops on the N5100 (input for item 6) and save states that stop being created after overwriting one slot about ten times (unconfirmed, item 3) |
 | #139 | All saves lost after a crash in the final battle | Saves are protected since v0.6.2 (PR #160); open, waiting for the reporter's logs |
 | #170 | A save state made with a `.3ds` loaded with the `.cxi` of the same release reads the ROM at the wrong offsets | 1.0 item 3 (fail with a clear message) |
 | #184 | Android 32-bit: low FPS on a Samsung Galaxy A03 Core (PowerVR GE8322, 2 GB) | Input for the low-end floor (item 6) |
@@ -233,6 +233,7 @@ See [ISSUES_TRIAGE.md](ISSUES_TRIAGE.md) for the full GitHub issue table. Open b
 | #110 | Ravio's item symbol shows the wrong icon with the 4K texture pack | Texture-pack only |
 | #101, #100 | Start menu selection stuck on the lower bar; walked into a wall | Reported 2026-12-10 with screenshots; not yet reproduced |
 | #125, #122 | Render: one stale frame after a state load with `ALBW_RENDER_EARLY=0`; Windows loader `lx_open(O_EXCL)` follows dangling symlinks | Review follow-ups |
+| #102, #151 | Renderer GL-failure-path follow-ups (frame-interpolation Phase 0 review); Ghidra callers of `func_0052F7F4` / `0051D960` can read stale upper `%eax` bits | Review / decomp follow-ups |
 | #174 | `build.sh`: missing packages found only after the compile | Source builds |
 | #75 | Dungeon map floor selector labels (`5F`, `4F`, `3F`, …) blank on bottom screen | Button frames and Link's head icon draw, text labels missing (verified vs Azahar) |
 | #68 | Fairy revive / death blackout circle blanks out the whole screen | Circle closes too far instead of leaving Link visible |
@@ -304,9 +305,9 @@ an in-game save fixes it.
 
 The order follows [Road to 1.0](#road-to-10); feature requests wait until after 1.0.
 
-1. Main-path crashes: #175 (Continue after a Game Over), #163 (Bow of Light in the final battle).
+1. Main-path crashes: #175 (Continue after a Game Over).
 2. The route gate ([SPEC-route-gate.md](docs/specs/SPEC-route-gate.md)), then a 32-bit save-state
-   stress route and #170.
+   stress route, #170 and the repeated-overwrite report in #163.
 3. The armv7 APK, its checksum and an armv7 device row in `tools/release.sh` and the release checklist;
    a non-ASCII Windows account smoke run.
 4. The low-end floor: measure an N5100-class PC and one budget phone, publish the numbers (#184, #117).
