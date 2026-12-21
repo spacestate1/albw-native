@@ -23,19 +23,23 @@ def md10(data):
     return hashlib.md5(data).hexdigest()[:10]
 
 
-def hash_file(n, branch_at=None, tag='b'):
-    """n hash lines; from line branch_at on (1-based) the lines carry another tag (a timing class)"""
+def hash_file(n, series=()):
+    """n hash lines; series: (line, tag) branch points of a timing class (each class equals the previous one up
+    to its own branch line, as the real classes do)"""
     out = []
     for i in range(1, n + 1):
-        t = tag if branch_at is not None and i >= branch_at else 'a'
+        t = 'a'
+        for at, tag in series:
+            if i >= at:
+                t = tag
         out.append(f'{i} {t}{i:08x} {i:08x}\n')
     return ''.join(out).encode()
 
 
 PREFIX = 2667
 A = hash_file(7001)
-B = hash_file(7001, 2668, 'b')
-C = hash_file(7001, 2669, 'c')
+B = hash_file(7001, [(2668, 'b')])
+C = hash_file(7001, [(2668, 'b'), (2669, 'c')])
 BLOCK = rg.ClassBlock(renderer='Mesa | llvmpipe', prefix_lines=PREFIX, prefix_md5=md10(b''.join(A.splitlines(True)[:PREFIX])),
                       classes=[rg.Cls('A', 7001, md10(A), '-'), rg.Cls('B', 7001, md10(B), '2668')])
 GL_LINE = 'GL: Mesa | llvmpipe (LLVM 20.1.2, 256 bits) | 4.5 (Core Profile) Mesa 25.2.8-0ubuntu1 (context 4.5)\n'
@@ -164,7 +168,9 @@ class Classes(unittest.TestCase):
 
     def test_accept_and_rebaseline(self):
         blocks = {BLOCK.renderer: BLOCK}
-        out = rg.accept_class(blocks, BLOCK.renderer, 'E', C, 7001)
+        self.assertEqual(rg.accept_class(blocks, BLOCK.renderer, 'E', C, 7001)[BLOCK.renderer].classes[-1].first_diff,
+                         '?')   # without the previous class's file
+        out = rg.accept_class(blocks, BLOCK.renderer, 'E', C, 7001, prev_hash=B)
         b = out[BLOCK.renderer]
         self.assertEqual([c.name for c in b.classes], ['A', 'B', 'E'])
         self.assertEqual(b.classes[-1].md5, md10(C))
