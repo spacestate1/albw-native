@@ -85,7 +85,7 @@ with `./build.sh`.
 3. Double-click `ALBW.exe` (or start with `ALBW.exe --rom path\to\game.3ds`).
 
 The Windows build is fully playable on Windows 10 version 1903 or later and Windows 11 (the minimum:
-older Windows 10 cannot pass a non-ASCII user or folder name to the game; releases up to v0.6.1 named the
+older Windows 10 can pass a non-ASCII user or folder name to the game only if every character is in the system code page; releases up to v0.6.1 named the
 package `-experimental.zip`). It includes dual-motor
 controller rumble, HD texture-pack support, RecompLauncher metadata (`recomplauncher.json`), a
 one-click updater in `Esc > Support` ([Updates](#updates)), and a bundled Mesa software OpenGL fallback for systems

@@ -206,7 +206,7 @@ Wrap `func_0032259C` via [native/wraps.txt](../../native/wraps.txt) (strong `fun
      `param_1[0x49] = (i + 1) % 3`.
 
 ### 4.3 Latency Impact & Pre-Phase Verification Gates
-| Pipeline *(illustrated: `W = 4 ms`, `2.5 ms` headroom; unmeasured: SPEC-perf-metrics Phase 2 measures it, D5)* | First visible response | Full response |
+| Pipeline *(illustrated: `W = 4 ms`, `2.5 ms` headroom; unmeasured: SPEC-perf-metrics Phase 2 would measure it, but that phase is dropped for 1.0, D5)* | First visible response | Full response |
 |---|---|---|
 | Today: 60 Hz VSync lock + late start | ≈ 23 ms | ≈ 23 ms |
 | Today: 60 Hz software pacing | ≈ 21 ms | ≈ 21 ms |
@@ -218,7 +218,8 @@ Wrap `func_0032259C` via [native/wraps.txt](../../native/wraps.txt) (strong `fun
 in section 8.1):
 1. End-to-end input latency (`ALBW_RENDER_EARLY=0` vs default): moved to
    [SPEC-perf-metrics](SPEC-perf-metrics.md) Phase 2 (input-to-present latency, its section 4.5), since
-   no latency instrumentation exists yet (D5). The table above stays an estimate until then.
+   no latency instrumentation exists yet (D5). Phase 2 is dropped for 1.0 (STATUS.md, Road to 1.0), so the
+   table above stays an estimate.
 2. Audit `func_0049AD24` (`vtbl+0x8C`, GPU-done tick callback) firing ~16 ms earlier and the
    save-state parking of `0032259C` (same-build save / load safety: PR #96 found that it can park a
    saved thread, during player-name keyboard entry `00458E18 -> 0032274C -> 00322BF0 -> vtbl+0x7C`, so

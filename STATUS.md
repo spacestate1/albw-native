@@ -13,7 +13,8 @@ after 1.0 the port moves to maintenance.
 1.0 ships when all eight hold:
 
 1. **No known crash or softlock on the main path**, including death, Game Over and Continue. The route
-   gate ([SPEC-route-gate.md](docs/specs/SPEC-route-gate.md)) covers that path.
+   gate ([SPEC-route-gate.md](docs/specs/SPEC-route-gate.md)) covers that path: its first routes in the SPEC are
+   `r7000` and `vane`, so a death -> Game Over -> Continue route is added to it for 1.0 (in progress).
 2. **In-game saves survive a crash or power loss** (`native/sdk/save_guard.h` and its host test
    `native/sdk/test/save_guard_test.c`), and formatting the save works with a `backup/` folder present.
 3. **Save states never corrupt anything:** a state that cannot load fails with a clear message, and a
@@ -42,8 +43,8 @@ after 1.0 the port moves to maintenance.
 | 4 | Partly met | `tools/release.sh` builds the AppImage and the Windows zip only; the APK is built by hand (`packaging/android/build_apk.sh`). A non-ASCII folder probe passed on Windows 11 (PR #180, [windows/README.md](windows/README.md)); Windows 10 1903-22H2 is untested and there is no non-ASCII account smoke run in the release steps |
 | 5 | Not met | The route gate is not built |
 | 6 | Not met | No floor measured or published. Reports: #184 (Samsung Galaxy A03 Core, PowerVR GE8322: low FPS), #163 (Celeron N5100: FPS drops) |
-| 7 | Not met | Portable mode keeps saves, states, settings and logs in `albw-data`, but the remembered ROM path and the AppImage's log folder stay outside it (README "Portable mode"), and no test checks the whole set |
-| 8 | Met by this update | Freeze and cadence below; SPEC table below |
+| 7 | Not met | Portable mode keeps saves, states, settings and logs in `albw-data`, but the remembered ROM path, the AppImage's log folder and, on Windows, `albw.log` (with its rotation and bug reports) next to `ALBW.exe` stay outside it (README "Portable mode"), and no test checks the whole set |
+| 8 | Partly met | Freeze and cadence below. Every SPEC has a 1.0 disposition in the table below, but the route gate is still in progress and perf-metrics, matched-coverage-scaling and release-flow have 1.0 work left |
 
 ### Feature freeze (until 1.0)
 
@@ -219,7 +220,7 @@ memory budget for the full 4K pack.
 
 ## Open issues
 
-See [ISSUES_TRIAGE.md](ISSUES_TRIAGE.md) for the full GitHub issue table. Open bugs on 2026-12-20
+[ISSUES_TRIAGE.md](ISSUES_TRIAGE.md) is an older snapshot (v0.4.1, 2026-12-08); GitHub is the current list. Open bugs on 2026-12-20
 (GitHub, after v0.7.0), the 1.0 blockers first:
 
 | Ref | Issue | Notes |
@@ -254,7 +255,7 @@ an in-game save fixes it.
 
 - **Host test suite (no ROM required):** `bash tools/run_host_tests.sh` (or
   `ALBW_HOST_TESTS_NO_32BIT=1 bash tools/run_host_tests.sh` on hosts without multilib). Runs 22
-  always-on suites, the ones CI runs on every push and pull request (`.github/workflows/host-ci.yml`):
+  always-on suites, the ones CI runs on pushes to `master` and on pull requests (`.github/workflows/host-ci.yml`):
   tripwires, script and metadata checks, render / platform / layout / save-state / build-cache /
   ARM64-tool tests, and `native/{core,framework,gameplay,hot,refs/lms,audio}`; the list is in
   [AGENTS.md](AGENTS.md) section 6. Locally it also runs 2 optional differential suites
