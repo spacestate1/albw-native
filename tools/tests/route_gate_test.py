@@ -252,8 +252,17 @@ class StressVerdict(unittest.TestCase):
     def test_missing_load(self):
         self.assertTrue(rg.stress_verdict(self.log(31, 0), self.samples(), ['slot1.state'], self.P))
 
+    def test_transient_save_buffers_are_not_growth(self):
+        # the sample is read after "Saved state" is printed, before or after the save frees its buffers (about
+        # 230 MB of address space for a 24 MB state, seen in WSL): a spike in any sample, the last one included,
+        # is not a leak
+        s = self.samples()
+        for i in (4, 23, 24, 30):
+            s[i] = rg.Sample(vm_kb=s[i].vm_kb + 235000, rss_kb=600000, fds=40)
+        self.assertEqual(rg.stress_verdict(self.log(), s, ['slot1.state'], self.P), [])
+
     def test_growth(self):
-        self.assertTrue(rg.stress_verdict(self.log(), self.samples(vm_step=4096), ['slot1.state'], self.P))
+        self.assertTrue(rg.stress_verdict(self.log(), self.samples(vm_step=8192), ['slot1.state'], self.P))
         self.assertTrue(rg.stress_verdict(self.log(), self.samples(fd_step=1), ['slot1.state'], self.P))
         # growth is measured from the second save (the first one allocates the buffers)
         s = self.samples()

@@ -12,3 +12,6 @@ save=unchanged
 hash=record
 timeout=1200
 expect=^route: death at f=
+# at the title the game's player stands at (1000, 1000, 1000) with 13 hearts (observed 2026-12-20; the field
+# behind the title logo is course 0 scene 26 again, so the course line does not tell)
+expect=^route: f=\d+ pos 1000\.000 1000\.000 1000\.000$

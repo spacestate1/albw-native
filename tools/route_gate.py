@@ -467,16 +467,28 @@ def stress_verdict(log, samples, state_files, p):
         probs.append('no .state file in the state folder')
     if len(samples) < p['saves']:
         probs.append(f'{len(samples)} /proc samples for {p["saves"]} saves')
-    elif len(samples) >= 2:
-        base, last = samples[1], samples[-1]
-        grow = (last.vm_kb - base.vm_kb) / 1024
-        if grow > p['vm_growth_mb']:
-            probs.append(f'address space grew {grow:.0f} MB from save 2 to save {len(samples)} '
-                         f'(limit {p["vm_growth_mb"]} MB)')
-        if last.fds - base.fds > p['fd_growth']:
-            probs.append(f'open files grew {last.fds - base.fds} from save 2 to save {len(samples)} '
-                         f'(limit {p["fd_growth"]})')
+    elif len(samples) >= 4:
+        g = stress_growth(samples)
+        if g['vm_mb'] > p['vm_growth_mb']:
+            probs.append(f'address space grew {g["vm_mb"]:.0f} MB (lowest of saves 2..{g["half"]} -> lowest of the '
+                         f'later saves; limit {p["vm_growth_mb"]} MB)')
+        if g['fds'] > p['fd_growth']:
+            probs.append(f'open files grew {g["fds"]} (limit {p["fd_growth"]})')
     return probs
+
+
+def stress_growth(samples):
+    """steady-state growth over the saves: the lowest value of the later half against the lowest of saves
+    2..half (save 1 allocates the save buffers once). Lowest values, because a sample is read after the
+    "Saved state" line, before or after the save has freed its buffers (a spike of about 10x the state's size
+    in address space); a leak raises the floor. Also the largest spike (peak - floor), for #163."""
+    half = max(2, len(samples) // 2)
+    early, late = samples[1:half], samples[half:]
+    floor = min(x.vm_kb for x in early)
+    return {'half': half, 'vm_mb': (min(x.vm_kb for x in late) - floor) / 1024,
+            'fds': min(x.fds for x in late) - min(x.fds for x in early),
+            'spike_mb': (max(x.vm_kb for x in samples[1:]) - floor) / 1024,
+            'floor_mb': floor / 1024, 'peak_mb': max(x.vm_kb for x in samples) / 1024}
 
 
 # ----------------------------------------------------------------------------------------- isolation
@@ -748,9 +760,10 @@ class Gate:
 
     def report(self, run):
         extra = ''
-        if run.route and run.samples:
-            s = run.samples
-            extra = f' vm {s[0].vm_kb // 1024}->{s[-1].vm_kb // 1024} MB fds {s[0].fds}->{s[-1].fds}'
+        if run.samples and len(run.samples) >= 4:
+            g = stress_growth(run.samples)
+            extra = (f' address space floor {g["floor_mb"]:.0f} MB, growth {g["vm_mb"]:+.0f} MB, peak {g["peak_mb"]:.0f} MB '
+                     f'(+{g["spike_mb"]:.0f} MB while saving), fds {run.samples[0].fds}->{run.samples[-1].fds}')
         self.out(f'{run.route} {os.path.basename(run.dir).rsplit("-", 1)[-1]} {run.status} '
                  f'class={run.cls or "-"} fp={run.fp or "-"} exit={run.rc} {run.secs:.0f} s{extra}  ({run.dir})')
         for p in run.problems:
