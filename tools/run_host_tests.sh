@@ -936,6 +936,11 @@ EOF
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -Wno-unused-function -DALBW_WINDOWS -I"$TMP" \
             native/platform/test/mkdirs_test.c -o "$TMP/mkdirs_test_win$m" || return 1
         "$TMP/mkdirs_test_win$m" || return 1
+        # the route step "mem" (memstat.h): Linux reads its own /proc, the Windows build answers "unavailable"
+        clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror native/platform/test/memstat_test.c -o "$TMP/memstat_test$m" &&
+            "$TMP/memstat_test$m" || return 1
+        clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -DALBW_WINDOWS native/platform/test/memstat_test.c \
+            -o "$TMP/memstat_test_win$m" && "$TMP/memstat_test_win$m" || return 1
         # Android: the folders a player fills over USB / adb (save sets, texture pack, Portuguese and Chinese
         # translations) exist from the first start, group-writable (android.c ALBW_ANDROID_SHARED_DIRS block)
         sed -n '/ALBW_ANDROID_SHARED_DIRS_BEGIN/,/ALBW_ANDROID_SHARED_DIRS_END/p' native/platform/android.c \

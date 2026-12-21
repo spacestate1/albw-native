@@ -2735,6 +2735,8 @@ static uint32_t scripted_keys(void) {
  * (the fairy's RESURGE action) when Link's action changes to one of them.
  *   zoom P          Esc > Display > Camera zoom out at P percent (100 = off; 200: native/NEIGHBOUR_TERRAIN.md)
  *   log             print Link's position
+ *   mem             print the process's own memory (memstat.h): "route: f=N mem vm=<kB> rss=<kB> peak=<kB> fds=<n>"
+ *                   (vm: address space now, peak: the most so far, fds: open files); "mem unavailable" on Windows
  *   quit            leave the game
  * Link's position: the object of the player update 001EA96C (albw_dbg_player), +0x30 x / y / z
  * (the words its velocity step integrates).
@@ -2770,6 +2772,7 @@ static uint32_t route_button(const char *name, size_t n) {
 }
 static int g_route_touch, g_route_tx, g_route_ty;   /* touch step: applied in plat_poll */
 #include "debugtools.c"   /* warp / spawn: the Debug menu and the route steps */
+#include "memstat.h"      /* the route step "mem" */
 /* returns the buttons to hold this frame; *pad_x / *pad_y get an analogue circle pad (or stay 0) */
 static uint32_t route_step(int *pad_x, int *pad_y) {
     static const char *spec, *cur;
@@ -2975,6 +2978,12 @@ static uint32_t route_step(int *pad_x, int *pad_y) {
         int hp = 0, mx = 0, act = -1;
         if (!albw_debug_player_hp(-1, &hp, &mx, &act))
             fprintf(stderr, "route: f=%ld hp %d/%d action %#x\n", g_plat_frames, hp, mx, act & 0xFFFF);
+        done = 1;
+    } else if (!strcmp(op, "mem")) {
+        MemStat m;
+        if (mem_stat(&m)) fprintf(stderr, "route: f=%ld mem unavailable\n", g_plat_frames);
+        else fprintf(stderr, "route: f=%ld mem vm=%ld rss=%ld peak=%ld fds=%ld\n", g_plat_frames, m.vm_kb, m.rss_kb,
+                     m.peak_kb, m.fds);
         done = 1;
     } else if (!strcmp(op, "quit")) {
         fprintf(stderr, "route: quit at f=%ld\n", g_plat_frames);
