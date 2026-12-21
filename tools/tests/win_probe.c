@@ -14,8 +14,8 @@
  * win_probe_test.sh, through WSLENV) to a folder ...\Zoë\データ (APPDATA and LOCALAPPDATA under it); all four must
  * arrive as UTF-8 (the manifest's code page). The loader's own code then writes under it: win_data_paths
  * (ALBW_DATAPATHS_BLOCK) names the files, and ALBW_LOADERFILES_BLOCK's rom_cfg_write / rom_cfg_open (pick_rom's
- * rom_path, with the move of an older one to XDG_CONFIG_HOME, to another volume too, and none read when it cannot be
- * moved), log_open (main's albw.log: next to ALBW.exe, the
+ * rom_path, with the move of an older one to XDG_CONFIG_HOME, to another volume too, a read-only one moved writable,
+ * and none read when it cannot be moved), log_open (main's albw.log: next to ALBW.exe, the
  * HOME fallback, portable) and win_data_apply (main's portable folders and XDG variables) write and read them,
  * installed and portable, names byte for byte (the wide API lists them with the same names). Not covered: pick_rom's
  * ROM search and file dialog, and the rest of main. */
@@ -379,22 +379,27 @@ static void t_nonascii(void) {
     snprintf(want, sizeof want, "%s/.local/share/albw-port/albw.log", home);
     log_check(&p, xdg, home, want, "installed, ALBW.exe's folder not writable");
 
-    /* an upgrade with XDG_CONFIG_HOME set: the rom_path above (HOME/.config) moves there (Codex review F4) */
+    /* an upgrade with XDG_CONFIG_HOME set: the rom_path above (HOME/.config) moves there (Codex review F4); a
+       read-only one arrives writable, or fs.c's rom_forget could not delete it (Codex review S2) */
     snprintf(xdg, sizeof xdg, "%s/xdg", home);
     snprintf(want, sizeof want, "%s/.config/albw-port/rom_path", home);
+    check(SetFileAttributesA(want, FILE_ATTRIBUTE_READONLY), "make the older rom_path read-only");
     check(!win_data_paths(&p, NULL, exe, is_dir, xdg, home) && !strcmp(p.rom_legacy, want), "XDG_CONFIG_HOME: the older rom_path named");
     rom_read(&p, back, sizeof back);
     check(!strcmp(back, line), "XDG_CONFIG_HOME: the older rom_path is read");
     check(!is_dir(p.rom_cfg) && GetFileAttributesA(p.rom_cfg) != INVALID_FILE_ATTRIBUTES && GetFileAttributesA(want) == INVALID_FILE_ATTRIBUTES,
           "XDG_CONFIG_HOME: the older rom_path is moved to XDG_CONFIG_HOME/albw-port");
+    check(!(GetFileAttributesA(p.rom_cfg) & FILE_ATTRIBUTE_READONLY), "XDG_CONFIG_HOME: the moved rom_path is not read-only");
     wide_name(p.rom_cfg, "rom_path");
 
     /* an older rom_path that cannot be moved (held open without delete sharing) is not read where it is: fs.c's
        rom_forget only forgets XDG_CONFIG_HOME's, and a game file it rejects would be tried on every start; with
-       nothing read the start asks again. On another volume it is moved (copied, then deleted) (Codex review R3) */
+       nothing read the start asks again. On another volume it is moved (copied, then deleted) (Codex review R3). It
+       is read-only: a copy that cannot be kept is still deleted, and the older one stays read-only (Codex review S2) */
     WinDataPaths q;
     char held_xdg[ALBW_PATH_MAX];
-    check(!win_data_paths(&q, NULL, exe, is_dir, NULL, home) && !rom_cfg_write(&q, line), "the older rom_path made again");
+    check(!win_data_paths(&q, NULL, exe, is_dir, NULL, home) && !rom_cfg_write(&q, line) &&
+          SetFileAttributesA(want, FILE_ATTRIBUTE_READONLY), "the older rom_path made again, read-only");
     WCHAR wl[ALBW_PATH_MAX];
     HANDLE held = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, want, -1, wl, ALBW_PATH_MAX) > 0
                       ? CreateFileW(wl, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL) : INVALID_HANDLE_VALUE;
@@ -411,8 +416,10 @@ static void t_nonascii(void) {
                 : "XDG_CONFIG_HOME: an older rom_path that cannot be moved is not read");
     }
     if (held != INVALID_HANDLE_VALUE) CloseHandle(held);
-    check(GetFileAttributesA(want) != INVALID_FILE_ATTRIBUTES, "the older rom_path that could not be moved is still there");
+    DWORD la = GetFileAttributesA(want);
+    check(la != INVALID_FILE_ATTRIBUTES && (la & FILE_ATTRIBUTE_READONLY), "the older rom_path that could not be moved is still there, read-only");
     if (!*g_other) {
+        SetFileAttributesA(want, FILE_ATTRIBUTE_NORMAL);
         printf("win_probe: [skip] another volume: no folder on one given, or it cannot be reached\n");
     } else {
         snprintf(held_xdg, sizeof held_xdg, "%s/xdg", g_other);
@@ -421,6 +428,7 @@ static void t_nonascii(void) {
         check(!strcmp(back, line), "XDG_CONFIG_HOME on another volume: the older rom_path is read");
         check(GetFileAttributesA(q.rom_cfg) != INVALID_FILE_ATTRIBUTES && GetFileAttributesA(want) == INVALID_FILE_ATTRIBUTES,
               "XDG_CONFIG_HOME on another volume: the older rom_path is moved there");
+        check(!(GetFileAttributesA(q.rom_cfg) & FILE_ATTRIBUTE_READONLY), "XDG_CONFIG_HOME on another volume: the moved rom_path is not read-only");
     }
 
     /* portable: an albw-data folder in the game folder; main's folders and XDG variables, rom_path and albw.log inside */

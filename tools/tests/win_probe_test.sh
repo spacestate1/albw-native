@@ -10,7 +10,8 @@
 #     (win_data_paths, and ALBW_LOADERFILES_BLOCK: pick_rom's rom_path writer and reader, main's log_open and portable
 #     folders) writes rom_path and albw.log under it, installed (the HOME fallback and an XDG_CONFIG_HOME move too)
 #     and portable, names byte for byte; an older rom_path moved to an XDG_CONFIG_HOME on another volume (a folder
-#     of this script's in WSL, through \\wsl.localhost), and not read when it cannot be moved (Codex review R3).
+#     of this script's in WSL, through \\wsl.localhost), and not read when it cannot be moved (Codex review R3); a
+#     read-only one is moved writable, so fs.c's rom_forget can delete it (Codex review S2).
 #     pick_rom's ROM search and file dialog are not covered.
 # Always checked here: the block's CreateFileA call (comments removed) passes CREATE_NEW and
 # FILE_FLAG_OPEN_REPARSE_POINT. The Windows leg needs MinGW-w64 (i686 gcc, windres) and WSL interop; it is skipped

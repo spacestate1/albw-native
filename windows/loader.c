@@ -2599,15 +2599,24 @@ static void log_open(const WinDataPaths *p, const char *exe_dir, const char *hom
    the file an older loader kept in HOME/.config (p->rom_legacy) is moved to p->rom_cfg first (Codex review F4), on
    another volume too (copied, then deleted). Never read where it is: fs.c forgets a rejected game file only in
    p->rom_cfg (rom_forget), and one left in HOME/.config would be tried on every start; when it cannot be moved
-   (or a copy was made but the older file stays), nothing is read and the start asks again (Codex review R3) */
+   (or a copy was made but the older file stays), nothing is read and the start asks again (Codex review R3). A
+   read-only older file is moved writable: rom_forget could not delete a read-only rom_cfg, nor this function a
+   read-only copy it must take back; one that is not moved stays read-only (Codex review S2) */
 static FILE *rom_cfg_open(const WinDataPaths *p) {
     FILE *f = fopen(p->rom_cfg, "r");
-    if (!f && *p->rom_cfg && *p->rom_legacy && GetFileAttributesA(p->rom_legacy) != INVALID_FILE_ATTRIBUTES) {
+    DWORD la;
+    if (!f && *p->rom_cfg && *p->rom_legacy && (la = GetFileAttributesA(p->rom_legacy)) != INVALID_FILE_ATTRIBUTES) {
         albw_win_upd_mkdirs(p->rom_cfg, 1);
+        if (la & FILE_ATTRIBUTE_READONLY) SetFileAttributesA(p->rom_legacy, la & ~FILE_ATTRIBUTE_READONLY);
         if (MoveFileExA(p->rom_legacy, p->rom_cfg, MOVEFILE_COPY_ALLOWED)) {
+            DWORD ca = GetFileAttributesA(p->rom_cfg);   /* still read-only when the attribute could not be cleared */
+            if (ca != INVALID_FILE_ATTRIBUTES && (ca & FILE_ATTRIBUTE_READONLY))
+                SetFileAttributesA(p->rom_cfg, ca & ~FILE_ATTRIBUTE_READONLY);
             if (GetFileAttributesA(p->rom_legacy) == INVALID_FILE_ATTRIBUTES) f = fopen(p->rom_cfg, "r");
             else DeleteFileA(p->rom_cfg);   /* copied, but the older one could not be deleted: no second copy */
         }
+        if ((la & FILE_ATTRIBUTE_READONLY) && GetFileAttributesA(p->rom_legacy) != INVALID_FILE_ATTRIBUTES)
+            SetFileAttributesA(p->rom_legacy, la);   /* not moved: as it was */
     }
     return f;
 }
