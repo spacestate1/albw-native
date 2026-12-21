@@ -97,7 +97,9 @@ Command-line flags handled by `ALBW.exe` (and matching environment variables):
 
 - **ROM discovery:** `roms\*.3ds` / `*.cci` or a `.3ds` next to `ALBW.exe` is picked up
   automatically; otherwise a file dialog asks on the first start and remembers the choice in
-  `%USERPROFILE%\.config\albw-port\rom_path` (portable mode: `albw-data\config\albw-port\rom_path`).
+  `%USERPROFILE%\.config\albw-port\rom_path`, or `%XDG_CONFIG_HOME%\albw-port\rom_path` when `XDG_CONFIG_HOME`
+  is set (a file an older version left in `%USERPROFILE%\.config\albw-port\` is moved there on the first start;
+  portable mode: `albw-data\config\albw-port\rom_path`).
 - **Saves, save states, settings, screenshots:** `%USERPROFILE%\.local\share\albw-port\` and
   `%USERPROFILE%\.config\albw-port\` (same layout as on Linux). Create an `albw-data\` folder next
   to `ALBW.exe` (or set `ALBW_DATA_DIR`) for portable mode: then everything the game keeps, `rom_path` and

@@ -58,8 +58,17 @@ int main(void) {
     if (p.portable) { printf("FAIL installed: portable\n"); fails++; }
     expect("installed, rom_path", p.rom_cfg, "C:/Users/\xe3\x83\x87\xe3\x83\xbc\xe3\x82\xbf/.config/albw-port/rom_path");
     expect("installed, log folder", p.log_dir, "");
+    expect("installed, no older rom_path", p.rom_legacy, "");
     win_data_paths(&p, NULL, exe, fake_is_dir, "C:/xdg", home);
     expect("installed, XDG_CONFIG_HOME rom_path", p.rom_cfg, "C:/xdg/albw-port/rom_path");
+    /* the file v0.7.0 and older kept under HOME whatever XDG_CONFIG_HOME was: moved on upgrade (Codex review F4) */
+    expect("installed, XDG_CONFIG_HOME: older rom_path", p.rom_legacy, "C:/Users/\xe3\x83\x87\xe3\x83\xbc\xe3\x82\xbf/.config/albw-port/rom_path");
+    win_data_paths(&p, NULL, exe, fake_is_dir, "C:/Users/\xe3\x83\x87\xe3\x83\xbc\xe3\x82\xbf/.config", home);
+    expect("installed, XDG_CONFIG_HOME = HOME/.config: no older rom_path", p.rom_legacy, "");
+    g_dir = "C:/Games/Zo\xc3\xab/ALBW/albw-data";
+    win_data_paths(&p, NULL, exe, fake_is_dir, "C:/xdg", home);
+    expect("portable: no older rom_path", p.rom_legacy, "");
+    g_dir = NULL;
 
     /* a data folder whose files' names do not fit: -1, never a cut path */
     char big[ALBW_PATH_MAX];

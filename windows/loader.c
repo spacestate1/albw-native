@@ -2487,12 +2487,16 @@ static int rom_from_legacy(const char *s, char *out, size_t n) {
    before it opens the log, rom_path is config/albw-port/rom_path (where native/sdk/fs.c rom_open_locked reads and
    rom_forget forgets it) and the log is in state/albw-port (as the AppImage's). Otherwise rom_path is
    XDG_CONFIG_HOME/albw-port/rom_path, else HOME/.config/albw-port/rom_path (fs.c's order), and log_dir is empty (the
-   log goes next to ALBW.exe, else in HOME/.local/share/albw-port). 0, or -1 when a name does not fit (never cut). */
+   log goes next to ALBW.exe, else in HOME/.local/share/albw-port). With XDG_CONFIG_HOME set, rom_legacy is
+   HOME/.config/albw-port/rom_path, where v0.7.0 and older kept it whatever XDG_CONFIG_HOME said: pick_rom moves it to
+   rom_cfg when that is missing (Codex review F4); else rom_legacy is empty. 0, or -1 when a name does not fit (never
+   cut). */
 typedef struct {
     int portable;
     char base[ALBW_PATH_MAX];
     char env[3][ALBW_PATH_MAX + 24];
     char rom_cfg[ALBW_PATH_MAX];
+    char rom_legacy[ALBW_PATH_MAX];
     char log_dir[ALBW_PATH_MAX];
 } WinDataPaths;
 static int win_data_paths(WinDataPaths *p, const char *data_dir, const char *exe_dir, int (*is_dir)(const char *),
@@ -2516,6 +2520,10 @@ static int win_data_paths(WinDataPaths *p, const char *data_dir, const char *exe
     }
     int r = xdg_config && *xdg_config ? snprintf(p->rom_cfg, sizeof p->rom_cfg, "%s/albw-port/rom_path", xdg_config)
                                       : snprintf(p->rom_cfg, sizeof p->rom_cfg, "%s/.config/albw-port/rom_path", home ? home : ".");
+    if (xdg_config && *xdg_config) {
+        int l = snprintf(p->rom_legacy, sizeof p->rom_legacy, "%s/.config/albw-port/rom_path", home ? home : ".");
+        if (l < 0 || l >= (int)sizeof p->rom_legacy || !strcmp(p->rom_legacy, p->rom_cfg)) p->rom_legacy[0] = 0;
+    }
     if (r >= 0 && r < (int)sizeof p->rom_cfg) return 0;
     p->rom_cfg[0] = 0;   /* no remembered game file */
     return -1;
@@ -2532,6 +2540,12 @@ static void pick_rom(void) {
     char line[ALBW_PATH_MAX] = "";
     const char *cfg = g_paths.rom_cfg;
     FILE *f = fopen(cfg, "r");
+    if (!f && *cfg && *g_paths.rom_legacy && GetFileAttributesA(g_paths.rom_legacy) != INVALID_FILE_ATTRIBUTES) {
+        /* upgrade with XDG_CONFIG_HOME set: the older loader's file moves where fs.c reads and forgets it (rom_forget);
+           read in place when it cannot be moved */
+        albw_win_upd_mkdirs(cfg, 1);
+        f = MoveFileExA(g_paths.rom_legacy, cfg, 0) ? fopen(cfg, "r") : fopen(g_paths.rom_legacy, "r");
+    }
     if (f) { if (fgets(line, sizeof line, f)) line[strcspn(line, "\r\n")] = 0; fclose(f); }
     rom_path_resolve(line, sizeof line, rom_readable, rom_from_legacy);
     if (!*line || _access(line, 4)) {

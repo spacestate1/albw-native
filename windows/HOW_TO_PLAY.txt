@@ -24,7 +24,8 @@ file there (and delete rom_path if it names the European one).
 1. Unzip this folder anywhere (keep all files together).
 2. Put your .3ds file in the "roms" folder inside it (or next to ALBW.exe).
 3. Double-click ALBW.exe. If no .3ds file is found there, it asks for one the first time; the
-   choice is remembered (in %USERPROFILE%\.config\albw-port\rom_path - delete that file to choose again).
+   choice is remembered (in %USERPROFILE%\.config\albw-port\rom_path, or %XDG_CONFIG_HOME%\albw-port\rom_path
+   if XDG_CONFIG_HOME is set - delete that file to choose again).
 
 Saves and save states live in %USERPROFILE%\.local\share\albw-port\ (saves: save\, with
 automatic copies in save\backup\; save states: states\ for the European ROM, states-usa\ for the
@@ -88,6 +89,7 @@ if you no longer want them:
                                            (or ALBW_CONSOLE=1)
   %USERPROFILE%\.config\albw-port\        settings, the remembered game file (rom_path), compiled
                                            shaders (programs.cache, programs.bin), update.cache
+                                           (%XDG_CONFIG_HOME%\albw-port\ if XDG_CONFIG_HOME is set)
 Deleting the save folder deletes your saves for good: copy it somewhere first if you may play again.
 The game never changes or deletes your .3ds file (but deleting this folder deletes one kept in it).
 With an albw-data folder next to ALBW.exe (portable mode), these folders are inside it instead,
