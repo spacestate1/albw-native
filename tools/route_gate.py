@@ -72,6 +72,9 @@ class Route:
     timeout: int = 1500
     expect: list = dataclasses.field(default_factory=list)
     forbid: list = dataclasses.field(default_factory=list)
+    end_after: object = None   # the log's end: the lines after the last one matching it (expect_end / forbid_end)
+    expect_end: list = dataclasses.field(default_factory=list)
+    forbid_end: list = dataclasses.field(default_factory=list)
     hash: str = 'off'
     lines: int = 0
     prefix: int = 2667
@@ -126,8 +129,10 @@ def parse_route(text, name, root=ROOT):
                 r.env[ek] = ev
             elif k == 'shots':
                 r.shots = v
-            elif k in ('expect', 'forbid'):
-                (r.expect if k == 'expect' else r.forbid).append(re.compile(v, re.M))
+            elif k in ('expect', 'forbid', 'expect_end', 'forbid_end'):
+                getattr(r, k).append(re.compile(v, re.M))
+            elif k == 'end_after':
+                r.end_after = re.compile(v, re.M)
             elif k == 'hash':
                 if v not in ('classes', 'record', 'off'):
                     raise RouteError(f'{name}.route:{no}: hash= classes, record or off')
@@ -168,6 +173,8 @@ def parse_route(text, name, root=ROOT):
     r.route = ';'.join(routes)
     if r.hash == 'classes' and r.lines <= 0:
         raise RouteError(f'{name}.route: hash=classes needs lines=')
+    if (r.expect_end or r.forbid_end) and r.end_after is None:
+        raise RouteError(f'{name}.route: expect_end= / forbid_end= need end_after=')
     if r.save == 'unchanged' and not r.from_route:
         raise RouteError(f'{name}.route: save=unchanged needs from=')
     if r.check == 'ssstress':
@@ -420,6 +427,24 @@ def check_log(log, r, rc):
     for pat in r.expect:
         if not pat.search(log):
             probs.append(f'expected line missing: /{pat.pattern}/')
+    if r.end_after is not None and (r.expect_end or r.forbid_end):   # in order: what the route ends with
+        last = None
+        for last in r.end_after.finditer(log):
+            pass
+        if last is None:
+            probs.append(f'no line /{r.end_after.pattern}/: the end of the route is not checked')
+        else:
+            nl = log.find('\n', last.end())
+            tail = log[nl + 1:] if nl >= 0 else ''
+            for pat in r.expect_end:
+                if not pat.search(tail):
+                    probs.append(f'expected after the last /{r.end_after.pattern}/: /{pat.pattern}/')
+            for pat in r.forbid_end:
+                m = pat.search(tail)
+                if m:
+                    e = tail.find('\n', m.start())
+                    line = tail[tail.rfind('\n', 0, m.start()) + 1:e if e >= 0 else None].strip()[:200]
+                    probs.append(f'forbidden after the last /{r.end_after.pattern}/: {line}')
     if r.hash != 'off':
         hs = hash_summary(log)
         if hs is None:

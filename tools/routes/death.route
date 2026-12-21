@@ -20,3 +20,9 @@ expect=^route: alive at f=
 # the title has a player too (1000, 1000, 1000, full hearts: death_quit), so waitalive passes there: Continue
 # must bring Link back in the field, not on the title
 forbid=^route: f=\d+ pos 1000\.000 1000\.000 1000\.000$
+# in order (Codex review F3): after Continue (the last "alive" line, from waitalive), the final log block is
+# Link in the field (course 0, FieldLight: the vane's course; pin the scene once #175 is fixed and the respawn
+# is seen), not at the title's position, with hearts; and no "no player" there
+end_after=^route: alive at f=
+expect_end=^route: f=(\d+) course 0 scene \d+ [^\n]*$(?:\n(?!route: )[^\n]*)*\nroute: f=\1 pos (?!1000\.000 1000\.000 1000\.000$)[-\d.]+ [-\d.]+ [-\d.]+$(?:\n(?!route: )[^\n]*)*\nroute: f=\1 hp [1-9]\d*/\d+ action
+forbid_end=^route: f=\d+ no player

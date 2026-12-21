@@ -75,7 +75,7 @@ class RouteFiles(unittest.TestCase):
 
     def test_unknown_key_and_bad_values_refused(self):
         for bad in ('colour=red\n', 'hash=maybe\n', 'save=sometimes\n', 'lines=many\n', 'expect=(\n',
-                    'save_patch=0xC3\n', 'noequals\n', 'check=other\n'):
+                    'save_patch=0xC3\n', 'noequals\n', 'check=other\n', 'expect_end=x\n'):
             with self.assertRaises(rg.RouteError, msg=bad):
                 rg.parse_route(bad, name='bad', root=ROOT)
 
@@ -231,14 +231,53 @@ class LogChecks(unittest.TestCase):
         # at the title the game has a player (1000, 1000, 1000) with full hearts: waitalive passes there, so a
         # Continue that lands on the title (or a Quit chosen by mistake) must not pass the death route
         r = rg.load_route('death', ROOT)
-        log = (GL_LINE + 'route: death at f=3203 hp 0/12 action 0\n'
+        log = self.DEATH_GOOD.replace('pos 6.000 3.000 50.000', 'pos 1000.000 1000.000 1000.000')
+        self.assertTrue(any('1000.000' in p for p in rg.check_log(log, r, 0)), rg.check_log(log, r, 0))
+        self.assertEqual(rg.check_log(self.DEATH_GOOD, r, 0), [])
+
+    DEATH_GOOD = (GL_LINE + 'route: f=3201 course 0 scene 26 (file 27)\n'
+                  'route: death at f=3203 hp 0/12 action 0\n'
+                  'route: player death (action 0x98, hp 0/12) at f=3204\n'
+                  'route: f=3604 course 0 scene 26 (file 27)\n'
+                  'route: alive at f=4100 hp 12/12 action 0\n'
+                  'perf: t=200 fps=24\n'
+                  'route: f=4400 course 0 scene 26 (file 27)\n'
+                  'route: f=4400 pos 6.000 3.000 50.000\n'
+                  'route: f=4400 hp 12/12 action 0\n'
+                  'interp-producer: hash-summary lines=4401 read-failed=0 write-failed=0 unpresented=0 status=COMPLETE\n'
+                  'route: quit at f=4401\n')
+
+    def test_death_continue_needs_link_alive_in_the_field_at_the_end(self):
+        # Codex review F3: the expects matched anywhere and in any order; a run whose last log after Continue
+        # has no player (or another course, or 0 hearts) passed
+        r = rg.load_route('death', ROOT)
+        self.assertEqual(rg.check_log(self.DEATH_GOOD, r, 0), [])
+        bad = (GL_LINE + 'route: death at f=3203 hp 0/12 action 0\n'
                'route: player death (action 0x98, hp 0/12) at f=3204\n'
-               'route: alive at f=4900 hp 52/52 action 0x90\n'
-               'route: f=5200 pos 1000.000 1000.000 1000.000\n'
+               'route: alive at f=4100 hp 12/12 action 0\n'
+               'route: f=5200 course 8 scene 1 (file 2)\n'
+               'route: f=5200 no player\n'
                'interp-producer: hash-summary lines=5201 read-failed=0 write-failed=0 unpresented=0 status=COMPLETE\n'
                'route: quit at f=5201\n')
-        self.assertTrue(any('1000.000' in p for p in rg.check_log(log, r, 0)), rg.check_log(log, r, 0))
-        self.assertEqual(rg.check_log(log.replace('1000.000 1000.000 1000.000', '6.000 3.000 50.000'), r, 0), [])
+        self.assertTrue(rg.check_log(bad, r, 0))
+        no_hearts = self.DEATH_GOOD.replace('route: f=4400 hp 12/12', 'route: f=4400 hp 0/12')
+        self.assertTrue(rg.check_log(no_hearts, r, 0))
+        # a good field block before the last "alive" line does not count: after it, no player
+        early = (GL_LINE + 'route: death at f=3203 hp 0/12 action 0\n'
+                 'route: player death (action 0x98, hp 0/12) at f=3204\n'
+                 'route: f=3300 course 0 scene 26 (file 27)\n'
+                 'route: f=3300 pos 6.000 3.000 50.000\n'
+                 'route: f=3300 hp 12/12 action 0\n'
+                 'route: alive at f=4100 hp 12/12 action 0\n'
+                 'route: f=4400 no player\n'
+                 'interp-producer: hash-summary lines=4401 read-failed=0 write-failed=0 unpresented=0 status=COMPLETE\n'
+                 'route: quit at f=4401\n')
+        self.assertTrue(rg.check_log(early, r, 0))
+        # #175 today: the crash and exit status come first
+        crash = self.DEATH_GOOD.split('route: alive at')[0] + '==== ALBW crash: SIGSEGV (invalid memory access)\n'
+        probs = rg.check_log(crash, r, -11)
+        self.assertTrue(probs[0].startswith('exit status'), probs)
+        self.assertTrue(probs[2].startswith('forbidden: ==== ALBW crash'), probs)
 
     DQ_GOOD = (GL_LINE + 'route: f=3201 course 0 scene 26 (file 27)\n'
                'route: f=3201 pos 6.000 3.000 50.000\n'

@@ -368,7 +368,11 @@ doing as one PR; not worth more until a route reaches a story point a bug depend
    `save NAME --rebaseline [--runs N]` writes a block from fresh runs (they must agree on the prefix; the
    distinct files become classes A, B, ...): the path for an intentional render change or a Mesa update.
    `--accept-class` adds one class from the newest UNDECIDED run (or `--run DIR`).
-3. **`expect=` / `forbid=` are regexes** (frame numbers vary on closed-loop routes).
+3. **`expect=` / `forbid=` are regexes** (frame numbers vary on closed-loop routes), matched anywhere in the
+   log. What a route must *end* with is checked in order: `end_after=REGEX` names the last line of the log
+   the end starts after, `expect_end=` / `forbid_end=` are matched only in the lines after it (`death`:
+   after the last `route: alive at`, one log block with course 0, a position other than the title's and
+   hearts above 0, and no `no player`).
 4. **Hash checks are per route:** `hash=classes` (r7000, vane, ss, ssfresh), `record` (fingerprint kept,
    no verdict: death, death_quit) or `off` (ssstress); `prefix=` per route (ssfresh: 0, it is
    deterministic and compared whole).
