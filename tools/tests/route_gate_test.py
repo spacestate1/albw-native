@@ -876,6 +876,20 @@ class SaveCompare(unittest.TestCase):
         self.assertEqual(sc.compare_dirs(self.ref, self.new), [])
         self.assertEqual(sc.validate_dir(self.new), [])
 
+    def test_validate_needs_latest_and_every_slot(self):
+        # Codex review F5: a folder without backup/latest/, or without Save_2.bin, was valid (real vane runs have
+        # backup/latest/ and SaveCommon.bin + Save_0..2.bin in both)
+        write_dir(self.new, latest=False)
+        self.assertIn('backup/latest', '\n'.join(sc.validate_dir(self.new)))
+        write_dir(self.ref)
+        for sub in ('savedata', 'backup/latest'):
+            os.remove(os.path.join(self.ref, sub, 'Save_2.bin'))
+        self.assertIn('Save_2.bin', '\n'.join(sc.validate_dir(self.ref)))
+        # backup/latest/ short of a file that savedata/ has
+        write_dir(self.new)
+        os.remove(os.path.join(self.new, 'backup', 'latest', 'Save_1.bin'))
+        self.assertIn('backup/latest/Save_1.bin', '\n'.join(sc.validate_dir(self.new)))
+
     def test_missing_file(self):
         write_dir(self.ref)
         write_dir(self.new)

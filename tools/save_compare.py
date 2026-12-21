@@ -9,7 +9,8 @@
 A save folder is what ALBW_SAVE_DIR holds: savedata/Save_N.bin (0x1604 bytes), savedata/SaveCommon.bin
 (0x200), savedata.format (text), backup/latest/ (save_guard.h: a copy of the last committed set) and
 sharedext/.../gamecoin.dat (the Play Coin file, dated by host local time: never compared). backup/auto-NN/
-(the start-up copies of the saves a run began with) is not compared either.
+(the start-up copies of the saves a run began with) is not compared either. A valid folder has SaveCommon.bin
+and Save_0..2.bin in savedata/ and backup/latest/ (every committed save writes them all).
 
 Layout: docs/research/save-layout-notes.md (the one table; tools/item_save.py writes the same offsets).
 Save_N.bin has three CRC-32 (zlib, little-endian) blocks: 0x000..0xDFB -> 0xDFC, 0xE00..0x13FB -> 0x13FC,
@@ -34,6 +35,8 @@ SAVE_BLOCKS = ((0x0000, 0x0DFC), (0x0E00, 0x13FC), (0x1400, 0x15FC))   # (start,
 COMMON_BLOCKS = ((0x000, 0x1FC),)
 MASK = {'save': [(0x260, 0x262)], 'common': []}
 SKIP = ('gamecoin.dat',)
+SLOTS = 3
+REQUIRED = ['SaveCommon.bin'] + [f'Save_{i}.bin' for i in range(SLOTS)]   # in savedata/ and backup/latest/
 
 COURSES = ['FieldLight', 'FieldDark', 'IndoorLight', 'IndoorDark', 'CaveLight', 'CaveDark', 'Dummy7',
            'CrossBattle', 'Demo', 'DungeonEast', 'DungeonWind', 'DungeonWater', 'DungeonDokuro',
@@ -217,15 +220,19 @@ def _files(d):
     return out
 
 
-def validate_dir(d):
-    """sizes and CRCs of every save file; backup/latest equals savedata"""
+def validate_dir(d, complete=True):
+    """sizes and CRCs of every save file; backup/latest equals savedata. complete: savedata/ has SaveCommon.bin
+    and Save_0..2.bin and backup/latest/ exists (every save the game commits writes them all: Codex review F5)"""
     probs = []
     sd = os.path.join(d, 'savedata')
     if not os.path.isdir(sd):
         return [f'{d}: no savedata/ folder']
     names = sorted(n for n in os.listdir(sd) if kind_of(n))
-    if 'SaveCommon.bin' not in names:
-        probs.append('savedata/SaveCommon.bin missing')
+    for n in (REQUIRED if complete else ['SaveCommon.bin']):
+        if n not in names:
+            probs.append(f'savedata/{n} missing')
+    if complete and not os.path.isdir(os.path.join(d, 'backup', 'latest')):
+        probs.append('backup/latest/ missing (save_guard: the copy of the last committed set)')
     for sub in ('savedata', 'backup/latest'):
         p = os.path.join(d, sub)
         if not os.path.isdir(p):

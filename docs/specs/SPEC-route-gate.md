@@ -209,7 +209,8 @@ layout):
 
 1. **Validity first**: each `Save_N.bin` is 0x1604 bytes and its three block CRCs hold
    (`save-layout-notes.md:21-22`), `SaveCommon.bin` is 0x200 with its CRC; `backup/latest/` equals
-   `savedata/` (`save_guard.h:6-7`).
+   `savedata/` (`save_guard.h:6-7`). As built: `SaveCommon.bin`, `Save_0..2.bin` and `backup/latest/`
+   must all be there (every committed save writes them; a folder missing one is invalid, not skipped).
 2. **Masked byte compare** of `SaveCommon.bin` and every `Save_N.bin`. Masked: the bytes section
    3 found varying, and the CRC words (`0xDFC`, `0x13FC`, `0x15FC`, `0x1FC`), which are validated
    in step 1 instead, since they change with any masked byte. `gamecoin.dat` is not compared:
