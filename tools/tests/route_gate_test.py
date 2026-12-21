@@ -100,6 +100,10 @@ class RouteFiles(unittest.TestCase):
 
     def test_sets(self):
         self.assertEqual(rg.expand_targets(['quick'], ROOT), ['r7000'])
+        self.assertEqual(rg.expand_targets(['ss'], ROOT), ['ss'])   # a route name is never a set name
+        self.assertEqual(rg.expand_targets(['states'], ROOT), ['ss', 'ssfresh'])
+        for name in rg.SETS:
+            self.assertNotIn(name, rg.list_routes(ROOT))
         self.assertEqual(rg.expand_targets([], ROOT), ['vane'])
         allr = rg.expand_targets(['all'], ROOT)
         self.assertIn('vane', allr)

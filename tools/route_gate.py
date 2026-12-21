@@ -21,7 +21,7 @@ save / state / shader-cache folders under build/route-gate/<stamp>/), and gives 
   4. check=ssstress: every save-state request saved, the load loaded, no temp files left, address space and
      open files did not grow over the route's limits (sampled from /proc on each save).
 
-Sets: quick = r7000; ss = ss ssfresh; bugs = death death_quit ssstress; all = every route not marked experimental;
+Sets: quick = r7000; states = ss ssfresh; bugs = death death_quit ssstress; all = every route not marked experimental;
 default (no ROUTE) = vane. Exit status: 0 PASS, 1 FAIL, 2 setup / no reference, 3 UNDECIDED.
 
 Environment: ALBW_ROM (else ~/.config/albw-port/rom_path; nothing else there is read), ALBW_GATE_BIN (default
@@ -44,7 +44,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROUTES = os.path.join('tools', 'routes')
-SETS = {'quick': ['r7000'], 'ss': ['ss', 'ssfresh'], 'bugs': ['death', 'death_quit', 'ssstress']}
+SETS = {'quick': ['r7000'], 'states': ['ss', 'ssfresh'], 'bugs': ['death', 'death_quit', 'ssstress']}
 DEFAULT = ['vane']
 DEFAULT_FORBID = [r'==== ALBW crash', r'^route: FAILED', r'^route: unknown step', r'interp-hash-fail:',
                   r'stub \S+ called', r'Save state \d+ failed', r'Cannot (save|load) state']
@@ -790,12 +790,13 @@ def _cmd_check(a, gate, names, root):
 
 def _variant(a, gate, r):
     var = dict(kv.split('=', 1) for kv in a.variant.split())
-    statuses, base, vv = [], [], []
+    statuses, base, vv, base_runs = [], [], [], []
     for i in range(1, a.pairs + 1):
         out = {}
         t1 = threading.Thread(target=lambda: out.__setitem__('b', gate.run_once(r, f'base{i}')))
         t2 = threading.Thread(target=lambda: out.__setitem__('v', gate.run_once(r, f'var{i}', var)))
         t1.start(), t2.start(), t1.join(), t2.join()
+        base_runs.append(out['b'])
         for k in ('b', 'v'):
             gate.report(out[k])
             statuses.append(out[k].status)
@@ -805,6 +806,8 @@ def _variant(a, gate, r):
     if st == PASS and a.strict_class and not strict_pair_ok(base, vv):
         gate.out('    strict: no baseline / variant pair in the same class with identical hash files')
         st = UNDECIDED
+    if st == PASS:   # the input of a dependent route (state= / from=): a baseline run
+        gate.passed[r.name] = base_runs[0]
     return st
 
 
