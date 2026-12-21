@@ -4,7 +4,8 @@
  *   win_probe <work folder>     0 = passed, 1 = failed, 77 = cannot run here (skipped)
  * open_linux (ALBW_OPEN_BLOCK): open(O_CREAT | O_EXCL) never follows a link at the name, a dangling symbolic link
  * included (GitHub #122: _open(_O_EXCL) followed it and created its target).
- * lx_nftw (ALBW_NFTW_BLOCK): a top folder that is a junction is reported as a link and not walked (Codex review F2).
+ * lx_nftw (ALBW_NFTW_BLOCK): a top folder that is a junction is reported as a link and not walked (Codex review F2), also
+ * in a folder that may not be listed, and a top folder that cannot be looked at is not walked (Codex review R1).
  * Folders named outside ASCII: HOME, USERPROFILE, APPDATA and LOCALAPPDATA are set for this process only (by
  * win_probe_test.sh, through WSLENV) to a folder ...\Zoë\データ (APPDATA and LOCALAPPDATA under it); all four must
  * arrive as UTF-8 (the manifest's code page). The loader's own code then writes under it: win_data_paths
@@ -23,6 +24,7 @@
 #include <stdint.h>
 #include <direct.h>
 #include <winioctl.h>
+#include <aclapi.h>
 #include "open_block.inc"
 #include "../../windows/update_check.h"   /* ALBW_PATH_MAX, albw_win_upd_mkdirs (as in the loader) */
 #include "datapaths_block.inc"
@@ -150,7 +152,7 @@ static void t_nftw_link(void) {
         lx_nftw(at("wjunc"), (void *)wipe_cb, 16, 0);
         check(g_top_type == 4, "nftw on a junction: reported as FTW_SL at level 0");
         check(exists(at("wtarget\\keep.txt")), "nftw on a junction: the target's file survives the format's walk");
-        check(path_is_link(at("wjunc")) && !path_is_link(at("wtarget")), "path_is_link: the junction, not its target");
+        check(path_is_link(at("wjunc")) == 1 && path_is_link(at("wtarget")) == 0, "path_is_link: the junction, not its target");
         RemoveDirectoryA(at("wjunc"));
     }
     g_top_type = -1;   /* the walk does delete in a plain folder (a check above that passes is no empty walk) */
@@ -158,6 +160,96 @@ static void t_nftw_link(void) {
     check(g_top_type == 5 && !exists(at("wtarget\\keep.txt")), "nftw on a plain folder: its file is deleted");
     DeleteFileA(at("wtarget\\keep.txt"));
     RemoveDirectoryA(at("wtarget"));
+}
+/* a deny entry for this user (mask) on path itself (a link: not its target); the DACL before it in *sd */
+static int deny_self(const char *path, DWORD mask, PSECURITY_DESCRIPTOR *sd, PACL *old) {
+    WCHAR w[ALBW_PATH_MAX];
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, w, ALBW_PATH_MAX) <= 0) return 0;
+    HANDLE h = CreateFileW(w, READ_CONTROL | WRITE_DAC, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                           OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    EXPLICIT_ACCESSW ea;
+    memset(&ea, 0, sizeof ea);
+    ea.grfAccessPermissions = mask;
+    ea.grfAccessMode = DENY_ACCESS;
+    ea.grfInheritance = NO_INHERITANCE;
+    ea.Trustee.TrusteeForm = TRUSTEE_IS_NAME;
+    ea.Trustee.TrusteeType = TRUSTEE_IS_USER;
+    ea.Trustee.ptstrName = L"CURRENT_USER";
+    PACL acl = NULL;
+    int ok = !GetSecurityInfo(h, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, old, NULL, sd) &&
+             !SetEntriesInAclW(1, &ea, *old, &acl) &&
+             !SetSecurityInfo(h, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, acl, NULL);
+    if (acl) LocalFree(acl);
+    CloseHandle(h);
+    return ok;
+}
+/* path's DACL back as deny_self found it */
+static void undeny(const char *path, PSECURITY_DESCRIPTOR sd, PACL old) {
+    WCHAR w[ALBW_PATH_MAX];
+    if (!sd) return;
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, w, ALBW_PATH_MAX) > 0) {
+        HANDLE h = CreateFileW(w, READ_CONTROL | WRITE_DAC, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                               OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+        if (h != INVALID_HANDLE_VALUE) {
+            if (SetSecurityInfo(h, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, old, NULL))
+                printf("win_probe: cannot restore the access of %s\n", path);
+            CloseHandle(h);
+        }
+    }
+    LocalFree(sd);
+}
+static int g_walk_calls;
+static int count_cb(const char *p, const void *st, int type, const int32_t *ftw) { g_walk_calls++; return wipe_cb(p, st, type, ftw); }
+/* lx_nftw on a junction in a folder that may not be listed: FindFirstFileW on the junction's name fails there, though
+   the junction itself lists (its target's entries). Still reported as a link and not walked; and when the junction
+   cannot be looked at at all, the walk does not start: nothing is deleted in its target (Codex review R1) */
+static void t_nftw_unlisted(void) {
+    char junc[1100];
+    snprintf(junc, sizeof junc, "%s", at("ulocked\\wjunc"));
+    check(CreateDirectoryA(at("ulocked"), NULL) && CreateDirectoryA(at("utarget"), NULL), "make the folders");
+    put_file(at("utarget\\keep.txt"));
+    if (!make_junction(junc, at("utarget"))) {
+        printf("win_probe: FAIL cannot make a junction (error %lu)\n", GetLastError());
+        fails++;
+        return;
+    }
+    PSECURITY_DESCRIPTOR sd_dir = NULL, sd_junc = NULL;
+    PACL old_dir = NULL, old_junc = NULL;
+    if (!deny_self(at("ulocked"), FILE_LIST_DIRECTORY, &sd_dir, &old_dir)) {
+        printf("win_probe: FAIL cannot deny listing a folder (error %lu)\n", GetLastError());
+        fails++;
+    } else {
+        WIN32_FIND_DATAA fd;
+        HANDLE h = FindFirstFileA(junc, &fd);
+        check(h == INVALID_HANDLE_VALUE, "the folder holding the junction cannot be listed");
+        if (h != INVALID_HANDLE_VALUE) FindClose(h);
+        g_top_type = -1;
+        g_walk_calls = 0;
+        lx_nftw(junc, (void *)count_cb, 16, 0);
+        check(g_top_type == 4 && g_walk_calls == 1, "nftw on a junction in an unlisted folder: reported as FTW_SL, not walked");
+        check(exists(at("utarget\\keep.txt")), "nftw on a junction in an unlisted folder: the target's file survives");
+        /* the junction's own attributes denied too: nothing can say it is a link */
+        undeny(at("ulocked"), sd_dir, old_dir);
+        sd_dir = NULL;
+        put_file(at("utarget\\keep.txt"));
+        if (!deny_self(junc, FILE_READ_ATTRIBUTES, &sd_junc, &old_junc) ||
+            !deny_self(at("ulocked"), FILE_LIST_DIRECTORY, &sd_dir, &old_dir)) {
+            printf("win_probe: FAIL cannot deny the junction's attributes (error %lu)\n", GetLastError());
+            fails++;
+        } else {
+            g_walk_calls = 0;
+            int r = lx_nftw(junc, (void *)count_cb, 16, 0);
+            check(r == -1 && g_walk_calls == 0, "nftw on a junction that cannot be looked at: -1, nothing walked");
+            check(exists(at("utarget\\keep.txt")), "nftw on a junction that cannot be looked at: the target's file survives");
+        }
+        undeny(at("ulocked"), sd_dir, old_dir);
+        undeny(junc, sd_junc, old_junc);
+    }
+    RemoveDirectoryA(junc);
+    DeleteFileA(at("utarget\\keep.txt"));
+    RemoveDirectoryA(at("utarget"));
+    RemoveDirectoryA(at("ulocked"));
 }
 
 #define ZOE "Zo\xc3\xab"                                   /* Zoë */
@@ -281,6 +373,7 @@ int main(int argc, char **argv) {
     CreateDirectoryA(work, NULL);
     t_open_excl();
     t_nftw_link();
+    t_nftw_unlisted();
     t_nonascii();
     printf("win_probe: %s\n", fails ? "FAILED" : "ok");
     return fails != 0;

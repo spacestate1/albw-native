@@ -1665,24 +1665,32 @@ static int nftw_walk(const char *path, void *cb, int level, int *skipped) {
     uintptr_t a[4] = {(uintptr_t)path, (uintptr_t)st, 5 /* FTW_DP */, (uintptr_t)ftw};
     return call_elf(cb, 4, a) ? -1 : 0;
 }
-/* path itself (not what it points to) is a link (dir_is_link); 0 when it is not, or cannot be looked at */
+/* path itself (not what it points to) is a link (dir_is_link): 1; 0 when it is not; -1 when that cannot be told.
+   Its own attributes and reparse tag through a handle to the entry (FILE_FLAG_OPEN_REPARSE_POINT), which needs no
+   listing of the folder it is in: FindFirstFileW on its name fails in a folder that may not be listed, though the
+   link itself still lists its target (Codex review R1). */
 static int path_is_link(const char *path) {
     WCHAR wp[ALBW_PATH_MAX];
-    WIN32_FIND_DATAW w;
     if (strpbrk(path, "*?") || MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, path, -1, wp, ALBW_PATH_MAX) <= 0)
-        return 0;
+        return -1;
     for (size_t n = wcslen(wp); n > 3 && (wp[n - 1] == L'/' || wp[n - 1] == L'\\'); n--) wp[n - 1] = 0;
-    HANDLE h = FindFirstFileW(wp, &w);   /* the entry itself: its attributes and reparse tag */
-    if (h == INVALID_HANDLE_VALUE) return 0;
-    FindClose(h);
-    return dir_is_link(w.dwFileAttributes, w.dwReserved0);
+    HANDLE h = CreateFileW(wp, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                           OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    FILE_ATTRIBUTE_TAG_INFO t;
+    BOOL ok = GetFileInformationByHandleEx(h, FileAttributeTagInfo, &t, sizeof t);
+    CloseHandle(h);
+    return ok ? dir_is_link(t.FileAttributes, t.ReparseTag) : -1;
 }
 /* The top folder is a link (savedata made a junction by the user): reported once as FTW_SL at level 0 and not
    listed, as Linux nftw with FTW_PHYS reports a symbolic link it is given; listing it would list the target, and
-   wipe_dir's callback would delete the target's files (Codex review F2). */
+   wipe_dir's callback would delete the target's files (Codex review F2). A top folder that cannot be looked at
+   could be such a link: -1, nothing walked (Codex review R1). */
 static int lx_nftw(const char *dir, void *cb, int fds, int flags) {
     (void)fds; (void)flags;
-    if (path_is_link(dir)) {
+    int link = path_is_link(dir);
+    if (link < 0) return -1;
+    if (link) {
         uint8_t st[88] = {0};
         const char *base = strrchr(dir, '/');
         int32_t ftw[2] = {base ? (int32_t)(base + 1 - dir) : 0, 0};

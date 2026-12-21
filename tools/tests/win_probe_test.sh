@@ -2,7 +2,8 @@
 # windows/loader.c code only Windows can check, run on a real Windows from WSL (tools/tests/win_probe.c):
 #   - open_linux (ALBW_OPEN_BLOCK): open(O_CREAT | O_EXCL) never follows a link at the name (GitHub #122);
 #   - lx_nftw (ALBW_NFTW_BLOCK): a top folder that is a junction is reported as a link and not walked, so the
-#     format's walk deletes nothing in its target (Codex review F2);
+#     format's walk deletes nothing in its target (Codex review F2), also in a folder that may not be listed; one
+#     that cannot be looked at is not walked (Codex review R1);
 #   - folders named outside ASCII: HOME, USERPROFILE, APPDATA and LOCALAPPDATA point at <temp>/Zoë/データ for the
 #     probe only (WSLENV, set on its command line: nothing of the Windows user's changes); the loader's own code
 #     (win_data_paths, and ALBW_LOADERFILES_BLOCK: pick_rom's rom_path writer and reader, main's log_open and portable
