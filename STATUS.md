@@ -37,7 +37,7 @@ after 1.0 the port moves to maintenance.
 | # | State | What is missing |
 |---|---|---|
 | 1 | Not met | Open: #175 (Windows: crash on Continue after a Game Over). The route gate is in progress on its own branch, not on `master` |
-| 2 | Partly met | `save_guard` and its test shipped in v0.6.2 (PR #160): lost format record, damaged and missing slots, format, full disk. #139 (all saves lost after a crash) is still open, waiting for the reporter's logs |
+| 2 | Partly met | `save_guard` and its test shipped in v0.6.2 (PR #160): lost format record, damaged and missing slots, format, full disk. #139 (all saves lost after a crash) was closed on 2026-12-20 pointing at the backups; the crash after a Game Over is tracked in #175 |
 | 3 | Partly met | Wrong-size VRAM states (PR #146) and states with a different stack frame (PR #160) are refused with a message. Open: #170 (a state made with a `.3ds` loaded with the `.cxi` of the same release reads the ROM at the wrong offsets). Unconfirmed report in #163: on v0.6.1, overwriting the same slot about ten times eventually stopped new states being created. No stress route yet |
 | 4 | Partly met | `tools/release.sh` builds the AppImage and the Windows zip only; the APK is built by hand (`packaging/android/build_apk.sh`). A non-ASCII folder probe passed on Windows 11 (PR #180, [windows/README.md](windows/README.md)); Windows 10 1903-22H2 is untested and there is no non-ASCII account smoke run in the release steps |
 | 5 | Not met | The route gate is not built |
@@ -226,15 +226,13 @@ See [ISSUES_TRIAGE.md](ISSUES_TRIAGE.md) for the full GitHub issue table. Open b
 |---|---|---|
 | #175 | Windows: the game crashes on Continue after a Game Over | **1.0 blocker** (main path, item 1); log attached to the issue |
 | #163 | Opened as "Bow of Light unusable in the final battle" (v0.6.1, Celeron N5100); the reporter found that was not a bug (Link must merge into the wall first) | Still open for two follow-ups from the same reporter: FPS drops on the N5100 (input for item 6) and save states that stop being created after overwriting one slot about ten times (unconfirmed, item 3) |
-| #139 | All saves lost after a crash in the final battle | Saves are protected since v0.6.2 (PR #160); open, waiting for the reporter's logs |
 | #170 | A save state made with a `.3ds` loaded with the `.cxi` of the same release reads the ROM at the wrong offsets | 1.0 item 3 (fail with a clear message) |
 | #184 | Android 32-bit: low FPS on a Samsung Galaxy A03 Core (PowerVR GE8322, 2 GB) | Input for the low-end floor (item 6) |
 | #150 | Controller menu: a forced close with A held on a tab activates the tab | Low impact |
 | #110 | Ravio's item symbol shows the wrong icon with the 4K texture pack | Texture-pack only |
-| #101, #100 | Start menu selection stuck on the lower bar; walked into a wall | Reported 2026-12-10 with screenshots; not yet reproduced |
-| #125, #122 | Render: one stale frame after a state load with `ALBW_RENDER_EARLY=0`; Windows loader `lx_open(O_EXCL)` follows dangling symlinks | Review follow-ups |
+| #100 | Walked into a wall | Reported 2026-12-10 with screenshots; not yet reproduced; retest on v0.7.0 requested 2026-12-20 |
+| #122 | Windows loader `lx_open(O_EXCL)` follows dangling symlinks | Review follow-up |
 | #102, #151 | Renderer GL-failure-path follow-ups (frame-interpolation Phase 0 review); Ghidra callers of `func_0052F7F4` / `0051D960` can read stale upper `%eax` bits | Review / decomp follow-ups |
-| #174 | `build.sh`: missing packages found only after the compile | Source builds |
 | #75 | Dungeon map floor selector labels (`5F`, `4F`, `3F`, …) blank on bottom screen | Button frames and Link's head icon draw, text labels missing (verified vs Azahar) |
 | #68 | Fairy revive / death blackout circle blanks out the whole screen | Circle closes too far instead of leaving Link visible |
 | #63 | Water entry / exit splash sound effects cut off short | Audio / SFX |
@@ -244,11 +242,9 @@ See [ISSUES_TRIAGE.md](ISSUES_TRIAGE.md) for the full GitHub issue table. Open b
 | – | Fire Rod ball still dark olive instead of orange (Tornado Rod fixed in v0.2.24, BOOT_LOG 202) | Needs a Fire Rod save state |
 | – | Misc older visual/scene items | Dust effect leaving Link's house, graveyard gravestone occlusion, rods on bushes, sage pink aura, slot 4 close-up, dream nebula / stripe PTCL programs (see [MISSING.md](MISSING.md)) |
 
-Open feature requests (all frozen until 1.0, see Road to 1.0): stereoscopic 3D (#1), ARM64 Linux / iOS (#2, #64),
-120+ FPS beyond ~120 Hz displays (#3; 120 on 120 Hz shipped in v0.7.0; SPEC-high-refresh parked), launcher
-window (#6), ultrawide 21:9 / 32:9 (#22), cheats (#28), compressed ROMs (#32), saturation slider
-(#40), hide HUD hearts/energy for OLED (#65), Play Coins for the Hint Glasses (#99), camera limited to the
-original game's boundaries (#162), ZCCI ROMs (#167). Area-transition stutter (#117) is performance work
+Open feature requests (all frozen until 1.0, see Road to 1.0): compressed ROMs (#32), hide HUD hearts/energy for OLED
+(#65), Play Coins for the Hint Glasses (#99), camera limited to the original game's boundaries (#162). Requests
+closed on 2026-12-20 as delivered or not planned: #1, #2, #3, #6, #22, #28, #38, #40, #64, #141, #167 (duplicate of #32). Area-transition stutter (#117) is performance work
 and allowed under the freeze.
 
 Not bugs, but old save states: states saved by much older builds can carry stale data; playing from
