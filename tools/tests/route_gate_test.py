@@ -754,6 +754,11 @@ class Isolation(unittest.TestCase):
             self.assertEqual(env['ALBW_PROFILE'], os.path.join(d, 'prof.txt'))   # relative: in the run folder
             self.assertEqual(env['ALBW_INTERP_VERIFY_DUMP'], os.path.join(d, 'dumps'))
             self.assertEqual(env['ALBW_SS_AT'], '1:save:1')
+            # verifier nit: files the game opens for writing from these variables; a bare name was passed through
+            # and opened in the game's working folder (the tree), not the run folder
+            for k in ('ALBW_SS_CONVERT_LOG', 'ALBW_UPD_BOOT_MARKER', 'ALBW_UPD_REQ_FILE'):
+                env = rg.build_env(d, rom='/r', tree='/t', extra={k: 'out.txt'}, hash_file=None, shots=None)
+                self.assertEqual(env[k], os.path.join(d, 'out.txt'), k)
 
     def test_rom_lookup(self):
         with tempfile.TemporaryDirectory() as d:
