@@ -378,7 +378,11 @@ doing as one PR; not worth more until a route reaches a story point a bug depend
    no verdict: death, death_quit) or `off` (ssstress); `prefix=` per route (ssfresh: 0, it is
    deterministic and compared whole).
 5. **Isolation** adds the bundled SDL3 (`LD_LIBRARY_PATH=build/deps/sdl3-i686/lib`) and `--rom`, which
-   section 3's runs used; a route's `env=` cannot set a variable the isolation owns. Only a Linux ELF
+   section 3's runs used; a route's `env=` (or `--variant`) cannot set a variable the isolation owns (it
+   owns `ALBW_INPUT_CFG` too). A path-valued game variable (`ALBW_PROFILE`, `ALBW_LOG_FILE`,
+   `ALBW_CRASH_LOG`, `ALBW_RECORD`, `ALBW_INTERP_VERIFY_DUMP`, ...: `PATH_VARS`) names a path in the run
+   folder (a relative one is taken from there); any other value with `/` or `~` must be an absolute path in
+   the run folder; anything else is refused (exit 2). Only a Linux ELF
    binary is launched (`--bin` / `ALBW_GATE_BIN` naming a Windows `ALBW.exe` is refused: WSL interop would
    run it without the isolated folders, on the signed-in user's profile), with `WSLENV` empty. One check or
    save per tree at a time (`flock` on `build/route-gate/.lock`; a second one exits 2) and one save per

@@ -52,7 +52,13 @@ DEFAULT_FORBID = [r'==== ALBW crash', r'^route: FAILED', r'^route: unknown step'
 OWNED = {'PATH', 'HOME', 'USER', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME',
          'XDG_RUNTIME_DIR', 'ALBW_DATA_DIR', 'ALBW_ROM', 'ALBW_SAVE_DIR', 'ALBW_STATE_DIR', 'ALBW_LAYOUT_CFG',
          'ALBW_PROGRAM_CACHE', 'ALBW_PROGRAM_BIN', 'ALBW_TEXTURE_PACK', 'ALBW_SHOT_DIR', 'ALBW_INTERP_HASH',
-         'ALBW_PRESS', 'ALBW_ROUTE', 'ALBW_SHOT', 'LD_LIBRARY_PATH', 'LD_PRELOAD', 'WSLENV'}
+         'ALBW_PRESS', 'ALBW_ROUTE', 'ALBW_SHOT', 'LD_LIBRARY_PATH', 'LD_PRELOAD', 'WSLENV', 'ALBW_INPUT_CFG'}
+# path-valued variables the game reads (files or folders it writes or reads): a route's env= value names a path
+# in the run folder (a relative one is taken from there), never outside it (Codex review F7). Any other
+# variable whose value looks like a path ("/" or "~" in it) must be an absolute path in the run folder.
+PATH_VARS = {'ALBW_PROFILE', 'ALBW_LOG_FILE', 'ALBW_CRASH_LOG', 'ALBW_RECORD', 'ALBW_REPLAY', 'ALBW_AUDIO_WAV',
+             'ALBW_TEX_DUMP_DIR', 'ALBW_ROMFS_DIR', 'ALBW_INTERP_VERIFY_DUMP', 'ALBW_QOL_SCRIPT', 'ALBW_EXE',
+             'ALBW_EFT_DUMP', 'ALBW_H3D_DUMP_BIN', 'ALBW_DUMP_DVLB', 'ALBW_TOUCH_DEVICE'}
 PASS, FAIL, UNDECIDED, SETUP = 'PASS', 'FAIL', 'UNDECIDED', 'SETUP'
 
 
@@ -541,10 +547,27 @@ def find_rom(environ):
     return os.path.abspath(p) if p and os.path.isfile(p) else None
 
 
+def _in_run(run, k, v):
+    """v as a path in the run folder (PATH_VARS: relative to it), else RouteError"""
+    p = v if os.path.isabs(v) else os.path.join(run, v)
+    base, real = os.path.realpath(run), os.path.realpath(p)
+    if '~' in v or os.path.commonpath([base, real]) != base:
+        raise RouteError(f'env= {k}={v}: a path outside the run folder {run} (isolation)')
+    return p
+
+
 def build_env(run, rom, tree, extra, hash_file, shots, press='', route=''):
     bad = sorted(set(extra) & OWNED)
     if bad:
         raise RouteError(f'env= cannot set {" ".join(bad)}: the gate owns them (isolation)')
+    extra = dict(extra)
+    for k, v in extra.items():
+        if k in PATH_VARS and v:
+            extra[k] = _in_run(run, k, v)
+        elif '/' in v or '~' in v:
+            if not os.path.isabs(v):
+                raise RouteError(f'env= {k}={v}: a path-like value must be absolute, in the run folder (isolation)')
+            _in_run(run, k, v)
     j = lambda *p: os.path.join(run, *p)  # noqa: E731
     for d in ('home', 'cfg', 'data', 'state', 'cache', 'run', 'save', 'states', 'shots', 'adata'):
         os.makedirs(j(d), exist_ok=True)
@@ -553,6 +576,7 @@ def build_env(run, rom, tree, extra, hash_file, shots, press='', route=''):
            'XDG_DATA_HOME': j('data'), 'XDG_STATE_HOME': j('state'), 'XDG_CACHE_HOME': j('cache'),
            'XDG_RUNTIME_DIR': j('run'), 'ALBW_DATA_DIR': j('adata'), 'ALBW_ROM': rom, 'ALBW_SAVE_DIR': j('save'),
            'ALBW_STATE_DIR': j('states'), 'ALBW_LAYOUT_CFG': j('cfg', 'layout.cfg'),
+           'ALBW_INPUT_CFG': j('cfg', 'input.cfg'),
            'ALBW_PROGRAM_CACHE': j('cache', 'prog'), 'ALBW_PROGRAM_BIN': j('cache', 'progbin'),
            'ALBW_TEXTURE_PACK': j('none'), 'ALBW_SHOT_DIR': j('shots'), 'ALBW_NO_UPDATE_CHECK': '1',
            'ALBW_NO_POPUP': '1', 'ALBW_AUDIO': '0', 'ALBW_PLAYER_NAME': 'Link', 'SDL_VIDEO_DRIVER': 'offscreen',

@@ -667,6 +667,25 @@ class Isolation(unittest.TestCase):
             with self.assertRaises(rg.RouteError):
                 rg.build_env(d, rom='/r', tree='/t', extra={'ALBW_SAVE_DIR': '/root/x'}, hash_file=None, shots=None)
 
+    def test_extra_env_paths_stay_in_the_run(self):
+        # Codex review F7: env= / --variant could point ALBW_INPUT_CFG at the live config or ALBW_PROFILE (and
+        # other path variables) at any file
+        with tempfile.TemporaryDirectory() as d:
+            env = rg.build_env(d, rom='/r', tree='/t', extra={}, hash_file=None, shots=None)
+            self.assertTrue(env['ALBW_INPUT_CFG'].startswith(d))   # the gate's own input config
+            for bad in ({'ALBW_INPUT_CFG': '/root/.config/albw-port/input.cfg'}, {'ALBW_PROFILE': '/tmp/p'},
+                        {'ALBW_CRASH_LOG': '/root/crash.txt'}, {'ALBW_LOG_FILE': '../../x.log'},
+                        {'ALBW_RECORD': os.path.join(d, '..', 'rec.bin')},
+                        {'MESA_SHADER_CACHE_DIR': '/root/.cache/mesa'}, {'ALBW_SOME_DUMP': '~/x'}):
+                with self.assertRaises(rg.RouteError, msg=bad):
+                    rg.build_env(d, rom='/r', tree='/t', extra=bad, hash_file=None, shots=None)
+            env = rg.build_env(d, rom='/r', tree='/t', extra={'ALBW_PROFILE': 'prof.txt', 'ALBW_INTERP_VERIFY_DUMP':
+                                                              os.path.join(d, 'dumps'), 'ALBW_SS_AT': '1:save:1'},
+                               hash_file=None, shots=None)
+            self.assertEqual(env['ALBW_PROFILE'], os.path.join(d, 'prof.txt'))   # relative: in the run folder
+            self.assertEqual(env['ALBW_INTERP_VERIFY_DUMP'], os.path.join(d, 'dumps'))
+            self.assertEqual(env['ALBW_SS_AT'], '1:save:1')
+
     def test_rom_lookup(self):
         with tempfile.TemporaryDirectory() as d:
             rom = os.path.join(d, 'eu.3ds')
