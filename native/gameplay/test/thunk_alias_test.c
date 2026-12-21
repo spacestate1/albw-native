@@ -26,8 +26,9 @@ static uint32_t pop1_arg, start_this, update_this;
 int func_0049F688(int list) { n_pop1++; pop1_arg = (uint32_t)list; return (int)W(elem); }
 int func_0049F634(uint32_t *list) { printf("FAIL list 2 popped\n"); fails++; return 0; }
 void func_0010F1F8(int *node, float f) { printf("FAIL 0010F1F8 called\n"); fails++; }
-static void start_stub(uint32_t self) { n_start++; start_this = self; }
-static void update_stub(uint32_t self) { n_update++; update_this = self; }
+/* the types native/compilefix/func_004CD4D4.c calls the two virtuals through */
+static int start_stub(int *self) { n_start++; start_this = W(self); return 0; }
+static int update_stub(int *self) { n_update++; update_this = W(self); return 0; }
 
 static void put(uint8_t *b, int off, uint32_t v) { memcpy(b + off, &v, 4); }
 static uint32_t get(const uint8_t *b, int off) { uint32_t v; memcpy(&v, b + off, 4); return v; }
