@@ -486,6 +486,25 @@ class Isolation(unittest.TestCase):
             self.assertIsNone(rg.find_rom({'XDG_CONFIG_HOME': os.path.join(d, 'none'), 'HOME': d}))
             self.assertIsNone(rg.find_rom({'ALBW_ROM': os.path.join(d, 'missing.3ds')}))
 
+    def test_relative_rom_paths_made_absolute(self):
+        # Codex review F13: the game runs from the build tree, so a relative path checked against the caller's
+        # folder named another file there; ALBW_ROM is taken from the caller's folder, rom_path's from its own
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, 'eu.3ds'), 'wb').close()
+            cfg = os.path.join(d, 'cfg')
+            os.makedirs(os.path.join(cfg, 'albw-port'))
+            open(os.path.join(cfg, 'albw-port', 'rel.3ds'), 'wb').close()
+            with open(os.path.join(cfg, 'albw-port', 'rom_path'), 'w') as f:
+                f.write('rel.3ds\n')
+            cwd = os.getcwd()
+            os.chdir(d)
+            try:
+                self.assertEqual(rg.find_rom({'ALBW_ROM': 'eu.3ds'}), os.path.join(os.path.abspath(d), 'eu.3ds'))
+                self.assertEqual(rg.find_rom({'XDG_CONFIG_HOME': 'cfg'}),
+                                 os.path.join(os.path.abspath(d), 'cfg', 'albw-port', 'rel.3ds'))
+            finally:
+                os.chdir(cwd)
+
     def test_invocations_never_share_a_run_folder(self):
         # Codex review F12: two checks started in the same second got the same build/route-gate/<stamp>/ and
         # removed each other's run folders

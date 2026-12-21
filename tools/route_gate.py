@@ -502,15 +502,18 @@ def stress_growth(samples):
 
 # ----------------------------------------------------------------------------------------- isolation
 def find_rom(environ):
+    """an absolute path (the game runs from the build tree): ALBW_ROM relative to the caller's folder,
+    rom_path's contents relative to its own folder"""
     rom = environ.get('ALBW_ROM')
     if rom:
-        return rom if os.path.isfile(rom) else None
+        return os.path.abspath(rom) if os.path.isfile(rom) else None
     cfg = environ.get('XDG_CONFIG_HOME') or os.path.join(environ.get('HOME', ''), '.config')
     try:
         p = open(os.path.join(cfg, 'albw-port', 'rom_path')).read().strip()
     except OSError:
         return None
-    return p if p and os.path.isfile(p) else None
+    p = os.path.join(cfg, 'albw-port', p) if p else ''
+    return os.path.abspath(p) if p and os.path.isfile(p) else None
 
 
 def build_env(run, rom, tree, extra, hash_file, shots, press='', route=''):
