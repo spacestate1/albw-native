@@ -79,14 +79,6 @@ class RouteFiles(unittest.TestCase):
             with self.assertRaises(rg.RouteError, msg=bad):
                 rg.parse_route(bad, name='bad', root=ROOT)
 
-    def test_ssstress_needs_enough_saves_to_judge_growth(self):
-        # verifier nit: under MIN_STRESS_SAMPLES saves the growth was never judged, so such a route could only
-        # check the save count (saves= missing: 1)
-        for bad in ('check=ssstress\n', 'check=ssstress\nsaves=8\n'):
-            with self.assertRaises(rg.RouteError, msg=bad):
-                rg.parse_route('route=quit\n' + bad, name='x', root=ROOT)
-        self.assertEqual(rg.parse_route('route=quit\ncheck=ssstress\nsaves=9\n', name='x', root=ROOT).params['saves'], 9)
-
     def test_hash_classes_needs_lines(self):
         with self.assertRaises(rg.RouteError):
             rg.parse_route('route=quit\nhash=classes\n', name='x', root=ROOT)
@@ -409,7 +401,7 @@ class LogChecks(unittest.TestCase):
                 self.assertEqual(run.status, want, run.problems)
 
     def test_stress_problems_fail_whatever_the_class(self):
-        r = self.route('check=ssstress\nsaves=31\n')
+        r = self.route('route=mem;save 0;mem\ncheck=ssstress\nvm_growth_mb=9\n')
         with tempfile.TemporaryDirectory() as tree:
             gate, run = self.judge_tree(tree, bad_crc=False)
             os.makedirs(os.path.join(run.dir, 'states'))
@@ -443,139 +435,78 @@ class LogChecks(unittest.TestCase):
 
 
 class StressVerdict(unittest.TestCase):
-    P = dict(saves=31, loads=1, vm_growth_mb=64, fd_growth=8)
+    """check=ssstress on logs of the committed route's own steps: the baseline reading, then 31 saves with a
+    `mem` reading each (Codex round 2, H1, H2, H5: the /proc sampler this replaced missed all of these)"""
+    R = rg.load_route('ssstress', ROOT)
+    STEPS = rg.stress_steps(R.route)
+    LIMIT = R.vm_growth_mb
+    FILES = ['slot1.state', 'slot1.state.png']
 
-    def log(self, saves=31, loads=1):
-        return ''.join('savestate: Saved state 1 (40 MB)\n' for _ in range(saves)) + \
-            ''.join('savestate: Loaded state 1\n' for _ in range(loads))
+    def log(self, vm=lambda i: 0, fds=lambda i: 8, steps=None):
+        """vm(i), fds(i): MB over the floor and open files at reading i (0: the baseline, i: after judged save i)"""
+        out, i = [], 0
+        for s in steps or self.STEPS:
+            if s == 'mem':
+                kb = int((1744 + vm(i)) * 1024)
+                out.append(f'route: f={5600 + i} mem vm={kb} rss=900000 peak={kb + 235000} fds={fds(i)}')
+                i += 1
+            else:
+                op, slot = s.split()
+                out.append(f'savestate: Saved state {slot} (24 MB)' if op == 'save' else f'savestate: Loaded state {slot}')
+        return '\n'.join(out) + '\n'
 
-    def samples(self, n=31, vm_step=0, fd_step=0):
-        return [rg.Sample(vm_kb=900000 + i * vm_step, rss_kb=500000, fds=40 + i * fd_step) for i in range(n)]
+    def verdict(self, log, files=FILES):
+        return rg.stress_verdict(log, self.STEPS, files, self.LIMIT)[0]
+
+    def test_route_shape(self):
+        judged = self.STEPS[self.STEPS.index('mem') + 1:]
+        self.assertEqual(judged.count('save 1'), 31)
+        self.assertEqual(judged.count('mem'), 31)
+        self.assertEqual(judged[-3:], ['load 1', 'save 1', 'mem'])
+        for bad in ('at 9;quit', 'mem;save 0;save 0;mem;quit', 'mem;save 0;mem;mem;quit', 'save 0;mem;quit',
+                    'mem;save 0;wait 9;quit', 'mem;save 0;load 0;mem;quit'):
+            with self.assertRaises(rg.RouteError, msg=bad):
+                rg.parse_route(f'route={bad}\ncheck=ssstress\nvm_growth_mb=9\n', name='x', root=ROOT)
+        rg.parse_route('route=mem;save 0;wait 9;mem;quit\ncheck=ssstress\nvm_growth_mb=9\n', name='x', root=ROOT)
 
     def test_pass(self):
-        self.assertEqual(rg.stress_verdict(self.log(), self.samples(), ['slot1.state', 'slot1.state.png'], self.P), [])
+        probs, line = rg.stress_verdict(self.log(), self.STEPS, self.FILES, self.LIMIT)
+        self.assertEqual(probs, [])
+        self.assertIn('fds 8', line)
 
-    def test_missing_save(self):
-        self.assertTrue(rg.stress_verdict(self.log(30), self.samples(30), ['slot1.state'], self.P))
+    def test_a_leak_from_any_save_on(self):
+        for n in range(1, 32):
+            for mb in (self.LIMIT + 1, 100, 229, 1000):
+                probs = self.verdict(self.log(lambda i: mb if i >= n else 0))
+                self.assertIn(f'from judged save {n} on', ''.join(probs), mb)
+            probs = self.verdict(self.log(fds=lambda i: 9 if i >= n else 8))
+            self.assertIn(f'from judged save {n} on', ''.join(probs))
 
-    def test_missing_load(self):
-        self.assertTrue(rg.stress_verdict(self.log(31, 0), self.samples(), ['slot1.state'], self.P))
+    def test_a_slow_leak(self):
+        for step in (0.05, 0.2, self.LIMIT / 32):   # MB a save: under the limit at the end
+            self.assertIn('climbs', ''.join(self.verdict(self.log(lambda i: i * step))), step)
+        self.assertIn('climbs', ''.join(self.verdict(self.log(lambda i: i // 3 * 0.13))))   # the heap grows in steps
+        self.assertIn('grew', ''.join(self.verdict(self.log(lambda i: i * 0.6))))
 
-    def test_transient_save_buffers_are_not_growth(self):
-        # the sample is read after "Saved state" is printed, before or after the save frees its buffers (about
-        # 230 MB of address space for a 24 MB state, seen in WSL): a spike in any sample, the last one included,
-        # is not a leak
-        s = self.samples()
-        for i in (4, 23, 24, 30):
-            s[i] = rg.Sample(vm_kb=s[i].vm_kb + 235000, rss_kb=600000, fds=40)
-        self.assertEqual(rg.stress_verdict(self.log(), s, ['slot1.state'], self.P), [])
+    def test_steps_of_clean_runs_pass(self):
+        # seen in WSL: the same kB after every save, up to 5.5 MB more once in the frames after a load
+        self.assertEqual(self.verdict(self.log(lambda i: 5.5 if i >= 31 else 0)), [])
+        self.assertEqual(self.verdict(self.log(lambda i: 0.2 * (i >= 4) + 5.3 * (i >= 20) - 3 * (i >= 25))), [])
 
-    def test_growth(self):
-        self.assertTrue(rg.stress_verdict(self.log(), self.samples(vm_step=8192), ['slot1.state'], self.P))
-        self.assertTrue(rg.stress_verdict(self.log(), self.samples(fd_step=1), ['slot1.state'], self.P))
-        # growth is measured from the second save (the first one allocates the buffers)
-        s = self.samples()
-        s[0] = rg.Sample(vm_kb=100, rss_kb=1, fds=3)
-        self.assertEqual(rg.stress_verdict(self.log(), s, ['slot1.state'], self.P), [])
+    def test_the_steps_in_order(self):
+        s = self.STEPS
+        i = s.index('mem') + 9   # inside the run of saves
+        self.assertEqual(s[i:i + 2], ['save 1', 'mem'])
+        for name, steps in (('a save missing', s[:i] + s[i + 1:]), ('a reading missing', s[:i + 1] + s[i + 2:]),
+                            ('the end missing', s[:-2]), ('another slot', s[:i] + ['save 2'] + s[i + 1:]),
+                            ('the load first', ['load 1'] + [x for x in s if x != 'load 1']), ('one more', s + ['save 1'])):
+            self.assertTrue(self.verdict(self.log(steps=steps)), name)
+        self.assertIn('without a reading', ''.join(self.verdict(self.log().replace(
+            'f=5603 mem vm=', 'f=5603 mem unavailable '))))
 
-    def test_late_persistent_growth(self):
-        # Codex review F8: +128 MB and +20 open files kept from save 21 on; the minimum of the whole later half
-        # still held the old floor (saves 16..20), so it passed
-        s = self.samples()
-        for i in range(20, 31):
-            s[i] = rg.Sample(vm_kb=s[i].vm_kb + 128 * 1024, rss_kb=500000, fds=s[i].fds + 20)
-        probs = '\n'.join(rg.stress_verdict(self.log(), s, ['slot1.state'], self.P))
-        self.assertIn('address space grew', probs)
-        self.assertIn('open files grew', probs)
-
-    def test_few_samples_never_pass_a_leak(self):
-        # verifier of the Codex review fixes: the "unsampled" allowance had no limit, and with 4 samples the late
-        # window (the last 3) took in the early floor (sample 2): +500 MB and +32 open files passed
-        for n, leak_from in ((4, 2), (5, 3), (8, 5)):
-            s = self.samples(n)
-            for i in range(leak_from, n):
-                s[i] = rg.Sample(vm_kb=s[i].vm_kb + 500 * 1024, rss_kb=500000, fds=s[i].fds + 32)
-            self.assertTrue(rg.stress_verdict(self.log(), s, ['slot1.state'], self.P, 31 - n), n)
-        # most saves without a sample of their own: not judged a PASS
-        self.assertTrue(rg.stress_verdict(self.log(), self.samples(20), ['slot1.state'], self.P, 11))
-        self.assertEqual(rg.stress_verdict(self.log(), self.samples(29), ['slot1.state'], self.P, 2), [])
-
-    def test_real_spike_pattern_is_not_growth(self):
-        # the two WSL ssstress runs (MB / open files): runs of up to four save spikes, the last sample after
-        # the load about 100 MB up
-        for run in ('1972 1744 1744 1744 1973 1745 1745 1745 1745 1745 1745 1745 1745 1745 1746 1745 1745 1746 '
-                    '1745 1745 1745 1745 1745 1974 1974 1975 1745 1745 1745 1746 1847',
-                    '1744 1744 1744 1744 1973 1744 1744 1744 1973 1974 1973 1973 1744 1744 1744 1744 1744 1745 '
-                    '1745 1974 1745 1974 1745 1745 1745 1974 1974 1745 1745 1974 1846'):
-            s = [rg.Sample(vm_kb=int(x) * 1024, rss_kb=0, fds=8) for x in run.split()]
-            self.assertEqual(rg.stress_verdict(self.log(), s, ['slot1.state'], self.P), [], run)
-
-    def mb(self, values):
-        return [rg.Sample(vm_kb=int(x) * 1024, rss_kb=0, fds=8) for x in str(values).split()]
-
-    def test_real_50ms_runs_pass(self):
-        # the two WSL ssstress runs at the 50 ms poll: nearly every sample taken during the save spike, the last
-        # one after the load about 100 MB up
-        for run in ('1972 1973 1973 1974 1974 1973 1973 1973 1973 1973 1973 1973 1973 1973 1974 1973 1973 1974 '
-                    '1974 1974 1974 1974 1974 1974 1974 1975 1974 1974 1974 1974 2076',
-                    '1971 1974 1974 1973 1973 1973 1973 1973 1973 1973 1973 1973 1973 1973 1973 1973 1973 1974 '
-                    '1975 1974 1974 1974 1974 1974 1974 1974 1975 1974 1974 1974 2076'):
-            self.assertEqual(rg.stress_verdict(self.log(), self.mb(run), ['slot1.state'], self.P), [], run)
-
-    def test_spiked_early_unspiked_late_leak_fails(self):
-        # verifier probe: a +250 MB leak; the early samples all taken during the save spike (1973 MB over a 1745
-        # floor), the late ones spiked over the leaked floor (2223) but one after the buffers were freed (1995):
-        # the lowest of each window (1973 -> 1995) hid the leak
-        s = self.mb(' '.join(['1973'] * 20 + ['2223'] * 10 + ['1995']))
-        self.assertTrue(rg.stress_verdict(self.log(), s, ['slot1.state'], self.P))
-
-    def test_clean_mixed_run_passes(self):
-        # no leak: the early saves sampled after the buffers were freed (1744) and during the spike (1973), the
-        # late ones all during the spike (the poll caught up), the last after the load: the lowest of each
-        # window (1744 -> 1973) called the spike growth
-        s = self.mb('1972 1744 1744 1973 1744 1973 1744 1974 1744 1973 1744 1744 1973 1744 1973 1973 1974 1973 '
-                    '1974 1973 1974 1974 1973 1974 1974 1975 1974 1974 1974 1975 2076')
-        self.assertEqual(rg.stress_verdict(self.log(), s, ['slot1.state'], self.P), [])
-
-    def test_leak_the_size_of_the_spike_fails(self):
-        # a +229 MB leak from save 16: the late unspiked level (1973) is the early spiked one; the early-only
-        # level below it and the late-only level above it show the shift
-        s = self.mb('1972 1744 1973 1744 1973 1744 1973 1744 1973 1744 1973 1744 1973 1744 1973 1973 2202 1973 '
-                    '2202 1973 2202 1973 2202 1973 2202 1973 2202 1973 2202 1973 2305')
-        self.assertTrue(rg.stress_verdict(self.log(), s, ['slot1.state'], self.P))
-
-    def test_leftover_tmp_and_missing_samples(self):
-        self.assertTrue(rg.stress_verdict(self.log(), self.samples(), ['slot1.state', 'slot1.state.tmp.12.3'], self.P))
-        self.assertTrue(rg.stress_verdict(self.log(), self.samples(), [], self.P))
-        self.assertTrue(rg.stress_verdict(self.log(), self.samples(3), ['slot1.state'], self.P))
-
-    @unittest.skipUnless(sys.platform.startswith('linux'), 'runs a shell script as the game')
-    def test_launch_samples_once_per_read_and_drains_after_exit(self):
-        # Codex review F9: two "Saved state" lines read in one chunk gave two /proc samples of one moment, and
-        # a line written just before the process ended was never read (the run then FAILED on the sample count)
-        with tempfile.TemporaryDirectory() as d:
-            os.makedirs(os.path.join(d, 'build'))
-            game = os.path.join(d, 'build', 'albw')
-            with open(game, 'w') as f:
-                f.write("#!/bin/sh\nprintf 'savestate: Saved state 1 (1 MB)\\nsavestate: Saved state 1 (1 MB)\\n'\n"
-                        "sleep 1\nprintf 'savestate: Saved state 1 (1 MB)\\n'\n")
-            os.chmod(game, 0o755)
-            log = os.path.join(d, 'log.txt')
-            rc, samples, secs, *more = rg.launch(game, '/nonexistent', {'PATH': '/usr/bin:/bin'}, log, 30, True)
-            self.assertEqual(rc, 0)
-            first = [s for s in samples if getattr(s, 'save', 0) <= 2]
-            self.assertEqual(len(first), 1, samples)   # one read for the chunk with saves 1 and 2
-            unsampled = more[0] if more else 0
-            self.assertEqual(len(samples) + unsampled, 3)   # the last save: sampled, or counted as unsampled
-            text = open(log).read()
-        p = dict(saves=3, loads=0, vm_growth_mb=64, fd_growth=8)
-        self.assertEqual(rg.stress_verdict(text, samples, ['slot1.state'], p, unsampled), [])
-        # a /proc read that failed while the game ran is still a missing sample
-        self.assertTrue(rg.stress_verdict(text, samples[:0], ['slot1.state'], p, 1))
-
-    def test_proc_status_parse(self):
-        s = rg.parse_proc_status('Name:\talbw\nVmPeak:\t 1200 kB\nVmSize:\t 1100 kB\nVmRSS:\t 700 kB\n', 9)
-        self.assertEqual((s.vm_kb, s.rss_kb, s.fds), (1100, 700, 9))
+    def test_state_folder(self):
+        self.assertTrue(self.verdict(self.log(), ['slot1.state', 'slot1.state.tmp.12.3']))
+        self.assertTrue(self.verdict(self.log(), []))
 
 
 class Inputs(unittest.TestCase):

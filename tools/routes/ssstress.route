@@ -1,23 +1,25 @@
 # ssstress (#163: "after around 10 save states in a session I can no longer create new ones", 32-bit Windows):
-# route-7000's input to busy 3D at 5600, then 30 save states to the same slot (the F6 path: albw_ss_request, a
-# few frames apart so no request overwrites another), a load, and one more save. The gate samples the process
-# (/proc VmSize, VmRSS, open files) on each "Saved state" line and fails on a missing save, a failed or refused
-# save, a temp file left behind, or growth over the limits below. Linux i386 does not model 32-bit Windows
+# route-7000's input to busy 3D at 5600, then save states to one slot (the F6 path, albw_ss_request). First the
+# warm-up: a save and a load, which allocate once what later ones use again (a load keeps the state it read,
+# about 100 MB, until the next load), and the baseline `mem`. Then 31 saves, a load before the last one, each
+# with a `mem` some frames later: the save has freed its buffers by then, so every reading is like the first.
+# Fails on a missing, failed or refused save, a step out of order, a temp file left behind, more address space
+# than vm_growth_mb over the baseline (or a slow climb below it), or one more open file. The limit: clean runs
+# read the same kB after every save and up to 6 MB more once in the frames after a load, and the smallest thing
+# a save could leave behind whole is the 24 MB packed state. Linux i386 does not model 32-bit Windows
 # address-space fragmentation: a pass here does not clear #163; the printed ALBW_PRESS / ALBW_ROUTE replay it by
-# hand on Windows.
-desc=30 save states to one slot, a load, one more save (#163)
+# hand on Windows ("mem unavailable" there).
+desc=31 save states to one slot, a load before the last (#163)
 press=@tools/overnight/route_press.txt:21
 route=at 5600
-route=save 0;wait 10;save 0;wait 10;save 0;wait 10;save 0;wait 10;save 0;wait 10
-route=save 0;wait 10;save 0;wait 10;save 0;wait 10;save 0;wait 10;save 0;wait 10
-route=save 0;wait 10;save 0;wait 10;save 0;wait 10;save 0;wait 10;save 0;wait 10
-route=save 0;wait 10;save 0;wait 10;save 0;wait 10;save 0;wait 10;save 0;wait 10
-route=save 0;wait 10;save 0;wait 10;save 0;wait 10;save 0;wait 10;save 0;wait 10
-route=save 0;wait 10;save 0;wait 10;save 0;wait 10;save 0;wait 10;save 0;wait 10
-route=load 0;wait 200;log;save 0;wait 10;quit
+route=save 0;wait 10;load 0;wait 200;mem
+route=save 0;wait 10;mem;save 0;wait 10;mem;save 0;wait 10;mem;save 0;wait 10;mem;save 0;wait 10;mem
+route=save 0;wait 10;mem;save 0;wait 10;mem;save 0;wait 10;mem;save 0;wait 10;mem;save 0;wait 10;mem
+route=save 0;wait 10;mem;save 0;wait 10;mem;save 0;wait 10;mem;save 0;wait 10;mem;save 0;wait 10;mem
+route=save 0;wait 10;mem;save 0;wait 10;mem;save 0;wait 10;mem;save 0;wait 10;mem;save 0;wait 10;mem
+route=save 0;wait 10;mem;save 0;wait 10;mem;save 0;wait 10;mem;save 0;wait 10;mem;save 0;wait 10;mem
+route=save 0;wait 10;mem;save 0;wait 10;mem;save 0;wait 10;mem;save 0;wait 10;mem;save 0;wait 10;mem
+route=load 0;wait 200;log;save 0;wait 10;mem;quit
 check=ssstress
-saves=31
-loads=1
-vm_growth_mb=64
-fd_growth=8
+vm_growth_mb=16
 timeout=1500

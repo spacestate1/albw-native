@@ -18,8 +18,9 @@ save / state / shader-cache folders under build/route-gate/<stamp>/), and gives 
      in a listed class (look at the contact sheet, then `save NAME --accept-class E`).
   3. save=compare: the game's own save files are valid (sizes, CRCs, backup/latest) and equal, under the mask,
      to tools/routes/NAME.save; save=unchanged: equal to the save the route started from (from=ROUTE).
-  4. check=ssstress: every save-state request saved, the load loaded, no temp files left, address space and
-     open files did not grow over the route's limits (sampled from /proc on each save).
+  4. check=ssstress: the save states, loads and `mem` readings of the log are the route's own steps in order,
+     no temp files left, and no reading after a save shows more address space (vm_growth_mb) or open files
+     than the first one.
 
 Sets: quick = r7000; states = ss ssfresh; bugs = death death_quit ssstress; all = every route not marked experimental;
 default (no ROUTE) = vane. Exit status: 0 PASS, 1 FAIL, 2 setup / no reference, 3 UNDECIDED.
@@ -91,11 +92,11 @@ class Route:
     state: str = ''
     save_patch: dict = dataclasses.field(default_factory=dict)
     check: str = ''
-    params: dict = dataclasses.field(default_factory=dict)
+    vm_growth_mb: int = 0
     experimental: bool = False
 
 
-INT_KEYS = {'timeout', 'lines', 'prefix', 'saves', 'loads', 'vm_growth_mb', 'fd_growth'}
+INT_KEYS = {'timeout', 'lines', 'prefix', 'vm_growth_mb'}
 
 
 def _expand_press(v, root):
@@ -168,10 +169,7 @@ def parse_route(text, name, root=ROOT):
             elif k == 'experimental':
                 r.experimental = v not in ('0', '', 'no')
             elif k in INT_KEYS:
-                if k in ('timeout', 'lines', 'prefix'):
-                    setattr(r, k, int(v))
-                else:
-                    r.params[k] = int(v)
+                setattr(r, k, int(v))
             else:
                 raise RouteError(f'{name}.route:{no}: unknown key {k}')
         except re.error as e:
@@ -186,10 +184,13 @@ def parse_route(text, name, root=ROOT):
     if r.save == 'unchanged' and not r.from_route:
         raise RouteError(f'{name}.route: save=unchanged needs from=')
     if r.check == 'ssstress':
-        for k, d in (('saves', 1), ('loads', 0), ('vm_growth_mb', 64), ('fd_growth', 8)):
-            r.params.setdefault(k, d)
-        if r.params['saves'] < MIN_STRESS_SAMPLES:   # fewer saves: growth is never judged
-            raise RouteError(f'{name}.route: check=ssstress needs saves= {MIN_STRESS_SAMPLES} or more')
+        steps = stress_steps(r.route)
+        judged = steps[steps.index('mem') + 1:] if 'mem' in steps else []   # after the baseline reading
+        saves = sum(s.startswith('save') for s in judged)
+        if r.vm_growth_mb <= 0 or not saves or judged.count('mem') != saves or any(
+                s.startswith('save') and n != 'mem' for s, n in zip(judged, judged[1:] + [''])):
+            raise RouteError(f'{name}.route: check=ssstress needs vm_growth_mb=, a baseline "mem", then one "mem" '
+                             f'after each "save"')
     return r
 
 
@@ -493,128 +494,52 @@ def crash_excerpt(log, n=40):
 
 
 # ----------------------------------------------------------------------------------------- stress check
-@dataclasses.dataclass
-class Sample:
-    vm_kb: int
-    rss_kb: int
-    fds: int
-    save: int = 0   # the save (1, 2, ...) whose "Saved state" line it was read after
+MEM = r'route: f=\d+ mem (?:vm=(\d+) rss=\d+ peak=(\d+) fds=(\d+)$)?'
 
 
-def parse_proc_status(text, fds):
-    def kb(k):
-        m = re.search(rf'^{k}:\s*(\d+)', text, re.M)
-        return int(m.group(1)) if m else 0
-    return Sample(kb('VmSize'), kb('VmRSS'), fds)
+def stress_steps(route):
+    """a route's save-state steps in order: 'save 1', 'load 1' (slots from 1, as the log counts them), 'mem'"""
+    steps = [s.split() for s in route.split(';') if s.split()]
+    return [s[0] if s[0] == 'mem' else f'{s[0]} {int(s[1]) + 1}' for s in steps if s[0] in ('save', 'load', 'mem')]
 
 
-# growth is judged from at least this many samples: then the early window (saves 2..half) and the late one
-# (the last third, at least 3) never overlap; with fewer (4 samples: the last 3 took in save 2) a leak passed
-MIN_STRESS_SAMPLES = 9
-# an address-space level is judged when it has at least this many samples in each window
-MIN_BAND_SAMPLES = 3
-
-
-def stress_verdict(log, samples, state_files, p, unsampled=0):
-    """unsampled: saves without a /proc sample of their own (read in one log chunk with a later save, or
-    after the game ended); a /proc read that failed is a missing sample. A route of MIN_STRESS_SAMPLES saves
-    or more needs that many samples and at most a quarter of its saves unsampled, or the growth is not judged
-    (a problem: a host that starves the log reader must not turn the check into a PASS)"""
-    probs = []
-    saved = len(re.findall(r'^savestate: Saved state \d+', log, re.M))
-    loaded = len(re.findall(r'^savestate: Loaded state \d+', log, re.M))
-    if saved != p['saves']:
-        probs.append(f'{saved} states saved, {p["saves"]} requested')
-    if loaded != p['loads']:
-        probs.append(f'{loaded} states loaded, {p["loads"]} requested')
+def stress_verdict(log, steps, state_files, limit_mb):
+    """the log's save-state lines and `mem` readings against the route's steps. Every reading is taken by the
+    game itself some frames after a save, when the save has freed its buffers, so all are alike: the first `mem`
+    (after the warm-up) is the baseline, and no later one may be over it by more than limit_mb or show one more
+    open file. A slow leak stays under the limit but keeps setting new highs: a quarter of the readings doing so
+    fails too (a clean run sets a few at most). -> (problems, the readings in one line)"""
+    probs, seen, mem = [], [], []
+    for m in re.finditer(rf'^(?:savestate: (Saved|Loaded) state (\d+)|{MEM})', log, re.M):
+        seen.append({'Saved': 'save ', 'Loaded': 'load ', None: 'mem'}[m[1]] + (m[2] or ''))
+        if not m[1]:
+            mem.append(tuple(map(int, m.groups()[2:])) if m[3] else None)
     tmp = [f for f in state_files if '.tmp.' in f]
     if tmp:
         probs.append(f'temp files left in the state folder: {" ".join(tmp)}')
     if not any(f.endswith('.state') for f in state_files):
         probs.append('no .state file in the state folder')
-    judged = p['saves'] >= MIN_STRESS_SAMPLES
-    if len(samples) < p['saves'] - unsampled:
-        probs.append(f'{len(samples)} /proc samples for {p["saves"]} saves ({unsampled} without their own)')
-    elif judged and unsampled > p['saves'] // 4:
-        probs.append(f'{unsampled} of {p["saves"]} saves without a /proc sample of their own (limit '
-                     f'{p["saves"] // 4}): growth not judged')
-    elif judged and len(samples) < MIN_STRESS_SAMPLES:
-        probs.append(f'{len(samples)} /proc samples for {p["saves"]} saves: too few to judge growth '
-                     f'(at least {MIN_STRESS_SAMPLES})')
-    elif len(samples) >= MIN_STRESS_SAMPLES:
-        g = stress_growth(samples, p['vm_growth_mb'])
-        windows = f'saves 2..{g["half"]} and the last {g["tail"]} saves'
-        if g['vm_mb'] is not None and g['vm_mb'] > p['vm_growth_mb']:
-            probs.append(f'address space grew {g["vm_mb"]:.0f} MB at the {g["level_mb"]:.0f} MB level (lowest '
-                         f'of saves 2..{g["half"]} -> lowest of the last {g["tail"]} saves; limit '
-                         f'{p["vm_growth_mb"]} MB)')
-        if g['shift']:
-            lo, hi = g['shift']
-            probs.append(f'address space grew: the {lo:.0f} MB level (saves 2..{g["half"]} only) gave way to '
-                         f'{hi:.0f} MB (the last {g["tail"]} saves only; levels MB early/late: {g["levels"]})')
-        elif g['vm_mb'] is None:
-            probs.append(f'no address-space level seen at least {MIN_BAND_SAMPLES} times in both {windows} '
-                         f'(levels MB early/late: {g["levels"]}): growth not judged')
-        if g['fds'] > p['fd_growth']:
-            probs.append(f'open files grew {g["fds"]} (limit {p["fd_growth"]})')
-    return probs
-
-
-def stress_bands(values_mb, gap_mb):
-    """the sorted values split at every gap wider than gap_mb: [(low, high), ...] address-space levels"""
-    bands = []
-    for v in sorted(values_mb):
-        if bands and v - bands[-1][1] <= gap_mb:
-            bands[-1][1] = v
-        else:
-            bands.append([v, v])
-    return [tuple(b) for b in bands]
-
-
-def stress_growth(samples, gap_mb=64):
-    """steady-state growth over the saves, between the early window (saves 2..half; save 1 allocates the save
-    buffers once) and the late one (the last third, at least 3; not the later half, where a leak that starts
-    after the middle kept the old floor: Codex review F8; one that starts in the last third is not seen).
-    A sample is read after the "Saved state" line, before or after the save has freed its buffers: the address
-    space has two levels about 230 MB apart (unspiked and spiked), and the poll decides which one each window
-    sees (at 250 ms mostly unspiked, at 50 ms mostly spiked). Comparing the lowest value of each window mixed
-    them (a spiked early window and one unspiked late sample hid a 250 MB leak; an unspiked early sample and a
-    spiked late window failed a clean run). So the samples of both windows are split into levels at every gap
-    wider than gap_mb (the growth limit: a step within it is measured, a wider one is a new level), and a level
-    with MIN_BAND_SAMPLES samples in each window is judged: the lowest of its late samples against the lowest
-    of its early ones (the largest growth of such levels). vm_mb is None when no level qualifies. shift: a
-    level seen MIN_BAND_SAMPLES times only early lies below one seen that often only late (a leak about the
-    size of the spike: its late unspiked level is the early spiked one). Not seen (SPEC 10.4): a leak about
-    the spike's size (within gap_mb of it, roughly 165-293 MB) when the early window has MIN_BAND_SAMPLES
-    spiked samples and the late one MIN_BAND_SAMPLES unspiked ones, and either the early window has no unspiked
-    level or the late window no spiked one (the late unspiked samples land on the early spiked level and are
-    judged ~0 growth; every other mix is caught by shift); the values cannot tell it
-    from a poll that caught up. Future work: label the samples with a second /proc read after the save has
-    freed its buffers. Also the floor and the largest spike (peak - floor), for #163."""
-    half = max(2, len(samples) // 2)
-    tail = max(3, (len(samples) - 1) // 3)
-    assert len(samples) - tail >= half, 'early and late windows overlap: MIN_STRESS_SAMPLES samples first'
-    early, late = samples[1:half], samples[-tail:]
-    em, lm = [x.vm_kb / 1024 for x in early], [x.vm_kb / 1024 for x in late]
-    vm, level, early_only, late_only, levels = None, None, [], [], []
-    for lo, hi in stress_bands(em + lm, gap_mb):
-        e = [v for v in em if lo <= v <= hi]
-        l = [v for v in lm if lo <= v <= hi]
-        levels.append(f'{lo:.0f}{"" if hi - lo < 1 else f"-{hi:.0f}"} {len(e)}/{len(l)}')
-        if len(e) >= MIN_BAND_SAMPLES and len(l) >= MIN_BAND_SAMPLES:
-            if vm is None or min(l) - min(e) > vm:
-                vm, level = min(l) - min(e), min(e)
-        elif len(e) >= MIN_BAND_SAMPLES and not l:
-            early_only.append(lo)
-        elif len(l) >= MIN_BAND_SAMPLES and not e:
-            late_only.append(lo)
-    floor = min(x.vm_kb for x in early)
-    return {'half': half, 'tail': tail, 'vm_mb': vm, 'level_mb': level, 'levels': ', '.join(levels),
-            'shift': (min(early_only), max(late_only)) if early_only and late_only and max(late_only) > min(early_only)
-            else None,
-            'fds': min(x.fds for x in late) - min(x.fds for x in early),
-            'spike_mb': (max(x.vm_kb for x in samples[1:]) - floor) / 1024,
-            'floor_mb': floor / 1024, 'peak_mb': max(x.vm_kb for x in samples) / 1024}
+    if seen != steps or None in mem:   # a reading belongs to its save by its place
+        i = next((i for i, (a, b) in enumerate(zip(seen, steps)) if a != b), min(len(seen), len(steps)))
+        at = lambda s: f'"{s[i]}"' if i < len(s) else 'nothing'  # noqa: E731
+        probs.append('a "mem" line without a reading' if seen == steps else
+                     f'step {i + 1} of {len(steps)}: the log has {at(seen)}, the route {at(steps)}')
+        return probs + ['growth not judged'], ''
+    vm, fds = [m[0] / 1024 for m in mem], [m[2] for m in mem]
+    over = [i for i, v in enumerate(vm) if v - vm[0] > limit_mb]
+    if over:
+        probs.append(f'address space grew {max(vm) - vm[0]:.0f} MB (limit {limit_mb} MB), from judged save '
+                     f'{over[0]} on: ' + ' '.join(f'{v:.0f}' for v in vm))
+    highs = sum(v > max(vm[:i]) for i, v in enumerate(vm) if i)
+    if highs >= max(2, len(vm) // 4) and not over:
+        probs.append(f'address space climbs: {highs} new highs in {len(vm) - 1} saves: '
+                     + ' '.join(f'{v:.1f}' for v in vm))
+    if max(fds) > fds[0]:
+        probs.append(f'open files grew from judged save {next(i for i, n in enumerate(fds) if n > fds[0])} on: '
+                     + ' '.join(map(str, fds)))
+    return probs, (f' address space {vm[0]:.0f} MB, {max(vm) - vm[0]:+.1f} MB at most over {len(vm) - 1} saves, '
+                   f'+{(mem[-1][1] - mem[-1][0]) / 1024:.0f} MB more while saving (peak {mem[-1][1] / 1024:.0f} MB), '
+                   f'fds {max(fds)}')
 
 
 # ----------------------------------------------------------------------------------------- isolation
@@ -747,47 +672,14 @@ class Run:
     cls: str = ''
     fp: str = ''
     problems: list = dataclasses.field(default_factory=list)
-    samples: list = dataclasses.field(default_factory=list)
-    unsampled: int = 0
+    memory: str = ''   # check=ssstress: the readings in one line
     renderer: str = ''
     hard: list = dataclasses.field(default_factory=list)   # problems that FAIL the run whatever its class
     env: dict = None   # the route's env= and the --variant's (None: the route's)
     judged: bool = False   # launched and judged (not a setup refusal before the launch)
-    vm_growth_mb: int = 64   # the route's address-space limit (and level gap) for the stress report
 
 
 STOP_EARLY = re.compile(rb'^(route: FAILED|route: unknown step|==== ALBW crash)', re.M)
-SAVED = re.compile(rb'^savestate: Saved state \d+', re.M)
-
-
-class SaveSampler:
-    """/proc samples for the log's "Saved state" lines: one read per log chunk that has any (the saves in
-    one chunk share the moment: the earlier ones count as unsampled, not as samples of their own), none for
-    lines read after the game ended (unsampled)"""
-
-    def __init__(self, read):
-        self.read, self.samples, self.saves, self.unsampled = read, [], 0, 0
-
-    def feed(self, chunk, alive=True):
-        n = len(SAVED.findall(chunk))
-        if not n:
-            return
-        self.saves += n
-        s = self.read() if alive else None
-        if s is not None:
-            s.save = self.saves
-            self.samples.append(s)
-            self.unsampled += n - 1
-        elif not alive:
-            self.unsampled += n
-
-
-def read_proc(pid):
-    try:
-        st = open(f'/proc/{pid}/status').read()
-        return parse_proc_status(st, len(os.listdir(f'/proc/{pid}/fd')))
-    except OSError:
-        return None
 
 
 def _kill_group(p):
@@ -803,21 +695,19 @@ def _kill_group(p):
             pass
 
 
-def launch(binary, rom, env, log_path, timeout, sample_saves=False):
-    """run the game in its own process group. Reads the log as it grows: with sample_saves, /proc for the
-    "Saved state" lines (SaveSampler; every 50 ms, then the rest of the log after the game ends); a failed or
-    unknown route step or a crash stops the run 10 s later (the route is over; the crash handler has written
-    its report), the time limit kills it. -> (rc, samples, secs, unsampled saves)"""
+def launch(binary, rom, env, log_path, timeout):
+    """run the game in its own process group. Reads the log as it grows: a failed or unknown route step
+    or a crash stops the run 10 s later (the route is over; the crash handler has written its report), the
+    time limit kills it. -> (rc, secs)"""
     t0 = time.time()
     stop_at, note = None, ''
     with open(log_path, 'wb') as log:
         p = subprocess.Popen([binary, '--rom', rom], env=env, cwd=os.path.dirname(os.path.dirname(binary)),
                              stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
-        sampler = SaveSampler(lambda: read_proc(p.pid))
         pos, rc = 0, None
         while rc is None:
             try:
-                rc = p.wait(timeout=0.05 if sample_saves else 1)
+                rc = p.wait(timeout=1)
             except subprocess.TimeoutExpired:
                 pass
             if rc is not None:
@@ -827,8 +717,6 @@ def launch(binary, rom, env, log_path, timeout, sample_saves=False):
                 chunk = f.read()
             chunk = chunk[:chunk.rfind(b'\n') + 1]
             pos += len(chunk)
-            if sample_saves:
-                sampler.feed(chunk)
             if stop_at is None and STOP_EARLY.search(chunk):
                 stop_at = time.time() + 10
             now = time.time()
@@ -836,14 +724,10 @@ def launch(binary, rom, env, log_path, timeout, sample_saves=False):
                 note = f'timeout after {timeout} s' if now - t0 > timeout else 'route over (failed step or crash)'
                 _kill_group(p)
                 rc = 124 if now - t0 > timeout else (p.returncode if p.returncode is not None else 125)
-    if sample_saves:   # what the game wrote after the last read
-        with open(log_path, 'rb') as f:
-            f.seek(pos)
-            sampler.feed(f.read(), alive=False)
     if note:
         with open(log_path, 'ab') as f:
             f.write(f'\n[route-gate: {note}: killed]\n'.encode())
-    return rc, sampler.samples, time.time() - t0, sampler.unsampled
+    return rc, time.time() - t0
 
 
 class Gate:
@@ -905,8 +789,7 @@ class Gate:
         with open(os.path.join(d, 'cmd.txt'), 'w') as f:
             for k in sorted(env):
                 f.write(f"{k}='{env[k]}'\n")
-        run.rc, run.samples, run.secs, run.unsampled = launch(self.bin, self.rom, env, os.path.join(d, 'log.txt'),
-                                               int(r.timeout * self.scale), r.check == 'ssstress')
+        run.rc, run.secs = launch(self.bin, self.rom, env, os.path.join(d, 'log.txt'), int(r.timeout * self.scale))
         self.judge(r, run)
         return run
 
@@ -966,13 +849,9 @@ class Gate:
                 status = SETUP if status == PASS and not hard else status
         if r.check == 'ssstress':
             files = sorted(os.listdir(os.path.join(d, 'states')))
-            run.vm_growth_mb = r.params['vm_growth_mb']
-            sv = ['stress: ' + x for x in stress_verdict(log, run.samples, files, r.params, run.unsampled)]
-            probs += sv
-            hard += sv
-            with open(os.path.join(d, 'samples.txt'), 'w') as f:
-                for i, s in enumerate(run.samples, 1):
-                    f.write(f'save {s.save or i}: VmSize {s.vm_kb} kB VmRSS {s.rss_kb} kB fds {s.fds}\n')
+            sv, run.memory = stress_verdict(log, stress_steps(r.route), files, r.vm_growth_mb)
+            probs += ['stress: ' + x for x in sv]
+            hard += ['stress: ' + x for x in sv]
         if hard or (probs and status == PASS):   # a bad save or stress result FAILs an unlisted class too
             status = FAIL
         run.status, run.problems, run.hard, run.judged = status, probs, hard, True
@@ -989,14 +868,8 @@ class Gate:
                             os.path.join(d, 'sheet.png')], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def report(self, run):
-        extra = ''
-        if len(run.samples) >= MIN_STRESS_SAMPLES:
-            g = stress_growth(run.samples, run.vm_growth_mb)
-            growth = 'not judged' if g['vm_mb'] is None else f'{g["vm_mb"]:+.0f} MB'
-            extra = (f' address space floor {g["floor_mb"]:.0f} MB, growth {growth}, peak {g["peak_mb"]:.0f} MB '
-                     f'(+{g["spike_mb"]:.0f} MB while saving), fds {run.samples[0].fds}->{run.samples[-1].fds}')
         self.out(f'{run.route} {os.path.basename(run.dir).rsplit("-", 1)[-1]} {run.status} '
-                 f'class={run.cls or "-"} fp={run.fp or "-"} exit={run.rc} {run.secs:.0f} s{extra}  ({run.dir})')
+                 f'class={run.cls or "-"} fp={run.fp or "-"} exit={run.rc} {run.secs:.0f} s{run.memory}  ({run.dir})')
         for p in run.problems:
             self.out(f'    {p}')
         log = os.path.join(run.dir, 'log.txt')
