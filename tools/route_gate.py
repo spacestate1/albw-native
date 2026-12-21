@@ -187,6 +187,8 @@ def parse_route(text, name, root=ROOT):
     if r.check == 'ssstress':
         for k, d in (('saves', 1), ('loads', 0), ('vm_growth_mb', 64), ('fd_growth', 8)):
             r.params.setdefault(k, d)
+        if r.params['saves'] < MIN_STRESS_SAMPLES:   # fewer saves: growth is never judged
+            raise RouteError(f'{name}.route: check=ssstress needs saves= {MIN_STRESS_SAMPLES} or more')
     return r
 
 

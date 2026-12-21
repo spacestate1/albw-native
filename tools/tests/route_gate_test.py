@@ -79,6 +79,14 @@ class RouteFiles(unittest.TestCase):
             with self.assertRaises(rg.RouteError, msg=bad):
                 rg.parse_route(bad, name='bad', root=ROOT)
 
+    def test_ssstress_needs_enough_saves_to_judge_growth(self):
+        # verifier nit: under MIN_STRESS_SAMPLES saves the growth was never judged, so such a route could only
+        # check the save count (saves= missing: 1)
+        for bad in ('check=ssstress\n', 'check=ssstress\nsaves=8\n'):
+            with self.assertRaises(rg.RouteError, msg=bad):
+                rg.parse_route('route=quit\n' + bad, name='x', root=ROOT)
+        self.assertEqual(rg.parse_route('route=quit\ncheck=ssstress\nsaves=9\n', name='x', root=ROOT).params['saves'], 9)
+
     def test_hash_classes_needs_lines(self):
         with self.assertRaises(rg.RouteError):
             rg.parse_route('route=quit\nhash=classes\n', name='x', root=ROOT)
