@@ -486,6 +486,28 @@ class Isolation(unittest.TestCase):
             self.assertIsNone(rg.find_rom({'XDG_CONFIG_HOME': os.path.join(d, 'none'), 'HOME': d}))
             self.assertIsNone(rg.find_rom({'ALBW_ROM': os.path.join(d, 'missing.3ds')}))
 
+    def test_invocations_never_share_a_run_folder(self):
+        # Codex review F12: two checks started in the same second got the same build/route-gate/<stamp>/ and
+        # removed each other's run folders
+        with tempfile.TemporaryDirectory() as tree:
+            g1 = rg.Gate(tree, '/nonexistent', '/nonexistent', os.path.join(tree, 'ref'), '20261220-120000',
+                         out=lambda s: None)
+            g2 = rg.Gate(tree, '/nonexistent', '/nonexistent', os.path.join(tree, 'ref'), '20261220-120000',
+                         out=lambda s: None)
+            self.assertNotEqual(g1.base, g2.base)
+            self.assertTrue(os.path.isdir(g1.base) and os.path.isdir(g2.base))
+            self.assertIsNone(rg._latest_undecided(tree, 'r7000'))   # beside the lock file
+            # one check / save per tree (and one save per reference store) at a time
+            lock = os.path.join(tree, 'build', 'route-gate', '.lock')
+            first = rg.take_lock(lock)
+            self.assertIsNotNone(first)
+            self.assertIsNone(rg.take_lock(lock))
+            first.close()
+            again = rg.take_lock(lock)
+            self.assertIsNotNone(again)
+            again.close()
+            self.assertIsNone(rg._latest_undecided(tree, 'r7000'))
+
     def test_refusals_exit_2(self):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(rg.main(['check', 'r7000'], platform='win32'), 2)

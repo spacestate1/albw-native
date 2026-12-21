@@ -554,6 +554,33 @@ def is_linux_elf(path):
         return False
 
 
+def make_base(parent, stamp):
+    """this invocation's own run folder: <stamp>, else <stamp>-2, -3, ... (created here, never shared)"""
+    os.makedirs(parent, exist_ok=True)
+    i = 1
+    while True:
+        d = os.path.join(parent, stamp if i == 1 else f'{stamp}-{i}')
+        try:
+            os.mkdir(d)
+            return d
+        except FileExistsError:
+            i += 1
+
+
+def take_lock(path):
+    """an exclusive lock (flock) on path, held while the returned file stays open; None when another
+    process holds it"""
+    import fcntl
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    f = open(path, 'a')
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
 def running_instances(binary):
     """pids whose command line runs this build tree's binary"""
     out = []
@@ -680,7 +707,7 @@ def launch(binary, rom, env, log_path, timeout, sample_saves=False):
 class Gate:
     def __init__(self, tree, binary, rom, ref, stamp, out=print, timeout_scale=1.0):
         self.tree, self.bin, self.rom, self.ref, self.out = tree, binary, rom, ref, out
-        self.base = os.path.join(tree, 'build', 'route-gate', stamp)
+        self.base = make_base(os.path.join(tree, 'build', 'route-gate'), stamp)
         self.scale = timeout_scale
         self.passed = {}   # (route, side) -> latest passing Run (inputs for from= / state=); side: base or var
 
@@ -702,9 +729,7 @@ class Gate:
 
     def run_once(self, r, tag, variant=None, side='base'):
         d = os.path.join(self.base, f'{r.name}-{tag}')
-        if os.path.exists(d):
-            shutil.rmtree(d)
-        os.makedirs(d)
+        os.makedirs(d)   # tags are unique per invocation and the base is its own: never another run's folder
         run = Run(r.name, d)
         extra = dict(r.env)
         extra.update(variant or {})
@@ -989,6 +1014,8 @@ def _latest_undecided(tree, name):
     base = os.path.join(tree, 'build', 'route-gate')
     cands = []
     for stamp in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+        if not os.path.isdir(os.path.join(base, stamp)):   # the lock file
+            continue
         for d in os.listdir(os.path.join(base, stamp)):
             p = os.path.join(base, stamp, d)
             if d.startswith(name + '-') and os.path.isfile(os.path.join(p, 'verdict.txt')) and \
@@ -1046,12 +1073,20 @@ def main(argv=None, platform=None, environ=None):
         print(f'route-gate: {binary} is not a Linux ELF binary (a Windows ALBW.exe would run through WSL interop '
               f'without the isolated folders): refused')
         return 2
+    tree_lock = take_lock(os.path.join(root, 'build', 'route-gate', '.lock'))
+    if tree_lock is None:
+        print('route-gate: another check or save runs in this tree: not starting another')
+        return 2
     others = running_instances(binary)
     if others:
         print(f'route-gate: {binary} already runs (pid {" ".join(map(str, others))}): not starting another')
         return 2
     ref = environ.get('ALBW_GATE_REF') or os.path.join(
         environ.get('XDG_DATA_HOME') or os.path.join(environ.get('HOME', '/root'), '.local', 'share'), 'albw-route-gate')
+    ref_lock = take_lock(os.path.join(ref, '.lock')) if a.cmd == 'save' else tree_lock
+    if ref_lock is None:
+        print(f'route-gate: another save writes to {ref}: not starting')
+        return 2
     stamp = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
     gate = Gate(root, binary, rom, ref, stamp, out=lambda s: print(s, flush=True),
                 timeout_scale=float(environ.get('ALBW_GATE_TIMEOUT_SCALE', '1')))
