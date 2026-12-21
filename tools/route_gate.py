@@ -268,6 +268,18 @@ def load_classes(name, root=ROOT):
     return parse_classes(open(p).read()) if os.path.isfile(p) else {}
 
 
+def load_save_expect(name, root=ROOT):
+    """tools/routes/NAME.save (masked md5s + decoded facts, save_compare.make_expect); None when absent"""
+    import save_compare
+    p = route_path(name, root, '.save')
+    if not os.path.isfile(p):
+        return None
+    try:
+        return save_compare.parse_expect(open(p).read())
+    except ValueError as e:
+        raise RouteError(f'{name}.save: {e}')
+
+
 def md10(data):
     return hashlib.md5(data).hexdigest()[:10]
 
@@ -699,12 +711,12 @@ class Gate:
             sd = os.path.join(d, 'save')
             sp = save_compare.validate_dir(sd)
             if r.save == 'compare':
-                p = route_path(r.name, self.tree, '.save')
-                if not os.path.isfile(p):
-                    sp.append(f'no {os.path.relpath(p, self.tree)} (tools/route_gate.sh save {r.name})')
+                exp = load_save_expect(r.name, self.tree)
+                if exp is None:
+                    sp.append(f'no tools/routes/{r.name}.save (tools/route_gate.sh save {r.name})')
                     status = SETUP if status == PASS and not probs else status
                 else:
-                    sp += save_compare.check_expect(save_compare.parse_expect(open(p).read()), sd)
+                    sp += save_compare.check_expect(exp, sd)
                     raw = os.path.join(self.ref, r.name, 'save')
                     if sp and os.path.isdir(raw):   # name the fields against the raw reference
                         sp += ['vs reference: ' + x for x in save_compare.compare_dirs(raw, sd, self.rom)]
