@@ -1108,12 +1108,21 @@ suite_linux_launch() {
 # --- 4b. Screen layout / layout.cfg (native/platform/layout.c & ui_layout.c) ---
 suite_layout() {
     python3 native/arabic/check_recipes.py || return 1
+    # the recipes' decoder (archive.c apply_ops), FROM_EU copies included, on made-up streams (PR #183 review F2)
+    local m
+    for m in "${ARCHES[@]}"; do
+        clang -m"$m" -std=gnu11 -O2 -Wall -Wextra -Werror -fno-strict-aliasing \
+            native/arabic/test/archive_ops_test.c native/assets/yaz0.c -lz -o "$TMP/archive_ops_test$m" || return 1
+        "$TMP/archive_ops_test$m" || return 1
+    done
     if [[ "$NO_32BIT" != 1 ]]; then
+        # the player-name tag's insertion into a message (00178AE8) is the decompiled game function itself
+        clang -m32 -std=gnu11 -O1 -w -fno-strict-aliasing -Idecomp/include \
+            -c decomp/src/ghidra_fallback/ghidra_analyzed5_v4/001/func_00178AE8.c -o "$TMP/name_insert.o" || return 1
         clang -m32 -std=c++17 -O2 -fno-strict-aliasing -fno-exceptions -fno-rtti -Wall -Werror \
-            native/arabic/test.cpp -o "$TMP/arabic_test" || return 1
+            native/arabic/test.cpp "$TMP/name_insert.o" -o "$TMP/arabic_test" || return 1
         "$TMP/arabic_test" || return 1
     fi
-    local m
     for m in "${ARCHES[@]}"; do
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -fno-strict-aliasing \
             native/platform/layout.c native/platform/test/layout_test.c -o "$TMP/layout_test$m" || return 1
@@ -1136,6 +1145,18 @@ suite_layout() {
             "$TMP/cfg_language_test$m" ar 1 2>&1) || { echo "$out"; return 1; }
         out=$(ALBW_LANGUAGE=pt ALBW_LAYOUT_CFG="$TMP/cfg_language.cfg" LANG=de_DE.UTF-8 \
             "$TMP/cfg_language_test$m" pt 2 2>&1) || { echo "$out"; return 1; }
+        # the software keyboard's text: the name box's UTF-8 <-> the game's UTF-16 (services.c ALBW_SWKBD_TEXT_BLOCK)
+        sed -n '/ALBW_SWKBD_TEXT_BLOCK_BEGIN/,/ALBW_SWKBD_TEXT_BLOCK_END/p' native/sdk/services.c > "$TMP/swkbd_block.inc" || return 1
+        grep -q 'static size_t put_utf16(' "$TMP/swkbd_block.inc" || return 1
+        clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -fno-strict-aliasing -I"$TMP" \
+            native/sdk/test/swkbd_text_test.c -o "$TMP/swkbd_text_test$m" || return 1
+        "$TMP/swkbd_text_test$m" || return 1
+        # Name Entry's editing: the Arabic gate, the letter limit, delete, cycle (menu.c ALBW_NE_EDIT_BLOCK)
+        sed -n '/ALBW_NE_EDIT_BLOCK_BEGIN/,/ALBW_NE_EDIT_BLOCK_END/p' native/platform/menu.c > "$TMP/ne_edit_block.inc" || return 1
+        grep -q 'static void ne_add(' "$TMP/ne_edit_block.inc" || return 1
+        clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -fno-strict-aliasing -Inative/platform -I"$TMP" \
+            native/platform/ui_layout.c native/platform/test/name_entry_test.c -lm -o "$TMP/name_entry_test$m" || return 1
+        "$TMP/name_entry_test$m" || return 1
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -fno-strict-aliasing -Inative/platform \
             native/platform/layout.c native/platform/ui_layout.c native/platform/test/ui_layout_test.c \
             -lm -o "$TMP/ui_layout_test$m" || return 1

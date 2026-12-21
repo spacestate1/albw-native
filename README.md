@@ -85,10 +85,9 @@ with `./build.sh`.
    the file dialog on first start).
 3. Double-click `ALBW.exe` (or start with `ALBW.exe --rom path\to\game.3ds`).
 
-The Windows build is fully playable on Windows 10 / 11 hardware (releases up to v0.6.1 named the
-package `-experimental.zip`). It needs Windows 10 version 1903 or later, or Windows 11: older Windows is
-not supported, because file and folder names outside the system code page (a user name such as `Zoë`) break
-there. It includes dual-motor
+The Windows build is fully playable on Windows 10 version 1903 or later and Windows 11 (releases up to
+v0.6.1 named the package `-experimental.zip`). Older Windows is not supported: there, a file or folder name
+(a user name such as `Zoë`) works only if every character is in the system code page. It includes dual-motor
 controller rumble, HD texture-pack support, RecompLauncher metadata (`recomplauncher.json`), a
 one-click updater in `Esc > Support` ([Updates](#updates)), and a bundled Mesa software OpenGL fallback for systems
 without an OpenGL 3.3 driver.
@@ -309,7 +308,7 @@ into `save/savedata/`.
 ### Language
 
 The European game has English, French, German, Italian and Spanish text, all in your ROM (the American
-one has English, French and Spanish; German, Italian and Arabic fall back to English). By default
+one has English, French and Spanish; German and Italian fall back to English). By default
 the game follows your computer's language (English for any other). To choose: `Esc > File >
 Game language`, use left/right, then choose Restart (Enter or A). Unsaved progress will be lost.
 Esc or B cancels. The same setting is the `language`
@@ -317,10 +316,13 @@ line in `layout.cfg` (`system`, `en`, `fr`, `de`, `it`, `es`, `ar`, `pt`, `zh`).
 `ALBW_LANGUAGE` overrides it with a language code such as `ar` or a numeric 3DS code from 0 to 11.
 
 Choose **Arabic** explicitly. At startup the port combines the translation,
-font and title artwork with the European ROM in memory. No separate mod or installation is needed.
+font and title artwork with your ROM in memory, European or American. No separate mod or installation is needed.
 The 29 translated archives take precedence over loose files at those paths while Arabic is active.
 If the ROM does not match the supported archives, the port logs a warning and falls back to English.
 Use the same Arabic setting when loading a save state. Regular game saves can change languages.
+A player name in Arabic letters shows only while the game language is Arabic. In any other language,
+including the English the port falls back to (a ROM without Arabic support, or Arabic files that fail
+to load), the name appears blank. The save keeps it, and it shows again in Arabic.
 
 **Portuguese (Brazil)** and **Simplified Chinese** use fan translations that are not included: they are
 their makers' work, so you add the files yourself. Put them in the folder below, then choose the language
@@ -538,7 +540,7 @@ the pause menu and QoL features, Wayland + X11 automatic fallback, and Steam Dec
 overlay support. Android: the 32-bit APK in each release since v0.6.1; the ARM64 build is experimental and only on
 `master` (see [Android](#android)).
 
-Known problems: blank dungeon-map floor number labels (#75); fairy-revive blackout circle (#68);
+Known problems: a crash on Continue after a Game Over on Windows (#175); blank dungeon-map floor number labels (#75); fairy-revive blackout circle (#68);
 short splash sound effects (#63); miscellaneous minor visual bugs (#70); and PICA fog follow-ups
 (#74). Full details: [STATUS.md](STATUS.md) and [MISSING.md](MISSING.md).
 Please report what you find.
