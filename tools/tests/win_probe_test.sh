@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # windows/loader.c code only Windows can check, run on a real Windows from WSL (tools/tests/win_probe.c):
 #   - open_linux (ALBW_OPEN_BLOCK): open(O_CREAT | O_EXCL) never follows a link at the name (GitHub #122);
+#   - lx_nftw (ALBW_NFTW_BLOCK): a top folder that is a junction is reported as a link and not walked, so the
+#     format's walk deletes nothing in its target (Codex review F2);
 #   - folders named outside ASCII: HOME, USERPROFILE, APPDATA and LOCALAPPDATA point at <temp>/Zoë/データ for the
 #     probe only (WSLENV, set on its command line: nothing of the Windows user's changes), and rom_path / albw.log
 #     (win_data_paths, ALBW_DATAPATHS_BLOCK) land under it, installed and portable, names byte for byte.
@@ -14,6 +16,9 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 sed -n '/ALBW_OPEN_BLOCK_BEGIN/,/ALBW_OPEN_BLOCK_END/p' windows/loader.c > "$TMP/open_block.inc"
 sed -n '/ALBW_DATAPATHS_BLOCK_BEGIN/,/ALBW_DATAPATHS_BLOCK_END/p' windows/loader.c > "$TMP/datapaths_block.inc"
+sed -n -e '/ALBW_DIRLIST_BLOCK_BEGIN/,/ALBW_DIRLIST_BLOCK_END/p' -e '/ALBW_NFTW_BLOCK_BEGIN/,/ALBW_NFTW_BLOCK_END/p' windows/loader.c > "$TMP/nftw_block.inc"
+grep -q 'static int lx_nftw(const char \*dir' "$TMP/nftw_block.inc" && grep -q 'static int dir_is_link(' "$TMP/nftw_block.inc" \
+    || { echo "win_probe_test: windows/loader.c ALBW_DIRLIST / ALBW_NFTW blocks with dir_is_link() and lx_nftw() not found" >&2; exit 1; }
 grep -q 'static int open_linux(const char \*path, int flags)' "$TMP/open_block.inc" \
     || { echo "win_probe_test: windows/loader.c ALBW_OPEN block with open_linux() not found" >&2; exit 1; }
 grep -q 'lx_open(const char \*path, int flags, ...)' windows/loader.c && grep -q 'return open_linux(path, flags);' windows/loader.c \

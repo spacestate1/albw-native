@@ -1598,6 +1598,7 @@ static int dir_is_link(DWORD attr, DWORD tag) {
 }
 /* ALBW_DIRLIST_BLOCK_END */
 
+/* ALBW_NFTW_BLOCK_BEGIN (tools/tests/win_probe_test.sh builds this block, after ALBW_DIRLIST, into a Windows probe) */
 /* remove(path) as the C library's, except that a link to a folder (a junction, a folder symbolic link: what nftw
    reports as FTW_SL) is removed as a link, as POSIX remove() unlinks a symbolic link, never what it points to (Codex
    re-review 1, PR #180). Other folders are refused as before. */
@@ -1664,11 +1665,34 @@ static int nftw_walk(const char *path, void *cb, int level, int *skipped) {
     uintptr_t a[4] = {(uintptr_t)path, (uintptr_t)st, 5 /* FTW_DP */, (uintptr_t)ftw};
     return call_elf(cb, 4, a) ? -1 : 0;
 }
+/* path itself (not what it points to) is a link (dir_is_link); 0 when it is not, or cannot be looked at */
+static int path_is_link(const char *path) {
+    WCHAR wp[ALBW_PATH_MAX];
+    WIN32_FIND_DATAW w;
+    if (strpbrk(path, "*?") || MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, path, -1, wp, ALBW_PATH_MAX) <= 0)
+        return 0;
+    for (size_t n = wcslen(wp); n > 3 && (wp[n - 1] == L'/' || wp[n - 1] == L'\\'); n--) wp[n - 1] = 0;
+    HANDLE h = FindFirstFileW(wp, &w);   /* the entry itself: its attributes and reparse tag */
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    FindClose(h);
+    return dir_is_link(w.dwFileAttributes, w.dwReserved0);
+}
+/* The top folder is a link (savedata made a junction by the user): reported once as FTW_SL at level 0 and not
+   listed, as Linux nftw with FTW_PHYS reports a symbolic link it is given; listing it would list the target, and
+   wipe_dir's callback would delete the target's files (Codex review F2). */
 static int lx_nftw(const char *dir, void *cb, int fds, int flags) {
     (void)fds; (void)flags;
+    if (path_is_link(dir)) {
+        uint8_t st[88] = {0};
+        const char *base = strrchr(dir, '/');
+        int32_t ftw[2] = {base ? (int32_t)(base + 1 - dir) : 0, 0};
+        uintptr_t a[4] = {(uintptr_t)dir, (uintptr_t)st, 4 /* FTW_SL */, (uintptr_t)ftw};
+        return call_elf(cb, 4, a) ? -1 : 0;
+    }
     int skipped = 0;
     return nftw_walk(dir, cb, 0, &skipped) || skipped ? -1 : 0;
 }
+/* ALBW_NFTW_BLOCK_END */
 
 /* --- time (32-bit time_t, Linux timespec {int32 sec, int32 nsec}) --- */
 typedef struct { int32_t sec, nsec; } LxTs;

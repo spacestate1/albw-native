@@ -15,9 +15,18 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <stdint.h>
+#include <winioctl.h>
 #include "open_block.inc"
 #define ALBW_PATH_MAX 1040
 #include "datapaths_block.inc"
+/* the walk's callback is a game (ELF) function in the loader; here a C one (int cb(path, stat, type, FTW *)) */
+uintptr_t call_elf(void *fn, int n, const uintptr_t *a) {
+    (void)n;
+    return (uintptr_t)((int (*)(const char *, const void *, int, const int32_t *))fn)((const char *)a[0], (const void *)a[1],
+                                                                                    (int)a[2], (const int32_t *)a[3]);
+}
+#include "nftw_block.inc"   /* ALBW_DIRLIST_BLOCK, then ALBW_NFTW_BLOCK: lx_remove, nftw_walk, lx_nftw */
 
 #define L_RDONLY 0
 #define L_WRONLY 1
@@ -80,6 +89,68 @@ static void t_open_excl(void) {
     DeleteFileA(at("new.tmp"));
     DeleteFileA(at("plain.tmp"));
     RemoveDirectoryA(at("dir"));
+}
+
+/* a junction link -> target (made without any privilege, unlike a symbolic link); 1 when made */
+static int make_junction(const char *link, const char *target) {
+    WCHAR wl[ALBW_PATH_MAX], wt[ALBW_PATH_MAX], full[ALBW_PATH_MAX], sub[ALBW_PATH_MAX + 8];
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, link, -1, wl, ALBW_PATH_MAX) <= 0 ||
+        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, target, -1, wt, ALBW_PATH_MAX) <= 0)
+        return 0;
+    DWORD fl = GetFullPathNameW(wt, ALBW_PATH_MAX, full, NULL);
+    if (!fl || fl >= ALBW_PATH_MAX || !CreateDirectoryW(wl, NULL)) return 0;
+    wcscpy(sub, L"\\??\\");   /* an NT path: \??\C:\... */
+    wcscat(sub, full);
+    size_t sl = wcslen(sub);
+    static union { struct { DWORD tag; WORD len, res, sub_off, sub_len, print_off, print_len; WCHAR path[2 * ALBW_PATH_MAX + 16]; } r; char raw[16384]; } b;
+    memset(&b, 0, sizeof b);
+    b.r.tag = IO_REPARSE_TAG_MOUNT_POINT;
+    b.r.sub_len = (WORD)(sl * 2);
+    b.r.print_off = (WORD)((sl + 1) * 2);
+    b.r.print_len = (WORD)(fl * 2);
+    memcpy(b.r.path, sub, (sl + 1) * 2);
+    memcpy(b.r.path + sl + 1, full, (fl + 1) * 2);
+    b.r.len = (WORD)(8 + (sl + 1 + fl + 1) * 2);
+    HANDLE h = CreateFileW(wl, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    DWORD ret = 0;
+    BOOL ok = h != INVALID_HANDLE_VALUE && DeviceIoControl(h, FSCTL_SET_REPARSE_POINT, &b, 8u + b.r.len, NULL, 0, &ret, NULL);
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    if (!ok) RemoveDirectoryW(wl);
+    return ok;
+}
+static void put_file(const char *p) {
+    FILE *f = fopen(p, "w");
+    if (f) { fputs("keep\n", f); fclose(f); }
+}
+/* native/sdk/fs.c wipe_dir's callback (rm_entry): the files and links directly in the folder go, folders stay */
+static int g_top_type;
+static int wipe_cb(const char *p, const void *st, int type, const int32_t *ftw) {
+    (void)st;
+    if (ftw[1] == 0) { g_top_type = type; return 0; }
+    if (ftw[1] > 1 || type == 1 /* FTW_D */ || type == 2 /* FTW_DNR */ || type == 5 /* FTW_DP */) return 0;
+    return lx_remove(p) ? -1 : 0;
+}
+/* lx_nftw (ALBW_NFTW_BLOCK) as the game's format calls it: a savedata folder that is itself a junction is reported
+   as a link (FTW_SL) and not walked, so nothing in its target is deleted (Codex review F2); a plain folder is */
+static void t_nftw_link(void) {
+    check(CreateDirectoryA(at("wtarget"), NULL), "make the junction's target");
+    put_file(at("wtarget\\keep.txt"));
+    if (!make_junction(at("wjunc"), at("wtarget"))) {
+        printf("win_probe: FAIL cannot make a junction (error %lu)\n", GetLastError());
+        fails++;
+    } else {
+        g_top_type = -1;
+        lx_nftw(at("wjunc"), (void *)wipe_cb, 16, 0);
+        check(g_top_type == 4, "nftw on a junction: reported as FTW_SL at level 0");
+        check(exists(at("wtarget\\keep.txt")), "nftw on a junction: the target's file survives the format's walk");
+        check(path_is_link(at("wjunc")) && !path_is_link(at("wtarget")), "path_is_link: the junction, not its target");
+        RemoveDirectoryA(at("wjunc"));
+    }
+    g_top_type = -1;   /* the walk does delete in a plain folder (a check above that passes is no empty walk) */
+    lx_nftw(at("wtarget"), (void *)wipe_cb, 16, 0);
+    check(g_top_type == 5 && !exists(at("wtarget\\keep.txt")), "nftw on a plain folder: its file is deleted");
+    DeleteFileA(at("wtarget\\keep.txt"));
+    RemoveDirectoryA(at("wtarget"));
 }
 
 #define ZOE "Zo\xc3\xab"                                   /* Zoë */
@@ -169,6 +240,7 @@ int main(int argc, char **argv) {
     if (GetACP() != CP_UTF8) { printf("win_probe: [skip] the manifest's UTF-8 code page is not in effect (GetACP %u: Windows before 10 1903?)\n", GetACP()); return 77; }
     CreateDirectoryA(work, NULL);
     t_open_excl();
+    t_nftw_link();
     t_nonascii();
     printf("win_probe: %s\n", fails ? "FAILED" : "ok");
     return fails != 0;
