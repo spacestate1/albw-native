@@ -478,8 +478,16 @@ in play, so the shortcut is unlikely to matter, but a death by damage was not tr
   judged), and so is a level seen only early below one seen only late (a leak about the size of the spike,
   whose late after-save level is the early spike level). The four recorded runs pass: 250 ms
   (1744 MB level, +1 MB), 50 ms (1973 MB level, +1 MB). Left unseen: a leak of about the spike's size (within
-  64 MB of it) whose late window shows only the after-save level, which then equals the early spike level:
-  the values alone cannot tell it from a poll that caught up with the saves. A 32-bit process whose
+  64 MB of it, so roughly 165 to 293 MB) whenever EITHER window shows only one level. A leak of that size
+  moves the after-save level onto the old spike level, so the two windows share a level with enough samples
+  in each and its growth is about 0: for example an early window caught all during the spike against a late
+  one with 3 or more after-save samples (those sit on the early spike level, the late spike level above
+  them is seen only late, and no early-only level lies below it), or an early window with both levels
+  against a late one caught only after the saves. The values alone cannot tell such a leak from a poll that
+  caught up with the saves; the shift check only covers the case where each window holds a level the other
+  lacks. The real fix (future work, not built) is to label each sample: a second `/proc` read after the
+  save has freed its buffers, so every save gives one after-save value and the windows compare like with
+  like. A 32-bit process whose
   floor is near that size on Windows (2 GB user space without `/3GB`, or a fragmented 4 GB one) can fail
   those two allocations; `do_save` then says `Save state N failed: compression` or `cannot write state`
   in the log. The next step is the reporter's `albw.log`; `ssstress` prints `ALBW_PRESS` / `ALBW_ROUTE`
