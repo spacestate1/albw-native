@@ -427,7 +427,7 @@ WSL (Ryzen 7 5800X3D), Mesa 25.2.8 llvmpipe (LLVM 20.1.2), branch `route-gate` b
 | `ssfresh` | fresh process loads ss's state at 300, to 1000 | 4 | `c7c6174120` every run: deterministic, recorded as its only class |
 | `death` | vane save, `hp 0` at the vane, Game Over, Continue | 3 | **the same crash every run** (#175, 10.3); hash `71e1d80c3f` up to it in both gate runs |
 | `death_quit` | the same, Quit game, OK | 2 | title reached, no crash, saves unchanged; hash `396a7cade2` both |
-| `ssstress` | 30 states to slot 1, load, one more | 2 | 31 saved, 1 loaded, no temp file, address space flat (10.4); the first run FAILED on a first-vs-last growth measure that compared save-buffer spikes, since replaced by the floor (the lowest of the last third of the saves against the lowest of saves 2..half; judged from at least 9 samples, so the two windows never overlap, with at most a quarter of the saves unsampled) |
+| `ssstress` | 30 states to slot 1, load, one more | 2 | 31 saved, 1 loaded, no temp file, address space flat (10.4); the first run FAILED on a first-vs-last growth measure that compared save-buffer spikes, since replaced by a per-level floor (samples of saves 2..half and of the last third split into address-space levels at gaps over the limit; a level with 3 samples in each window is judged, lowest against lowest; judged from at least 9 samples, so the two windows never overlap, with at most a quarter of the saves unsampled) |
 
 No run landed in class B or later: the host load stayed at 2 to 9 (the SPEC's B run was at 15 to 30).
 
@@ -467,8 +467,19 @@ in play, so the shortcut is unlikely to matter, but a death by damage was not tr
   save had freed its buffers: floors 1786 and 1744 MB, peak about 1975 MB. Since the runner reads it every
   50 ms (one sample per log read), most samples are taken before the buffers are freed, so the reported
   floor sits near the spike level: about 1974 MB (31 samples for 31 saves, growth +1 MB, peak 2076 MB after
-  the load). Growth compares samples with each other, so the poll changes the numbers, not the verdict. A
-  32-bit process whose
+  the load). So the samples have two address-space levels about 230 MB apart (after the save freed its
+  buffers, and during the spike), and the poll decides which one each window sees. Comparing the lowest
+  sample of each window mixed them: an early window taken during the spike and one late sample taken after
+  it hid a 250 MB leak (1973 -> 1995 MB), and an early sample after the spike against a late window during
+  it failed a clean run (+229 MB). The gate now splits the samples of saves 2..half and of the last third
+  into levels at every gap wider than the growth limit (`vm_growth_mb`, 64 MB: a step within it is
+  measured, a wider one is a new level) and judges a level with at least 3 samples in each window (the
+  lowest of its late samples against the lowest of its early ones). No such level is a problem (growth not
+  judged), and so is a level seen only early below one seen only late (a leak about the size of the spike,
+  whose late after-save level is the early spike level). The four recorded runs pass: 250 ms
+  (1744 MB level, +1 MB), 50 ms (1973 MB level, +1 MB). Left unseen: a leak of about the spike's size (within
+  64 MB of it) whose late window shows only the after-save level, which then equals the early spike level:
+  the values alone cannot tell it from a poll that caught up with the saves. A 32-bit process whose
   floor is near that size on Windows (2 GB user space without `/3GB`, or a fragmented 4 GB one) can fail
   those two allocations; `do_save` then says `Save state N failed: compression` or `cannot write state`
   in the log. The next step is the reporter's `albw.log`; `ssstress` prints `ALBW_PRESS` / `ALBW_ROUTE`

@@ -498,6 +498,40 @@ class StressVerdict(unittest.TestCase):
             s = [rg.Sample(vm_kb=int(x) * 1024, rss_kb=0, fds=8) for x in run.split()]
             self.assertEqual(rg.stress_verdict(self.log(), s, ['slot1.state'], self.P), [], run)
 
+    def mb(self, values):
+        return [rg.Sample(vm_kb=int(x) * 1024, rss_kb=0, fds=8) for x in str(values).split()]
+
+    def test_real_50ms_runs_pass(self):
+        # the two WSL ssstress runs at the 50 ms poll: nearly every sample taken during the save spike, the last
+        # one after the load about 100 MB up
+        for run in ('1972 1973 1973 1974 1974 1973 1973 1973 1973 1973 1973 1973 1973 1973 1974 1973 1973 1974 '
+                    '1974 1974 1974 1974 1974 1974 1974 1975 1974 1974 1974 1974 2076',
+                    '1971 1974 1974 1973 1973 1973 1973 1973 1973 1973 1973 1973 1973 1973 1973 1973 1973 1974 '
+                    '1975 1974 1974 1974 1974 1974 1974 1974 1975 1974 1974 1974 2076'):
+            self.assertEqual(rg.stress_verdict(self.log(), self.mb(run), ['slot1.state'], self.P), [], run)
+
+    def test_spiked_early_unspiked_late_leak_fails(self):
+        # verifier probe: a +250 MB leak; the early samples all taken during the save spike (1973 MB over a 1745
+        # floor), the late ones spiked over the leaked floor (2223) but one after the buffers were freed (1995):
+        # the lowest of each window (1973 -> 1995) hid the leak
+        s = self.mb(' '.join(['1973'] * 20 + ['2223'] * 10 + ['1995']))
+        self.assertTrue(rg.stress_verdict(self.log(), s, ['slot1.state'], self.P))
+
+    def test_clean_mixed_run_passes(self):
+        # no leak: the early saves sampled after the buffers were freed (1744) and during the spike (1973), the
+        # late ones all during the spike (the poll caught up), the last after the load: the lowest of each
+        # window (1744 -> 1973) called the spike growth
+        s = self.mb('1972 1744 1744 1973 1744 1973 1744 1974 1744 1973 1744 1744 1973 1744 1973 1973 1974 1973 '
+                    '1974 1973 1974 1974 1973 1974 1974 1975 1974 1974 1974 1975 2076')
+        self.assertEqual(rg.stress_verdict(self.log(), s, ['slot1.state'], self.P), [])
+
+    def test_leak_the_size_of_the_spike_fails(self):
+        # a +229 MB leak from save 16: the late unspiked level (1973) is the early spiked one; the early-only
+        # level below it and the late-only level above it show the shift
+        s = self.mb('1972 1744 1973 1744 1973 1744 1973 1744 1973 1744 1973 1744 1973 1744 1973 1973 2202 1973 '
+                    '2202 1973 2202 1973 2202 1973 2202 1973 2202 1973 2202 1973 2305')
+        self.assertTrue(rg.stress_verdict(self.log(), s, ['slot1.state'], self.P))
+
     def test_leftover_tmp_and_missing_samples(self):
         self.assertTrue(rg.stress_verdict(self.log(), self.samples(), ['slot1.state', 'slot1.state.tmp.12.3'], self.P))
         self.assertTrue(rg.stress_verdict(self.log(), self.samples(), [], self.P))

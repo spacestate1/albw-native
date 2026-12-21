@@ -508,6 +508,8 @@ def parse_proc_status(text, fds):
 # growth is judged from at least this many samples: then the early window (saves 2..half) and the late one
 # (the last third, at least 3) never overlap; with fewer (4 samples: the last 3 took in save 2) a leak passed
 MIN_STRESS_SAMPLES = 9
+# an address-space level is judged when it has at least this many samples in each window
+MIN_BAND_SAMPLES = 3
 
 
 def stress_verdict(log, samples, state_files, p, unsampled=0):
@@ -537,29 +539,71 @@ def stress_verdict(log, samples, state_files, p, unsampled=0):
         probs.append(f'{len(samples)} /proc samples for {p["saves"]} saves: too few to judge growth '
                      f'(at least {MIN_STRESS_SAMPLES})')
     elif len(samples) >= MIN_STRESS_SAMPLES:
-        g = stress_growth(samples)
-        if g['vm_mb'] > p['vm_growth_mb']:
-            probs.append(f'address space grew {g["vm_mb"]:.0f} MB (lowest of saves 2..{g["half"]} -> lowest of the '
-                         f'last {g["tail"]} saves; limit {p["vm_growth_mb"]} MB)')
+        g = stress_growth(samples, p['vm_growth_mb'])
+        windows = f'saves 2..{g["half"]} and the last {g["tail"]} saves'
+        if g['vm_mb'] is not None and g['vm_mb'] > p['vm_growth_mb']:
+            probs.append(f'address space grew {g["vm_mb"]:.0f} MB at the {g["level_mb"]:.0f} MB level (lowest '
+                         f'of saves 2..{g["half"]} -> lowest of the last {g["tail"]} saves; limit '
+                         f'{p["vm_growth_mb"]} MB)')
+        if g['shift']:
+            lo, hi = g['shift']
+            probs.append(f'address space grew: the {lo:.0f} MB level (saves 2..{g["half"]} only) gave way to '
+                         f'{hi:.0f} MB (the last {g["tail"]} saves only; levels MB early/late: {g["levels"]})')
+        elif g['vm_mb'] is None:
+            probs.append(f'no address-space level seen at least {MIN_BAND_SAMPLES} times in both {windows} '
+                         f'(levels MB early/late: {g["levels"]}): growth not judged')
         if g['fds'] > p['fd_growth']:
             probs.append(f'open files grew {g["fds"]} (limit {p["fd_growth"]})')
     return probs
 
 
-def stress_growth(samples):
-    """steady-state growth over the saves: the lowest value of the last third of the saves (at least 3)
-    against the lowest of saves 2..half (save 1 allocates the save buffers once). Lowest values, because a
-    sample is read after the "Saved state" line, before or after the save has freed its buffers (a spike of
-    about 10x the state's size in address space; runs of up to four spiked saves seen); a leak raises the
-    floor. The last third, not the later half: a leak that starts after the middle keeps the half's lowest
-    value at the old floor (Codex review F8); one that starts in the last third is not seen. Also the
-    largest spike (peak - floor), for #163."""
+def stress_bands(values_mb, gap_mb):
+    """the sorted values split at every gap wider than gap_mb: [(low, high), ...] address-space levels"""
+    bands = []
+    for v in sorted(values_mb):
+        if bands and v - bands[-1][1] <= gap_mb:
+            bands[-1][1] = v
+        else:
+            bands.append([v, v])
+    return [tuple(b) for b in bands]
+
+
+def stress_growth(samples, gap_mb=64):
+    """steady-state growth over the saves, between the early window (saves 2..half; save 1 allocates the save
+    buffers once) and the late one (the last third, at least 3; not the later half, where a leak that starts
+    after the middle kept the old floor: Codex review F8; one that starts in the last third is not seen).
+    A sample is read after the "Saved state" line, before or after the save has freed its buffers: the address
+    space has two levels about 230 MB apart (unspiked and spiked), and the poll decides which one each window
+    sees (at 250 ms mostly unspiked, at 50 ms mostly spiked). Comparing the lowest value of each window mixed
+    them (a spiked early window and one unspiked late sample hid a 250 MB leak; an unspiked early sample and a
+    spiked late window failed a clean run). So the samples of both windows are split into levels at every gap
+    wider than gap_mb (the growth limit: a step within it is measured, a wider one is a new level), and a level
+    with MIN_BAND_SAMPLES samples in each window is judged: the lowest of its late samples against the lowest
+    of its early ones (the largest growth of such levels). vm_mb is None when no level qualifies. shift: a
+    level seen MIN_BAND_SAMPLES times only early lies below one seen that often only late (a leak about the
+    size of the spike: its late unspiked level is the early spiked one). Also the floor and the largest spike
+    (peak - floor), for #163."""
     half = max(2, len(samples) // 2)
     tail = max(3, (len(samples) - 1) // 3)
     assert len(samples) - tail >= half, 'early and late windows overlap: MIN_STRESS_SAMPLES samples first'
     early, late = samples[1:half], samples[-tail:]
+    em, lm = [x.vm_kb / 1024 for x in early], [x.vm_kb / 1024 for x in late]
+    vm, level, early_only, late_only, levels = None, None, [], [], []
+    for lo, hi in stress_bands(em + lm, gap_mb):
+        e = [v for v in em if lo <= v <= hi]
+        l = [v for v in lm if lo <= v <= hi]
+        levels.append(f'{lo:.0f}{"" if hi - lo < 1 else f"-{hi:.0f}"} {len(e)}/{len(l)}')
+        if len(e) >= MIN_BAND_SAMPLES and len(l) >= MIN_BAND_SAMPLES:
+            if vm is None or min(l) - min(e) > vm:
+                vm, level = min(l) - min(e), min(e)
+        elif len(e) >= MIN_BAND_SAMPLES and not l:
+            early_only.append(lo)
+        elif len(l) >= MIN_BAND_SAMPLES and not e:
+            late_only.append(lo)
     floor = min(x.vm_kb for x in early)
-    return {'half': half, 'tail': tail, 'vm_mb': (min(x.vm_kb for x in late) - floor) / 1024,
+    return {'half': half, 'tail': tail, 'vm_mb': vm, 'level_mb': level, 'levels': ', '.join(levels),
+            'shift': (min(early_only), max(late_only)) if early_only and late_only and max(late_only) > min(early_only)
+            else None,
             'fds': min(x.fds for x in late) - min(x.fds for x in early),
             'spike_mb': (max(x.vm_kb for x in samples[1:]) - floor) / 1024,
             'floor_mb': floor / 1024, 'peak_mb': max(x.vm_kb for x in samples) / 1024}
@@ -701,6 +745,7 @@ class Run:
     hard: list = dataclasses.field(default_factory=list)   # problems that FAIL the run whatever its class
     env: dict = None   # the route's env= and the --variant's (None: the route's)
     judged: bool = False   # launched and judged (not a setup refusal before the launch)
+    vm_growth_mb: int = 64   # the route's address-space limit (and level gap) for the stress report
 
 
 STOP_EARLY = re.compile(rb'^(route: FAILED|route: unknown step|==== ALBW crash)', re.M)
@@ -913,6 +958,7 @@ class Gate:
                 status = SETUP if status == PASS and not hard else status
         if r.check == 'ssstress':
             files = sorted(os.listdir(os.path.join(d, 'states')))
+            run.vm_growth_mb = r.params['vm_growth_mb']
             sv = ['stress: ' + x for x in stress_verdict(log, run.samples, files, r.params, run.unsampled)]
             probs += sv
             hard += sv
@@ -937,8 +983,9 @@ class Gate:
     def report(self, run):
         extra = ''
         if len(run.samples) >= MIN_STRESS_SAMPLES:
-            g = stress_growth(run.samples)
-            extra = (f' address space floor {g["floor_mb"]:.0f} MB, growth {g["vm_mb"]:+.0f} MB, peak {g["peak_mb"]:.0f} MB '
+            g = stress_growth(run.samples, run.vm_growth_mb)
+            growth = 'not judged' if g['vm_mb'] is None else f'{g["vm_mb"]:+.0f} MB'
+            extra = (f' address space floor {g["floor_mb"]:.0f} MB, growth {growth}, peak {g["peak_mb"]:.0f} MB '
                      f'(+{g["spike_mb"]:.0f} MB while saving), fds {run.samples[0].fds}->{run.samples[-1].fds}')
         self.out(f'{run.route} {os.path.basename(run.dir).rsplit("-", 1)[-1]} {run.status} '
                  f'class={run.cls or "-"} fp={run.fp or "-"} exit={run.rc} {run.secs:.0f} s{extra}  ({run.dir})')
