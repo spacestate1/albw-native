@@ -585,9 +585,10 @@ def stress_growth(samples, gap_mb=64):
     of its early ones (the largest growth of such levels). vm_mb is None when no level qualifies. shift: a
     level seen MIN_BAND_SAMPLES times only early lies below one seen that often only late (a leak about the
     size of the spike: its late unspiked level is the early spiked one). Not seen (SPEC 10.4): a leak about
-    the spike's size (within gap_mb of it, roughly 165-293 MB) whenever EITHER window shows only one level,
-    e.g. an early window all spiked against a late one with MIN_BAND_SAMPLES unspiked samples (they land on
-    the early spiked level and are judged ~0 growth), or a late window all unspiked; the values cannot tell it
+    the spike's size (within gap_mb of it, roughly 165-293 MB) when the early window has MIN_BAND_SAMPLES
+    spiked samples and the late one MIN_BAND_SAMPLES unspiked ones, and either the early window has no unspiked
+    level or the late window no spiked one (the late unspiked samples land on the early spiked level and are
+    judged ~0 growth; every other mix is caught by shift); the values cannot tell it
     from a poll that caught up. Future work: label the samples with a second /proc read after the save has
     freed its buffers. Also the floor and the largest spike (peak - floor), for #163."""
     half = max(2, len(samples) // 2)

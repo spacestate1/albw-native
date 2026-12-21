@@ -2,7 +2,7 @@
 # over Link): from the vane save (from=vane), title -> file 1 -> Begin puts Link at the weather vane (FieldLight
 # 27, about frame 3200). The route sets his hearts to 0 (the game takes it as a death on the next frame: action
 # 0x98 at about 3204), waits for the Game Over menu ("Quit game" | "Continue", the cursor on Continue, shown from
-# about 3520) and chooses Continue. Passes when Link is back with hearts, nothing crashed, and the save files are
+# about 3520) and chooses Continue. Passes when Link is back in his house (BOOT_LOG 159d) with hearts, nothing crashed, and the save files are
 # what the route started from (Continue does not save). Shots every 4 frames from the death through the wipe
 # (#68: the iris closes completely by about 3252) and around Continue.
 desc=death, Game Over, Continue from the vane save (#175; #68 by the shots)
@@ -18,11 +18,11 @@ expect=^route: death at f=
 expect=^route: player death \(action 0x98
 expect=^route: alive at f=
 # the title has a player too (1000, 1000, 1000, full hearts: death_quit), so waitalive passes there: Continue
-# must bring Link back in the field, not on the title
+# must bring Link back in the game, not on the title
 forbid=^route: f=\d+ pos 1000\.000 1000\.000 1000\.000$
 # in order (Codex review F3): after Continue (the last "alive" line, from waitalive), the final log block is
-# Link in the field (course 0, FieldLight: the vane's course; pin the scene once #175 is fixed and the respawn
-# is seen), not at the title's position, with hearts; and no "no player" there
+# Link in his house (course 2 IndoorLight, scene 0: where the game puts him after a Game Over; seen since
+# PR #190 fixed #175), not at the title's position, with hearts; and no "no player" there
 end_after=^route: alive at f=
-expect_end=^route: f=(\d+) course 0 scene \d+ [^\n]*$(?:\n(?!route: )[^\n]*)*\nroute: f=\1 pos (?!1000\.000 1000\.000 1000\.000$)[-\d.]+ [-\d.]+ [-\d.]+$(?:\n(?!route: )[^\n]*)*\nroute: f=\1 hp [1-9]\d*/\d+ action
+expect_end=^route: f=(\d+) course 2 scene 0 [^\n]*$(?:\n(?!route: )[^\n]*)*\nroute: f=\1 pos (?!1000\.000 1000\.000 1000\.000$)[-\d.]+ [-\d.]+ [-\d.]+$(?:\n(?!route: )[^\n]*)*\nroute: f=\1 hp [1-9]\d*/\d+ action
 forbid_end=^route: f=\d+ no player
