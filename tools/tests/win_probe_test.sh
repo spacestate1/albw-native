@@ -6,8 +6,9 @@
 #   - folders named outside ASCII: HOME, USERPROFILE, APPDATA and LOCALAPPDATA point at <temp>/Zoë/データ for the
 #     probe only (WSLENV, set on its command line: nothing of the Windows user's changes), and rom_path / albw.log
 #     (win_data_paths, ALBW_DATAPATHS_BLOCK) land under it, installed and portable, names byte for byte.
-# Always checked here: the block opens O_EXCL files with CREATE_NEW and FILE_FLAG_OPEN_REPARSE_POINT. The Windows leg
-# needs MinGW-w64 (i686 gcc, windres) and WSL interop; it is skipped without them (CI). The probe runs with ALBW.exe's
+# Always checked here: the block's CreateFileA call (comments removed) passes CREATE_NEW and
+# FILE_FLAG_OPEN_REPARSE_POINT. The Windows leg needs MinGW-w64 (i686 gcc, windres) and WSL interop; it is skipped
+# without them (CI), and cases the probe skips are named with [SKIP] lines. The probe runs with ALBW.exe's
 # manifest in a new folder under the Windows user's %TEMP%, removed afterwards; it is not ALBW.exe and changes no
 # setting or folder of the Windows user.
 set -euo pipefail
@@ -23,9 +24,12 @@ grep -q 'static int open_linux(const char \*path, int flags)' "$TMP/open_block.i
     || { echo "win_probe_test: windows/loader.c ALBW_OPEN block with open_linux() not found" >&2; exit 1; }
 grep -q 'lx_open(const char \*path, int flags, ...)' windows/loader.c && grep -q 'return open_linux(path, flags);' windows/loader.c \
     || { echo "win_probe_test: windows/loader.c lx_open must go through open_linux" >&2; exit 1; }
-for w in CREATE_NEW FILE_FLAG_OPEN_REPARSE_POINT; do
-    grep -q "$w" "$TMP/open_block.inc" \
-        || { echo "win_probe_test: open_linux must open O_EXCL files with CREATE_NEW | FILE_FLAG_OPEN_REPARSE_POINT (no $w; GitHub #122)" >&2; exit 1; }
+# the CreateFileA call itself, comments removed: the block's comment names both flags too (Codex review F7)
+call=$(perl -0777 -ne 's{/\*.*?\*/}{}gs; s{//[^\n]*}{}g; print $1 if /(CreateFileA\(.*?\);)/s' "$TMP/open_block.inc")
+[[ -n $call ]] || { echo "win_probe_test: no CreateFileA call in open_excl (ALBW_OPEN block)" >&2; exit 1; }
+for w in 'CREATE_NEW,' FILE_FLAG_OPEN_REPARSE_POINT; do
+    grep -qF -- "$w" <<<"$call" \
+        || { echo "win_probe_test: open_linux must open O_EXCL files with CREATE_NEW | FILE_FLAG_OPEN_REPARSE_POINT (no $w in: $call; GitHub #122)" >&2; exit 1; }
 done
 
 CC=i686-w64-mingw32-gcc
@@ -50,7 +54,12 @@ ZD="$W/Zo"$'\xc3\xab'"/"$'\xe3\x83\x87\xe3\x83\xbc\xe3\x82\xbf'
 mkdir -p "$ZD/AppData/Roaming" "$ZD/AppData/Local"
 rc=0
 (cd "$W" && WSLENV="HOME/p:USERPROFILE/p:APPDATA/p:LOCALAPPDATA/p${WSLENV:+:$WSLENV}" HOME="$ZD" USERPROFILE="$ZD" \
-    APPDATA="$ZD/AppData/Roaming" LOCALAPPDATA="$ZD/AppData/Local" ./win_probe.exe "$(wslpath -w "$W")\\work") || rc=$?
+    APPDATA="$ZD/AppData/Roaming" LOCALAPPDATA="$ZD/AppData/Local" ./win_probe.exe "$(wslpath -w "$W")\\work") > "$TMP/probe.out" || rc=$?
+cat "$TMP/probe.out"
+# cases the probe could not run are named here too, so an ok run cannot hide them
+if grep -q '\[skip\] links' "$TMP/probe.out"; then
+    echo "[SKIP] win_probe_test (Windows leg): the symbolic-link cases of open_linux (no symbolic-link right: Developer Mode off?)"
+fi
 if [[ $rc == 77 ]]; then echo "[SKIP] win_probe_test (Windows leg): see above"; exit 0; fi
 [[ $rc == 0 ]] || { echo "win_probe_test: the Windows probe failed (exit $rc)" >&2; exit 1; }
 # what the probe wrote, seen from here: the same names, the same bytes
