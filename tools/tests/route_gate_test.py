@@ -476,6 +476,18 @@ class StressVerdict(unittest.TestCase):
         self.assertIn('address space grew', probs)
         self.assertIn('open files grew', probs)
 
+    def test_few_samples_never_pass_a_leak(self):
+        # verifier of the Codex review fixes: the "unsampled" allowance had no limit, and with 4 samples the late
+        # window (the last 3) took in the early floor (sample 2): +500 MB and +32 open files passed
+        for n, leak_from in ((4, 2), (5, 3), (8, 5)):
+            s = self.samples(n)
+            for i in range(leak_from, n):
+                s[i] = rg.Sample(vm_kb=s[i].vm_kb + 500 * 1024, rss_kb=500000, fds=s[i].fds + 32)
+            self.assertTrue(rg.stress_verdict(self.log(), s, ['slot1.state'], self.P, 31 - n), n)
+        # most saves without a sample of their own: not judged a PASS
+        self.assertTrue(rg.stress_verdict(self.log(), self.samples(20), ['slot1.state'], self.P, 11))
+        self.assertEqual(rg.stress_verdict(self.log(), self.samples(29), ['slot1.state'], self.P, 2), [])
+
     def test_real_spike_pattern_is_not_growth(self):
         # the two WSL ssstress runs (MB / open files): runs of up to four save spikes, the last sample after
         # the load about 100 MB up

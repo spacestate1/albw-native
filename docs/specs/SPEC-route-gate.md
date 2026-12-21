@@ -427,7 +427,7 @@ WSL (Ryzen 7 5800X3D), Mesa 25.2.8 llvmpipe (LLVM 20.1.2), branch `route-gate` b
 | `ssfresh` | fresh process loads ss's state at 300, to 1000 | 4 | `c7c6174120` every run: deterministic, recorded as its only class |
 | `death` | vane save, `hp 0` at the vane, Game Over, Continue | 3 | **the same crash every run** (#175, 10.3); hash `71e1d80c3f` up to it in both gate runs |
 | `death_quit` | the same, Quit game, OK | 2 | title reached, no crash, saves unchanged; hash `396a7cade2` both |
-| `ssstress` | 30 states to slot 1, load, one more | 2 | 31 saved, 1 loaded, no temp file, address space flat (10.4); the first run FAILED on a first-vs-last growth measure that compared save-buffer spikes, since replaced by the floor (the lowest of the last third of the saves against the lowest of saves 2..half) |
+| `ssstress` | 30 states to slot 1, load, one more | 2 | 31 saved, 1 loaded, no temp file, address space flat (10.4); the first run FAILED on a first-vs-last growth measure that compared save-buffer spikes, since replaced by the floor (the lowest of the last third of the saves against the lowest of saves 2..half; judged from at least 9 samples, so the two windows never overlap, with at most a quarter of the saves unsampled) |
 
 No run landed in class B or later: the host load stayed at 2 to 9 (the SPEC's B run was at 15 to 30).
 
@@ -461,10 +461,14 @@ in play, so the shortcut is unlikely to matter, but a death by damage was not tr
 
 - **#163 (save states stop being created, 32-bit Windows):** not reproduced on Linux i386: 31 of 31
   saves, the load, no failed or refused request, no temp file, no file-handle growth (8 open files
-  throughout). The address-space floor stays flat over the saves (1786 MB in one run, 1744 MB in the
-  other, +0 to +1 MB), so there is no leak; but each save of the 24 MB state briefly needs about 230 MB
-  more (peak about 1975 MB: the
-  uncompressed state and the `compressBound` buffer, freed after the write). A 32-bit process whose
+  throughout). The address-space floor stays flat over the saves (+0 to +1 MB), so there is no leak; but
+  each save of the 24 MB state briefly needs about 230 MB more (the uncompressed state and the
+  `compressBound` buffer, freed after the write). The first runs read `/proc` every 250 ms, mostly after a
+  save had freed its buffers: floors 1786 and 1744 MB, peak about 1975 MB. Since the runner reads it every
+  50 ms (one sample per log read), most samples are taken before the buffers are freed, so the reported
+  floor sits near the spike level: about 1974 MB (31 samples for 31 saves, growth +1 MB, peak 2076 MB after
+  the load). Growth compares samples with each other, so the poll changes the numbers, not the verdict. A
+  32-bit process whose
   floor is near that size on Windows (2 GB user space without `/3GB`, or a fragmented 4 GB one) can fail
   those two allocations; `do_save` then says `Save state N failed: compression` or `cannot write state`
   in the log. The next step is the reporter's `albw.log`; `ssstress` prints `ALBW_PRESS` / `ALBW_ROUTE`

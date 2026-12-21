@@ -505,9 +505,16 @@ def parse_proc_status(text, fds):
     return Sample(kb('VmSize'), kb('VmRSS'), fds)
 
 
+# growth is judged from at least this many samples: then the early window (saves 2..half) and the late one
+# (the last third, at least 3) never overlap; with fewer (4 samples: the last 3 took in save 2) a leak passed
+MIN_STRESS_SAMPLES = 9
+
+
 def stress_verdict(log, samples, state_files, p, unsampled=0):
     """unsampled: saves without a /proc sample of their own (read in one log chunk with a later save, or
-    after the game ended); a /proc read that failed is a missing sample"""
+    after the game ended); a /proc read that failed is a missing sample. A route of MIN_STRESS_SAMPLES saves
+    or more needs that many samples and at most a quarter of its saves unsampled, or the growth is not judged
+    (a problem: a host that starves the log reader must not turn the check into a PASS)"""
     probs = []
     saved = len(re.findall(r'^savestate: Saved state \d+', log, re.M))
     loaded = len(re.findall(r'^savestate: Loaded state \d+', log, re.M))
@@ -520,11 +527,16 @@ def stress_verdict(log, samples, state_files, p, unsampled=0):
         probs.append(f'temp files left in the state folder: {" ".join(tmp)}')
     if not any(f.endswith('.state') for f in state_files):
         probs.append('no .state file in the state folder')
+    judged = p['saves'] >= MIN_STRESS_SAMPLES
     if len(samples) < p['saves'] - unsampled:
         probs.append(f'{len(samples)} /proc samples for {p["saves"]} saves ({unsampled} without their own)')
-    elif p['saves'] >= 4 and len(samples) < 4:
-        probs.append(f'{len(samples)} /proc samples for {p["saves"]} saves: too few to judge growth')
-    elif len(samples) >= 4:
+    elif judged and unsampled > p['saves'] // 4:
+        probs.append(f'{unsampled} of {p["saves"]} saves without a /proc sample of their own (limit '
+                     f'{p["saves"] // 4}): growth not judged')
+    elif judged and len(samples) < MIN_STRESS_SAMPLES:
+        probs.append(f'{len(samples)} /proc samples for {p["saves"]} saves: too few to judge growth '
+                     f'(at least {MIN_STRESS_SAMPLES})')
+    elif len(samples) >= MIN_STRESS_SAMPLES:
         g = stress_growth(samples)
         if g['vm_mb'] > p['vm_growth_mb']:
             probs.append(f'address space grew {g["vm_mb"]:.0f} MB (lowest of saves 2..{g["half"]} -> lowest of the '
@@ -544,6 +556,7 @@ def stress_growth(samples):
     largest spike (peak - floor), for #163."""
     half = max(2, len(samples) // 2)
     tail = max(3, (len(samples) - 1) // 3)
+    assert len(samples) - tail >= half, 'early and late windows overlap: MIN_STRESS_SAMPLES samples first'
     early, late = samples[1:half], samples[-tail:]
     floor = min(x.vm_kb for x in early)
     return {'half': half, 'tail': tail, 'vm_mb': (min(x.vm_kb for x in late) - floor) / 1024,
@@ -923,7 +936,7 @@ class Gate:
 
     def report(self, run):
         extra = ''
-        if run.samples and len(run.samples) >= 4:
+        if len(run.samples) >= MIN_STRESS_SAMPLES:
             g = stress_growth(run.samples)
             extra = (f' address space floor {g["floor_mb"]:.0f} MB, growth {g["vm_mb"]:+.0f} MB, peak {g["peak_mb"]:.0f} MB '
                      f'(+{g["spike_mb"]:.0f} MB while saving), fds {run.samples[0].fds}->{run.samples[-1].fds}')
