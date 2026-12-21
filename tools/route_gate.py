@@ -21,7 +21,7 @@ save / state / shader-cache folders under build/route-gate/<stamp>/), and gives 
   4. check=ssstress: every save-state request saved, the load loaded, no temp files left, address space and
      open files did not grow over the route's limits (sampled from /proc on each save).
 
-Sets: quick = r7000; ss = ss ssfresh; bugs = death ssstress; all = every route not marked experimental;
+Sets: quick = r7000; ss = ss ssfresh; bugs = death death_quit ssstress; all = every route not marked experimental;
 default (no ROUTE) = vane. Exit status: 0 PASS, 1 FAIL, 2 setup / no reference, 3 UNDECIDED.
 
 Environment: ALBW_ROM (else ~/.config/albw-port/rom_path; nothing else there is read), ALBW_GATE_BIN (default
@@ -44,7 +44,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROUTES = os.path.join('tools', 'routes')
-SETS = {'quick': ['r7000'], 'ss': ['ss', 'ssfresh'], 'bugs': ['death', 'ssstress']}
+SETS = {'quick': ['r7000'], 'ss': ['ss', 'ssfresh'], 'bugs': ['death', 'death_quit', 'ssstress']}
 DEFAULT = ['vane']
 DEFAULT_FORBID = [r'==== ALBW crash', r'^route: FAILED', r'^route: unknown step', r'interp-hash-fail:',
                   r'stub \S+ called', r'Save state \d+ failed', r'Cannot (save|load) state']
@@ -765,7 +765,7 @@ class Gate:
             und = [x for x in results if x.status == UNDECIDED]
             for x in und:
                 self.out(f'    warning: {r.name} run {x.dir} landed in an unrecorded class {x.fp}')
-        if r.check or r.name in ('death',) or r.from_route:
+        if r.check or r.from_route:
             self.out(f'    replay by hand: ALBW_PRESS=\'{r.press}\' ALBW_ROUTE=\'{r.route}\''
                      + ''.join(f' {k}=\'{v}\'' for k, v in r.env.items()))
         return st, results

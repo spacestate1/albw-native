@@ -3,7 +3,9 @@
 log checks, the save-state stress verdict, the isolated environment, the game-save compare and its CRC
 patcher. Standard library only; no ROM, no build, no game run (the real runs are WSL-only:
 tools/route_gate.sh check)."""
+import contextlib
 import hashlib
+import io
 import os
 import struct
 import sys
@@ -304,11 +306,17 @@ class Isolation(unittest.TestCase):
             self.assertIsNone(rg.find_rom({'ALBW_ROM': os.path.join(d, 'missing.3ds')}))
 
     def test_refusals_exit_2(self):
-        self.assertEqual(rg.main(['check', 'r7000'], platform='win32'), 2)
-        with tempfile.TemporaryDirectory() as d:
-            env = {'HOME': d, 'XDG_CONFIG_HOME': d}
-            self.assertEqual(rg.main(['check', 'r7000', '--bin', os.path.join(d, 'nobin')], platform='linux',
-                                     environ=env), 2)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(rg.main(['check', 'r7000'], platform='win32'), 2)
+            with tempfile.TemporaryDirectory() as d:
+                env = {'HOME': d, 'XDG_CONFIG_HOME': d}
+                self.assertEqual(rg.main(['check', 'r7000', '--bin', os.path.join(d, 'nobin')], platform='linux',
+                                         environ=env), 2)
+                open(os.path.join(d, 'albw'), 'wb').close()   # a binary but no ROM
+                self.assertEqual(rg.main(['check', 'r7000', '--bin', os.path.join(d, 'albw')], platform='linux',
+                                         environ=env), 2)
+        self.assertIn('Linux (WSL) only', out.getvalue())
+        self.assertIn('no ROM', out.getvalue())
 
 
 # ---------------------------------------------------------------- save_compare
@@ -416,6 +424,15 @@ class SaveCompare(unittest.TestCase):
         write_dir(self.new, fmt='format v2\n')
         self.assertTrue(sc.compare_dirs(self.ref, self.new))
 
+    def test_startup_backups_ignored(self):
+        write_dir(self.ref)
+        write_dir(self.new)
+        os.makedirs(os.path.join(self.new, 'backup', 'auto-01'))
+        with open(os.path.join(self.new, 'backup', 'auto-01', 'Save_0.bin'), 'wb') as f:
+            f.write(make_save(event=b'\x00\x00'))
+        self.assertEqual(sc.compare_dirs(self.ref, self.new), [])
+        self.assertEqual(sc.validate_dir(self.new), [])
+
     def test_missing_file(self):
         write_dir(self.ref)
         write_dir(self.new)
@@ -446,9 +463,12 @@ class SaveCompare(unittest.TestCase):
     def test_cli(self):
         write_dir(self.ref)
         write_dir(self.new)
-        self.assertEqual(sc.main([self.ref, self.new]), 0)
-        write_dir(self.new, saves=[make_save(event=b'\xff\xff')] + [make_save() for _ in range(2)])
-        self.assertEqual(sc.main([self.ref, self.new]), 1)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(sc.main([self.ref, self.new]), 0)
+            write_dir(self.new, saves=[make_save(event=b'\xff\xff')] + [make_save() for _ in range(2)])
+            self.assertEqual(sc.main([self.ref, self.new]), 1)
+            self.assertEqual(sc.main(['check', self.new]), 0)   # different from the reference, but valid
+        self.assertIn('save-compare: DIFFERENT', out.getvalue())
 
 
 if __name__ == '__main__':

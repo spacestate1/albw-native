@@ -8,7 +8,8 @@
 
 A save folder is what ALBW_SAVE_DIR holds: savedata/Save_N.bin (0x1604 bytes), savedata/SaveCommon.bin
 (0x200), savedata.format (text), backup/latest/ (save_guard.h: a copy of the last committed set) and
-sharedext/.../gamecoin.dat (the Play Coin file, dated by host local time: never compared).
+sharedext/.../gamecoin.dat (the Play Coin file, dated by host local time: never compared). backup/auto-NN/
+(the start-up copies of the saves a run began with) is not compared either.
 
 Layout: docs/research/save-layout-notes.md (the one table; tools/item_save.py writes the same offsets).
 Save_N.bin has three CRC-32 (zlib, little-endian) blocks: 0x000..0xDFB -> 0xDFC, 0xE00..0x13FB -> 0x13FC,
@@ -202,9 +203,12 @@ def masked_md5(path):
 
 
 def _files(d):
-    """relative paths of the compared files of a save folder"""
+    """relative paths of the compared files of a save folder (not backup/auto-NN: the start-up copies the game
+    makes of the saves it found, save_guard.h; a run that starts from a save always has one more)"""
     out = []
     for root, dirs, names in os.walk(d):
+        if os.path.relpath(root, d).replace(os.sep, '/') == 'backup':
+            dirs[:] = [x for x in dirs if not x.startswith('auto-')]
         dirs.sort()
         for n in sorted(names):
             if n in SKIP:

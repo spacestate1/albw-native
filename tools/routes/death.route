@@ -1,0 +1,19 @@
+# death (#175: "every time I select Continue after a Game Over it crashes", Windows; #68: the death wipe closes
+# over Link): from the vane save (from=vane), title -> file 1 -> Begin puts Link at the weather vane (FieldLight
+# 27, about frame 3200). The route sets his hearts to 0 (the game takes it as a death on the next frame: action
+# 0x98 at about 3204), waits for the Game Over menu ("Quit game" | "Continue", the cursor on Continue, shown from
+# about 3520) and chooses Continue. Passes when Link is back with hearts, nothing crashed, and the save files are
+# what the route started from (Continue does not save). Shots every 4 frames from the death through the wipe
+# (#68: the iris closes completely by about 3252) and around Continue.
+desc=death, Game Over, Continue from the vane save (#175; #68 by the shots)
+from=vane
+press=1800:START,2200:A,2700:A
+route=at 3200;log;hp 0;waitdeath 600;wait 400;log
+route=press A;waitalive 1800;wait 300;log;quit
+shots=3200,3204,3208,3212,3216,3220,3224,3228,3232,3236,3240,3244,3248,3252,3256,3260,3280,3400,3480,3520,3600,3610,3620,3630,3640,3650,3660,3670,3680,3700,3800,4000
+save=unchanged
+hash=record
+timeout=1200
+expect=^route: death at f=
+expect=^route: player death \(action 0x98
+expect=^route: alive at f=
