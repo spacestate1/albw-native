@@ -644,26 +644,25 @@ class Gate:
         self.tree, self.bin, self.rom, self.ref, self.out = tree, binary, rom, ref, out
         self.base = os.path.join(tree, 'build', 'route-gate', stamp)
         self.scale = timeout_scale
-        self.passed = {}   # route -> latest passing Run (inputs for from= / state=)
+        self.passed = {}   # (route, side) -> latest passing Run (inputs for from= / state=); side: base or var
 
     def ref_dir(self, route, renderer=None):
         return os.path.join(self.ref, route, renderer.replace(' | ', '_').replace(' ', '_')) if renderer \
             else os.path.join(self.ref, route)
 
-    def _input_save(self, name):
-        run = self.passed.get(name)
-        if run:
-            return os.path.join(run.dir, 'save')
-        p = os.path.join(self.ref, name, 'save')
+    # a route that passed in this check gives its own save / state or none (never an older reference); the
+    # variant runs of a --variant check take the variant run's, the baseline runs the baseline's
+    def _input_save(self, name, side='base'):
+        run = self.passed.get((name, side))
+        p = os.path.join(run.dir, 'save') if run else os.path.join(self.ref, name, 'save')
         return p if os.path.isdir(os.path.join(p, 'savedata')) else None
 
-    def _input_state(self, name, slot):
-        run = self.passed.get(name)
-        cands = [os.path.join(run.dir, 'states', f'slot{slot}.state')] if run else []
-        cands.append(os.path.join(self.ref, name, 'states', f'slot{slot}.state'))
-        return next((c for c in cands if os.path.isfile(c)), None)
+    def _input_state(self, name, slot, side='base'):
+        run = self.passed.get((name, side))
+        p = os.path.join(run.dir if run else os.path.join(self.ref, name), 'states', f'slot{slot}.state')
+        return p if os.path.isfile(p) else None
 
-    def run_once(self, r, tag, variant=None):
+    def run_once(self, r, tag, variant=None, side='base'):
         d = os.path.join(self.base, f'{r.name}-{tag}')
         if os.path.exists(d):
             shutil.rmtree(d)
@@ -678,7 +677,7 @@ class Gate:
             run.status, run.problems = SETUP, [str(e)]
             return run
         if r.from_route:
-            src = self._input_save(r.from_route)
+            src = self._input_save(r.from_route, side)
             if not src:
                 run.status, run.problems = SETUP, [f'no save from route {r.from_route} (run it in the same check, '
                                                    f'or `save {r.from_route}` once)']
@@ -692,7 +691,7 @@ class Gate:
                 shutil.copytree(os.path.join(d, 'save'), os.path.join(d, 'save-input'))
         if r.state:
             sr, slot = r.state.split(':')
-            st = self._input_state(sr, int(slot))
+            st = self._input_state(sr, int(slot), side)
             if not st:
                 run.status, run.problems = SETUP, [f'no state slot {slot} from route {sr}']
                 return run
@@ -804,7 +803,7 @@ class Gate:
                 break
         st = route_decision([x.status for x in results])
         if st == PASS:
-            self.passed[r.name] = next(x for x in results if x.status == PASS)
+            self.passed[(r.name, 'base')] = next(x for x in results if x.status == PASS)
             und = [x for x in results if x.status == UNDECIDED]
             for x in und:
                 self.out(f'    warning: {r.name} run {x.dir} landed in an unrecorded class {x.fp}')
@@ -833,13 +832,14 @@ def _cmd_check(a, gate, names, root):
 
 def _variant(a, gate, r):
     var = dict(kv.split('=', 1) for kv in a.variant.split())
-    statuses, base, vv, base_runs = [], [], [], []
+    statuses, base, vv, base_runs, var_runs = [], [], [], [], []
     for i in range(1, a.pairs + 1):
         out = {}
         t1 = threading.Thread(target=lambda: out.__setitem__('b', gate.run_once(r, f'base{i}')))
-        t2 = threading.Thread(target=lambda: out.__setitem__('v', gate.run_once(r, f'var{i}', var)))
+        t2 = threading.Thread(target=lambda: out.__setitem__('v', gate.run_once(r, f'var{i}', var, side='var')))
         t1.start(), t2.start(), t1.join(), t2.join()
         base_runs.append(out['b'])
+        var_runs.append(out['v'])
         for k in ('b', 'v'):
             gate.report(out[k])
             statuses.append(out[k].status)
@@ -849,8 +849,8 @@ def _variant(a, gate, r):
     if st == PASS and a.strict_class and not strict_pair_ok(base, vv):
         gate.out('    strict: no baseline / variant pair in the same class with identical hash files')
         st = UNDECIDED
-    if st == PASS:   # the input of a dependent route (state= / from=): a baseline run
-        gate.passed[r.name] = base_runs[0]
+    if st == PASS:   # the inputs of a dependent route (state= / from=), per side
+        gate.passed[(r.name, 'base')], gate.passed[(r.name, 'var')] = base_runs[0], var_runs[0]
     return st
 
 
@@ -890,7 +890,7 @@ def _cmd_save(a, gate, names, root):
             rc = 1
             continue
         good = runs[0]
-        gate.passed[n] = good
+        gate.passed[(n, 'base')] = good
         rd = gate.ref_dir(n, good.renderer)
         os.makedirs(rd, exist_ok=True)
         if r.hash == 'classes':

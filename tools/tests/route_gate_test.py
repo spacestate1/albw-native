@@ -369,6 +369,59 @@ class StressVerdict(unittest.TestCase):
         self.assertEqual((s.vm_kb, s.rss_kb, s.fds), (1100, 700, 9))
 
 
+class Inputs(unittest.TestCase):
+    """from= / state= inputs between routes of one check (Codex review F10)"""
+
+    def setUp(self):
+        self.t = tempfile.TemporaryDirectory()
+        self.tree = self.t.name
+        self.ref = os.path.join(self.tree, 'ref')
+        os.makedirs(os.path.join(self.ref, 'ss', 'states'))
+        with open(os.path.join(self.ref, 'ss', 'states', 'slot1.state'), 'wb') as f:
+            f.write(b'reference')
+        self.gate = rg.Gate(self.tree, '/nonexistent', '/nonexistent', self.ref, 'x', out=lambda s: None)
+
+    def tearDown(self):
+        self.t.cleanup()
+
+    def run_dir(self, name, state=None):
+        d = os.path.join(self.tree, name)
+        os.makedirs(os.path.join(d, 'states'))
+        if state is not None:
+            with open(os.path.join(d, 'states', 'slot1.state'), 'wb') as f:
+                f.write(state)
+        return rg.Run('ss', d, status=rg.PASS)
+
+    def test_passing_run_without_state_is_no_input(self):
+        # the dependency passed in this check: its own state or nothing, never an older reference
+        self.gate.passed[('ss', 'base')] = self.run_dir('ss-r1')
+        self.assertIsNone(self.gate._input_state('ss', 1))
+        r = rg.parse_route('state=ss:1\nroute=at 10;quit\n', name='ssfresh', root=ROOT)
+        run = self.gate.run_once(r, 'r1')
+        self.assertEqual(run.status, rg.SETUP, run.problems)
+        # not run in this check: the reference
+        self.gate.passed.clear()
+        self.assertEqual(open(self.gate._input_state('ss', 1), 'rb').read(), b'reference')
+
+    def test_variant_inputs_per_side(self):
+        # --variant: the variant runs of a dependent route load the variant's own state, the baseline runs
+        # the baseline's
+        runs = {'base1': self.run_dir('ss-base1', b'base'), 'var1': self.run_dir('ss-var1', b'var')}
+        seen = []
+
+        def fake_run_once(r, tag, variant=None, side='base'):
+            seen.append((tag, side))
+            return runs[tag]
+        self.gate.run_once = fake_run_once
+        a = type('A', (), {'variant': 'ALBW_X=1', 'pairs': 1, 'strict_class': False})()
+        r = rg.parse_route('route=at 10;quit\n', name='ss', root=ROOT)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(rg._variant(a, self.gate, r), rg.PASS)
+        self.assertEqual(sorted(seen), [('base1', 'base'), ('var1', 'var')])
+        self.assertEqual(open(self.gate._input_state('ss', 1, 'base'), 'rb').read(), b'base')
+        self.assertEqual(open(self.gate._input_state('ss', 1, 'var'), 'rb').read(), b'var')
+
+
 class Isolation(unittest.TestCase):
     def test_env(self):
         os.environ['ALBW_SECRET_CALLER_VAR'] = 'leak'

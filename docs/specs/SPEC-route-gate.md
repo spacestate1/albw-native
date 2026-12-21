@@ -382,8 +382,9 @@ doing as one PR; not worth more until a route reaches a story point a bug depend
    processes invite the class splits the gate manages.
 8. **`route: blocked` is not a default forbid** (it is `goto`'s designed soft-continue); `vane` forbids it.
 9. **Inputs between routes:** `from=ROUTE` (that route's save folder) and `state=ROUTE:SLOT` (its save
-   state): a passing run of the same invocation, else `ALBW_GATE_REF/ROUTE/`, else exit 2. Routes run in
-   dependency order.
+   state): a passing run of the same invocation (its own file or exit 2, never an older reference; with
+   `--variant`, the variant runs take the variant run's file, the baseline runs the baseline's), else
+   `ALBW_GATE_REF/ROUTE/`, else exit 2. Routes run in dependency order.
 10. **A failed route step or a crash stops the run 10 s later** (the runner reads the log as it grows): the
     half of `SPEC-matched-coverage-scaling.md` L7 that needs no game change. `ALBW_SMOKE_EXIT` was not
     added.
