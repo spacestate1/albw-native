@@ -1,6 +1,7 @@
 # SPEC: Route gate (one-command real-game regression check) and game-save compare
 
-Status: **Built** (2026-12-20, branch `route-gate`): `tools/route_gate.sh` (shim) and `tools/route_gate.py`,
+Status: **1.0 disposition (2026-12-20, [STATUS.md](../../STATUS.md#road-to-10)): IMPLEMENTED (built 2026-12-20);
+it must pass before every release.** `tools/route_gate.sh` (shim) and `tools/route_gate.py`,
 `tools/save_compare.py`, `tools/routes/`, host suite `route_gate`, the `hp` / `waitdeath` / `waitalive` route
 steps. Section 10 records where the build departs from this draft and the first real runs (it reproduced #175).
 Sections 1 to 9 are the research draft of 2026-12-19, kept as written apart from the line references of
@@ -323,7 +324,8 @@ read / render side (gate cannot catch, needs a device check).
   Python module that `item_save.py` can import later.
 - **`tools/save_inspect.py`** (planned, `SPEC-progress-tracker.md:158-168`): the compare is a mode
   of it if it lands first; otherwise `save_compare.py` is its first piece (read-only decoder + CRC
-  checks) and `save_inspect.py` grows on it.
+  checks) and `save_inspect.py` grows on it. SPEC-progress-tracker was retired on 2026-12-20
+  ([STATUS.md](../../STATUS.md#road-to-10)), so `save_compare.py` comes first; the decoder may move into it.
 - **`tools/route_vane.sh`**: its route becomes `tools/routes/vane.route`; the script keeps working
   and can read the route file.
 
@@ -434,7 +436,11 @@ No run landed in class B or later: the host load stayed at 2 to 9 (the SPEC's B 
 Wall time: vane 421 to 428 s, r7000 206 to 209 s, ss 196 to 198 s, ssfresh 39 s, death 153 s (to the
 crash), death_quit 200 to 206 s, ssstress 214 to 223 s; `check all` about 25 minutes.
 
-### 10.3 #175 reproduced on Linux: Continue after a Game Over crashes
+### 10.3 #175 reproduced on Linux: Continue after a Game Over crashed (fixed in PR #190)
+
+**Since the fix (PR #190, BOOT_LOG 235) `death` passes:** Link comes back in his house (course 2 IndoorLight,
+scene 0) with full hearts, as BOOT_LOG 159d describes; the route checks for exactly that. What follows is the
+record of the runs before the fix.
 
 Every `death` run (three: one experiment, two through the gate) crashes about 60 frames after
 Continue, while the screen is black (Continue pressed at f=3604..3609, the Game Over screen fades out by
@@ -452,7 +458,7 @@ Continue, while the screen is black (Continue pressed at f=3604..3609, the Game 
 
 The same fault address and stack in every run: an indirect call from `func_002FDCEC` to a heap address
 (not code), so the bug is in shared game code, not a Windows path. Not fixed here (the gate's job is to
-catch it; `check bugs` fails until it is fixed). The death is made with `hp 0`; the game takes it as an
+catch it; the fix is PR #190). The death is made with `hp 0`; the game takes it as an
 ordinary death (action 0x98 on the next frame, the normal Game Over menu), and the reporter's deaths were
 in play, so the shortcut is unlikely to matter, but a death by damage was not tried (a spawned
 `EnemySoldierGreen` next to Link did not attack within 2000 frames).
@@ -478,7 +484,9 @@ in play, so the shortcut is unlikely to matter, but a death by damage was not tr
   judged), and so is a level seen only early below one seen only late (a leak about the size of the spike,
   whose late after-save level is the early spike level). The four recorded runs pass: 250 ms
   (1744 MB level, +1 MB), 50 ms (1973 MB level, +1 MB). Left unseen: a leak of about the spike's size (within
-  64 MB of it, so roughly 165 to 293 MB) whenever EITHER window shows only one level. A leak of that size
+  64 MB of it, so roughly 165 to 293 MB) when the early window has 3 or more spiked samples, the late
+  window 3 or more after-save samples, and either the early window has no after-save level or the late window no
+  spiked level (every other mix is caught by the shift check). A leak of that size
   moves the after-save level onto the old spike level, so the two windows share a level with enough samples
   in each and its growth is about 0: for example an early window caught all during the spike against a late
   one with 3 or more after-save samples (those sit on the early spike level, the late spike level above
