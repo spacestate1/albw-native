@@ -92,10 +92,11 @@ Command-line flags handled by `ALBW.exe` (and matching environment variables):
 
 - **ROM discovery:** `roms\*.3ds` / `*.cci` or a `.3ds` next to `ALBW.exe` is picked up
   automatically; otherwise a file dialog asks on the first start and remembers the choice in
-  `%USERPROFILE%\.config\albw-port\rom_path`.
+  `%USERPROFILE%\.config\albw-port\rom_path` (portable mode: `albw-data\config\albw-port\rom_path`).
 - **Saves, save states, settings, screenshots:** `%USERPROFILE%\.local\share\albw-port\` and
   `%USERPROFILE%\.config\albw-port\` (same layout as on Linux). Create an `albw-data\` folder next
-  to `ALBW.exe` (or set `ALBW_DATA_DIR`) for portable mode.
+  to `ALBW.exe` (or set `ALBW_DATA_DIR`) for portable mode: then everything, `rom_path` and `albw.log`
+  included, is kept in that folder.
 - **Texture packs:** place a Citra/Azahar new-hash pack in `texture-pack\` next to `ALBW.exe` (or
   set `ALBW_TEXTURE_PACK`).
 - **RecompLauncher:** `recomplauncher.json` is shipped at the root of the zip.
@@ -107,7 +108,7 @@ Command-line flags handled by `ALBW.exe` (and matching environment variables):
   and `Skip vX`. In a folder the game cannot write (`Program Files`) it offers `Get vX from
   GitHub` instead. More: [README Updates](../README.md#updates).
 - **Log & crashes:** `albw.log` next to `ALBW.exe` (or `%USERPROFILE%\.local\share\albw-port\albw.log`
-  if that folder is not writable), not written when started from a console (`--console`). On a crash
+  if that folder is not writable; in portable mode `albw-data\state\albw-port\albw.log`), not written when started from a console (`--console`). On a crash
   or fatal error, the loader logs the faulting address and game stack frames and copies the log to
   the clipboard; in-game bug-report bundles are created via `Esc > Support > Create bug report`.
 

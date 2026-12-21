@@ -125,7 +125,7 @@ appimagetool_pin_check() {
 suite_scripts_and_metadata() {
     local sh
     for sh in tools/link.sh tools/run_host_tests.sh packaging/android/build_apk.sh packaging/appimage/AppRun \
-              packaging/appimage/albw-update.sh tools/tests/appimage_update_test.sh tools/tests/apk_arm64_check_test.sh \
+              packaging/appimage/albw-update.sh tools/tests/appimage_update_test.sh tools/tests/apprun_portable_test.sh tools/tests/apk_arm64_check_test.sh \
               windows/build_windows.sh windows/resources.sh tools/tests/win_resources_test.sh; do
         bash -n "$sh" || return 1
     done
@@ -881,6 +881,25 @@ EOF
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -I"$TMP/romcode" \
             native/platform/test/loader_utf8_test.c -o "$TMP/loader_utf8_test$m" || return 1
         "$TMP/loader_utf8_test$m" || return 1
+        # windows/loader.c win_data_paths: in portable mode (ALBW_DATA_DIR or an albw-data folder) ALBW.exe's own files
+        # (rom_path, albw.log) are in the data folder and the XDG folders it sets are the game's (entry.c)
+        sed -n '/ALBW_DATAPATHS_BLOCK_BEGIN/,/ALBW_DATAPATHS_BLOCK_END/p' windows/loader.c > "$TMP/romcode/loader_datapaths_block.inc" || return 1
+        grep -q 'static int win_data_paths(WinDataPaths \*p' "$TMP/romcode/loader_datapaths_block.inc" \
+            || { echo "windows/loader.c: ALBW_DATAPATHS block with win_data_paths() not found" >&2; return 1; }
+        local xdg_tab='{"XDG_DATA_HOME", "share"}, {"XDG_CONFIG_HOME", "config"}, {"XDG_STATE_HOME", "state"}'
+        grep -qF "$xdg_tab" native/runtime/entry.c && grep -qF "$xdg_tab" "$TMP/romcode/loader_datapaths_block.inc" \
+            || { echo "windows/loader.c win_data_paths and entry.c albw_portable_dirs must set the same XDG folders" >&2; return 1; }
+        if sed '/ALBW_DATAPATHS_BLOCK_BEGIN/,/ALBW_DATAPATHS_BLOCK_END/d' windows/loader.c | grep -q 'albw-port/rom_path'; then
+            echo "windows/loader.c: rom_path named outside win_data_paths (portable mode would miss it)" >&2; return 1
+        fi
+        local dp_line log_line
+        dp_line=$(grep -n 'win_data_paths(&g_paths' windows/loader.c | head -1 | cut -d: -f1)
+        log_line=$(grep -n 'if (log_to(log))' windows/loader.c | head -1 | cut -d: -f1)
+        [[ -n $dp_line && -n $log_line && $dp_line -lt $log_line ]] \
+            || { echo "windows/loader.c: win_data_paths must run before the log is opened" >&2; return 1; }
+        clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -I"$TMP/romcode" \
+            native/platform/test/loader_datapaths_test.c -o "$TMP/loader_datapaths_test$m" || return 1
+        "$TMP/loader_datapaths_test$m" || return 1
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror \
             native/platform/qol.c native/platform/test/qol_test.c -lm -lz -o "$TMP/qol_test$m" || return 1
         "$TMP/qol_test$m" || return 1
@@ -1038,6 +1057,8 @@ suite_linux_launch() {
     echo "  AppRun driver choice: 10 cases ok"
     # AppImage update check and one-click update (SPEC-update-flow 5.4): stubbed requests, local "downloads"
     bash tools/tests/appimage_update_test.sh || return 1
+    # AppRun's portable mode: the remembered ROM path and the log folder inside albw-data / ALBW_DATA_DIR
+    bash tools/tests/apprun_portable_test.sh || return 1
     # run.sh's ROM choice: --usa / --eu, rom_path_usa, ALBW_ROM; the other region's file refused (PR #168 review)
     bash tools/tests/run_sh_region_test.sh || return 1
     for m in "${ARCHES[@]}"; do
