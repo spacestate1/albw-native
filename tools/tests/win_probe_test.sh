@@ -68,6 +68,16 @@ if grep -q '\[skip\] links' "$TMP/probe.out"; then
 fi
 if [[ $rc == 77 ]]; then echo "[SKIP] win_probe_test (Windows leg): see above"; exit 0; fi
 [[ $rc == 0 ]] || { echo "win_probe_test: the Windows probe failed (exit $rc)" >&2; exit 1; }
+# a work folder that is there already is refused before anything in it is touched: run by hand on a folder of the
+# user's, the probe would truncate and delete its files (Codex review R2)
+mkdir "$W/existing"
+for f in plain.tmp new.tmp; do printf 'keep\n' > "$W/existing/$f"; done
+rc=0
+(cd "$W" && ./win_probe.exe "$(wslpath -w "$W")\\existing") > "$TMP/probe_existing.out" || rc=$?
+if [[ $rc != 2 || $(cat "$W/existing/plain.tmp" 2>/dev/null) != keep || $(cat "$W/existing/new.tmp" 2>/dev/null) != keep ]]; then
+    cat "$TMP/probe_existing.out"
+    echo "win_probe_test: the probe did not refuse a work folder that was there already (exit $rc), or changed its files" >&2; exit 1
+fi
 # what the probe wrote, seen from here: the same names, the same bytes
 rom_line="C:/"$'\xe3\x82\xb2\xe3\x83\xbc\xe3\x83\xa0'"/Zo"$'\xc3\xab'".3ds"
 game="$ZD/"$'\xe3\x82\xb2\xe3\x83\xbc\xe3\x83\xa0'" Zo"$'\xc3\xab'

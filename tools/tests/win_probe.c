@@ -1,7 +1,8 @@
 /* Windows probe for windows/loader.c code that only Windows can check (tools/tests/win_probe_test.sh builds it with
  * MinGW and ALBW.exe's manifest, and runs it on Windows; it is never ALBW.exe and touches nothing but its own work
  * folder).
- *   win_probe <work folder>     0 = passed, 1 = failed, 77 = cannot run here (skipped)
+ *   win_probe <work folder>     0 = passed, 1 = failed, 2 = the work folder is there already (or cannot be made: it
+ *                               must be a new one; nothing done), 77 = cannot run here (skipped)
  * open_linux (ALBW_OPEN_BLOCK): open(O_CREAT | O_EXCL) never follows a link at the name, a dangling symbolic link
  * included (GitHub #122: _open(_O_EXCL) followed it and created its target).
  * lx_nftw (ALBW_NFTW_BLOCK): a top folder that is a junction is reported as a link and not walked (Codex review F2), also
@@ -370,7 +371,12 @@ static void t_nonascii(void) {
 int main(int argc, char **argv) {
     if (argc != 2 || snprintf(work, sizeof work, "%s", argv[1]) >= (int)sizeof work) { printf("usage: win_probe <work folder>\n"); return 2; }
     if (GetACP() != CP_UTF8) { printf("win_probe: [skip] the manifest's UTF-8 code page is not in effect (GetACP %u: Windows before 10 1903?)\n", GetACP()); return 77; }
-    CreateDirectoryA(work, NULL);
+    /* a new folder, made here: run by hand on a folder that is there already, the cases below would truncate and
+       delete files in it (Codex review R2) */
+    if (!CreateDirectoryA(work, NULL)) {
+        printf("win_probe: cannot make the work folder %s (error %lu): it must be a new one; nothing done\n", work, GetLastError());
+        return 2;
+    }
     t_open_excl();
     t_nftw_link();
     t_nftw_unlisted();
