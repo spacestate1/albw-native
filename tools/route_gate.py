@@ -615,6 +615,8 @@ class Run:
     samples: list = dataclasses.field(default_factory=list)
     unsampled: int = 0
     renderer: str = ''
+    hard: list = dataclasses.field(default_factory=list)   # problems that FAIL the run whatever its class
+    judged: bool = False   # launched and judged (not a setup refusal before the launch)
 
 
 STOP_EARLY = re.compile(rb'^(route: FAILED|route: unknown step|==== ALBW crash)', re.M)
@@ -775,9 +777,11 @@ class Gate:
         log = open(os.path.join(d, 'log.txt'), 'rb').read().decode('utf-8', 'replace')
         run.renderer = renderer_key(log) or ''
         probs = check_log(log, r, run.rc)
+        hard = list(probs)   # everything but the class verdict and a missing .save expectation (Codex review F1)
         status = PASS
         if r.hash == 'classes' and not os.path.isfile(os.path.join(d, 'hash.txt')):
             probs.append('no hash file (ALBW_INTERP_HASH): the class is not checked')
+            hard.append(probs[-1])
         if r.hash != 'off' and os.path.isfile(os.path.join(d, 'hash.txt')):
             data = open(os.path.join(d, 'hash.txt'), 'rb').read()
             run.fp = md10(data)
@@ -805,11 +809,11 @@ class Gate:
             import save_compare
             sd = os.path.join(d, 'save')
             sp = save_compare.validate_dir(sd)
+            no_expect = None
             if r.save == 'compare':
                 exp = load_save_expect(r.name, self.tree)
                 if exp is None:
-                    sp.append(f'no tools/routes/{r.name}.save (tools/route_gate.sh save {r.name})')
-                    status = SETUP if status == PASS and not probs else status
+                    no_expect = f'save: no tools/routes/{r.name}.save (tools/route_gate.sh save {r.name})'
                 else:
                     sp += save_compare.check_expect(exp, sd)
                     raw = os.path.join(self.ref, r.name, 'save')
@@ -818,17 +822,21 @@ class Gate:
             else:
                 sp += save_compare.compare_dirs(os.path.join(d, 'save-input'), sd, self.rom)
             probs += ['save: ' + x for x in sp]
+            hard += ['save: ' + x for x in sp]
+            if no_expect:   # a first `save`: setup, unless something else is wrong
+                probs.append(no_expect)
+                status = SETUP if status == PASS and not hard else status
         if r.check == 'ssstress':
             files = sorted(os.listdir(os.path.join(d, 'states')))
-            probs += ['stress: ' + x for x in stress_verdict(log, run.samples, files, r.params, run.unsampled)]
+            sv = ['stress: ' + x for x in stress_verdict(log, run.samples, files, r.params, run.unsampled)]
+            probs += sv
+            hard += sv
             with open(os.path.join(d, 'samples.txt'), 'w') as f:
                 for i, s in enumerate(run.samples, 1):
                     f.write(f'save {s.save or i}: VmSize {s.vm_kb} kB VmRSS {s.rss_kb} kB fds {s.fds}\n')
-        if probs and status == PASS:
+        if hard or (probs and status == PASS):   # a bad save or stress result FAILs an unlisted class too
             status = FAIL
-        if any(p.startswith(('forbidden', 'exit status', 'route never')) for p in probs):
-            status = FAIL
-        run.status, run.problems = status, probs
+        run.status, run.problems, run.hard, run.judged = status, probs, hard, True
         with open(os.path.join(d, 'verdict.txt'), 'w') as f:
             f.write(f'{status} class={run.cls or "-"} fp={run.fp or "-"} renderer={run.renderer}\n')
             f.write(''.join(p + '\n' for p in probs))
@@ -996,6 +1004,13 @@ def _accept(a, gate, r, root):
     if not rd:
         gate.out(f'route-gate: {r.name}: no UNDECIDED run found (give --run DIR)')
         return 2
+    vp = os.path.join(rd, 'verdict.txt')
+    verdict = open(vp).read().splitlines() if os.path.isfile(vp) else []
+    bad = [x for x in verdict[1:] if not _class_only(x)]
+    if not verdict or not verdict[0].startswith(UNDECIDED) or bad:   # Codex review F1
+        gate.out(f'route-gate: {r.name}: {rd} is not a clean UNDECIDED run (only an unlisted class may be wrong): '
+                 f'not accepted' + ''.join(f'\n    {x}' for x in (bad or verdict[:1] or ['no verdict.txt'])))
+        return 1
     data = open(os.path.join(rd, 'hash.txt'), 'rb').read()
     log = open(os.path.join(rd, 'log.txt'), 'rb').read().decode('utf-8', 'replace')
     ren = renderer_key(log)
@@ -1011,6 +1026,12 @@ def _accept(a, gate, r, root):
     shutil.copy(os.path.join(rd, 'hash.txt'), os.path.join(gate.ref_dir(r.name, ren), f'hash_{a.accept_class}.txt'))
     gate.out(f'route-gate: {r.name}: class {a.accept_class} = {md10(data)} added for "{ren}"')
     return 0
+
+
+def _class_only(problem):
+    """a problem line of the class verdict alone (judge): the unlisted class, its hints, no classes yet"""
+    return problem.startswith(('prefix matches, whole file ', 'hint: first differs from class ',
+                               'no classes recorded for renderer '))
 
 
 def _latest_undecided(tree, name):

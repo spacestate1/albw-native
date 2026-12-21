@@ -297,6 +297,79 @@ class LogChecks(unittest.TestCase):
             gate.judge(self.route(), run)
             self.assertEqual((run.status, run.cls), (rg.PASS, 'A'), run.problems)
 
+    def judge_tree(self, tree, classes=True, bad_crc=True, hash_data=C):
+        """a tree whose route t is hash=classes + save=compare, and a run of it with hash_data and a save
+        (Save_0.bin with a bad block-1 CRC when bad_crc)"""
+        os.makedirs(os.path.join(tree, 'tools', 'routes'))
+        if classes:
+            with open(os.path.join(tree, 'tools', 'routes', 't.classes'), 'w') as f:
+                f.write(rg.format_classes({BLOCK.renderer: BLOCK}))
+        good = os.path.join(tree, 'good')
+        write_dir(good)
+        with open(os.path.join(tree, 'tools', 'routes', 't.save'), 'w') as f:
+            f.write(sc.make_expect(good))
+        run_dir = os.path.join(tree, 'run')
+        os.makedirs(run_dir)
+        with open(os.path.join(run_dir, 'log.txt'), 'w') as f:
+            f.write(GOOD_LOG)
+        with open(os.path.join(run_dir, 'hash.txt'), 'wb') as f:
+            f.write(hash_data)
+        write_dir(os.path.join(run_dir, 'save'))
+        if bad_crc:
+            for sub in ('savedata', 'backup/latest'):
+                p = os.path.join(run_dir, 'save', sub, 'Save_0.bin')
+                b = bytearray(open(p, 'rb').read())
+                b[0xC0] = 4   # hearts changed, CRC not
+                open(p, 'wb').write(b)
+        gate = rg.Gate(tree, '/nonexistent', '/nonexistent', os.path.join(tree, 'ref'), 'x', out=lambda s: None)
+        return gate, rg.Run('t', run_dir)
+
+    def test_save_problems_fail_whatever_the_class(self):
+        # Codex review F1: an unlisted class (UNDECIDED) or a renderer without classes (SETUP) kept that status
+        # when the save was bad, so a rerun landing in a class made the route PASS
+        r = self.route('save=compare\n')
+        for classes in (True, False):
+            with tempfile.TemporaryDirectory() as tree:
+                gate, run = self.judge_tree(tree, classes=classes)
+                gate.judge(r, run)
+                self.assertEqual(run.status, rg.FAIL, (classes, run.problems))
+                self.assertTrue(any(p.startswith('save: ') for p in run.problems), run.problems)
+                self.assertEqual(rg.route_decision([run.status, rg.PASS]), rg.FAIL)
+        # the same runs with a good save keep the class verdict
+        for classes, want in ((True, rg.UNDECIDED), (False, rg.SETUP)):
+            with tempfile.TemporaryDirectory() as tree:
+                gate, run = self.judge_tree(tree, classes=classes, bad_crc=False)
+                gate.judge(r, run)
+                self.assertEqual(run.status, want, run.problems)
+
+    def test_stress_problems_fail_whatever_the_class(self):
+        r = self.route('check=ssstress\nsaves=31\n')
+        with tempfile.TemporaryDirectory() as tree:
+            gate, run = self.judge_tree(tree, bad_crc=False)
+            os.makedirs(os.path.join(run.dir, 'states'))
+            gate.judge(r, run)   # no state saved: stress problems
+            self.assertEqual(run.status, rg.FAIL, run.problems)
+
+    def test_accept_refuses_a_run_with_save_problems(self):
+        # Codex review F1: `save --accept-class` recorded a class from a run whose save was bad
+        r = self.route('save=compare\n')
+        with tempfile.TemporaryDirectory() as tree:
+            gate, run = self.judge_tree(tree)
+            with open(os.path.join(run.dir, 'verdict.txt'), 'w') as f:   # as judged before the fix
+                f.write('UNDECIDED class=- fp=x renderer=Mesa | llvmpipe\n'
+                        'save: savedata/Save_0.bin: CRC at 0xDFC is 0, block 0x0..0xDFB gives 1\n')
+            before = open(os.path.join(tree, 'tools', 'routes', 't.classes')).read()
+            a = type('A', (), {'run': run.dir, 'accept_class': 'E'})()
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertNotEqual(rg._accept(a, gate, r, tree), 0)
+            self.assertEqual(open(os.path.join(tree, 'tools', 'routes', 't.classes')).read(), before)
+            # a clean UNDECIDED run is accepted
+            with open(os.path.join(run.dir, 'verdict.txt'), 'w') as f:
+                f.write('UNDECIDED class=- fp=x renderer=Mesa | llvmpipe\nprefix matches, whole file x is no '
+                        'recorded class\n')
+            self.assertEqual(rg._accept(a, gate, r, tree), 0)
+            self.assertIn('E 7001', open(os.path.join(tree, 'tools', 'routes', 't.classes')).read())
+
     def test_crash_log_tail(self):
         log = GOOD_LOG + '\n==== ALBW crash: SIGSEGV at 0x1234\n#0 func_00100000\n#1 func_00100004\n'
         self.assertIn('#0 func_00100000', rg.crash_excerpt(log))
