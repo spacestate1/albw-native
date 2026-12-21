@@ -2591,13 +2591,18 @@ static void log_open(const WinDataPaths *p, const char *exe_dir, const char *hom
     if (log_to(log)) log[0] = 0;
 }
 /* the remembered game file (rom_path) for reading, NULL when there is none. On an upgrade with XDG_CONFIG_HOME set,
-   the file an older loader kept in HOME/.config (p->rom_legacy) is moved to p->rom_cfg first, where fs.c reads and
-   forgets it (rom_forget); read in place when it cannot be moved (Codex review F4) */
+   the file an older loader kept in HOME/.config (p->rom_legacy) is moved to p->rom_cfg first (Codex review F4), on
+   another volume too (copied, then deleted). Never read where it is: fs.c forgets a rejected game file only in
+   p->rom_cfg (rom_forget), and one left in HOME/.config would be tried on every start; when it cannot be moved
+   (or a copy was made but the older file stays), nothing is read and the start asks again (Codex review R3) */
 static FILE *rom_cfg_open(const WinDataPaths *p) {
     FILE *f = fopen(p->rom_cfg, "r");
     if (!f && *p->rom_cfg && *p->rom_legacy && GetFileAttributesA(p->rom_legacy) != INVALID_FILE_ATTRIBUTES) {
         albw_win_upd_mkdirs(p->rom_cfg, 1);
-        f = MoveFileExA(p->rom_legacy, p->rom_cfg, 0) ? fopen(p->rom_cfg, "r") : fopen(p->rom_legacy, "r");
+        if (MoveFileExA(p->rom_legacy, p->rom_cfg, MOVEFILE_COPY_ALLOWED)) {
+            if (GetFileAttributesA(p->rom_legacy) == INVALID_FILE_ATTRIBUTES) f = fopen(p->rom_cfg, "r");
+            else DeleteFileA(p->rom_cfg);   /* copied, but the older one could not be deleted: no second copy */
+        }
     }
     return f;
 }

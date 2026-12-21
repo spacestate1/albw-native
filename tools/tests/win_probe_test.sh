@@ -8,7 +8,9 @@
 #     probe only (WSLENV, set on its command line: nothing of the Windows user's changes); the loader's own code
 #     (win_data_paths, and ALBW_LOADERFILES_BLOCK: pick_rom's rom_path writer and reader, main's log_open and portable
 #     folders) writes rom_path and albw.log under it, installed (the HOME fallback and an XDG_CONFIG_HOME move too)
-#     and portable, names byte for byte. pick_rom's ROM search and file dialog are not covered.
+#     and portable, names byte for byte; an older rom_path moved to an XDG_CONFIG_HOME on another volume (a folder
+#     of this script's in WSL, through \\wsl.localhost), and not read when it cannot be moved (Codex review R3).
+#     pick_rom's ROM search and file dialog are not covered.
 # Always checked here: the block's CreateFileA call (comments removed) passes CREATE_NEW and
 # FILE_FLAG_OPEN_REPARSE_POINT. The Windows leg needs MinGW-w64 (i686 gcc, windres) and WSL interop; it is skipped
 # without them (CI), and cases the probe skips are named with [SKIP] lines. The probe runs with ALBW.exe's
@@ -58,11 +60,19 @@ bash windows/resources.sh "$TMP/res.o" "$TMP/VERSION" >/dev/null
 # the user folder of this run, outside ASCII; made from here, so its name is the UTF-8 one
 ZD="$W/Zo"$'\xc3\xab'"/"$'\xe3\x83\x87\xe3\x83\xbc\xe3\x82\xbf'
 mkdir -p "$ZD/AppData/Roaming" "$ZD/AppData/Local"
+# another volume for XDG_CONFIG_HOME: a folder in WSL, which Windows reaches through \\wsl.localhost
+VOL=$(mktemp -d)
+trap 'rm -rf "$TMP" "$W" "$VOL"' EXIT
+chmod 0777 "$VOL"   # the Windows side writes as the distribution's default user
+WVOL=$(wslpath -w "$VOL" 2>/dev/null) || WVOL=""
 rc=0
 (cd "$W" && WSLENV="HOME/p:USERPROFILE/p:APPDATA/p:LOCALAPPDATA/p${WSLENV:+:$WSLENV}" HOME="$ZD" USERPROFILE="$ZD" \
-    APPDATA="$ZD/AppData/Roaming" LOCALAPPDATA="$ZD/AppData/Local" ./win_probe.exe "$(wslpath -w "$W")\\work") > "$TMP/probe.out" || rc=$?
+    APPDATA="$ZD/AppData/Roaming" LOCALAPPDATA="$ZD/AppData/Local" ./win_probe.exe "$(wslpath -w "$W")\\work" ${WVOL:+"$WVOL"}) > "$TMP/probe.out" || rc=$?
 cat "$TMP/probe.out"
 # cases the probe could not run are named here too, so an ok run cannot hide them
+if grep -q '\[skip\] another volume' "$TMP/probe.out"; then
+    echo "[SKIP] win_probe_test (Windows leg): the move of an older rom_path to another volume (no WSL folder Windows can reach)"
+fi
 if grep -q '\[skip\] links' "$TMP/probe.out"; then
     echo "[SKIP] win_probe_test (Windows leg): the symbolic-link cases of open_linux (no symbolic-link right: Developer Mode off?)"
 fi
@@ -81,7 +91,7 @@ fi
 # what the probe wrote, seen from here: the same names, the same bytes
 rom_line="C:/"$'\xe3\x82\xb2\xe3\x83\xbc\xe3\x83\xa0'"/Zo"$'\xc3\xab'".3ds"
 game="$ZD/"$'\xe3\x82\xb2\xe3\x83\xbc\xe3\x83\xa0'" Zo"$'\xc3\xab'
-for f in "$ZD/xdg/albw-port/rom_path" "$game/albw-data/config/albw-port/rom_path"; do
+for f in "$ZD/xdg/albw-port/rom_path" "$game/albw-data/config/albw-port/rom_path" ${WVOL:+"$VOL/xdg/albw-port/rom_path"}; do
     [[ -f $f && $(head -n1 "$f" | tr -d '\r') == "$rom_line" ]] \
         || { echo "win_probe_test: $f missing or not as the probe wrote it" >&2; exit 1; }
 done

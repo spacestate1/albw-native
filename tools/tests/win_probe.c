@@ -1,7 +1,8 @@
 /* Windows probe for windows/loader.c code that only Windows can check (tools/tests/win_probe_test.sh builds it with
  * MinGW and ALBW.exe's manifest, and runs it on Windows; it is never ALBW.exe and touches nothing but its own work
- * folder).
- *   win_probe <work folder>     0 = passed, 1 = failed, 2 = the work folder is there already (or cannot be made: it
+ * folder, and the folder on another volume when one is given).
+ *   win_probe <work folder> [<folder on another volume>]
+ *                               0 = passed, 1 = failed, 2 = the work folder is there already (or cannot be made: it
  *                               must be a new one; nothing done), 77 = cannot run here (skipped)
  * open_linux (ALBW_OPEN_BLOCK): open(O_CREAT | O_EXCL) never follows a link at the name, a dangling symbolic link
  * included (GitHub #122: _open(_O_EXCL) followed it and created its target).
@@ -11,7 +12,8 @@
  * win_probe_test.sh, through WSLENV) to a folder ...\Zoë\データ (APPDATA and LOCALAPPDATA under it); all four must
  * arrive as UTF-8 (the manifest's code page). The loader's own code then writes under it: win_data_paths
  * (ALBW_DATAPATHS_BLOCK) names the files, and ALBW_LOADERFILES_BLOCK's rom_cfg_write / rom_cfg_open (pick_rom's
- * rom_path, with the move of an older one to XDG_CONFIG_HOME), log_open (main's albw.log: next to ALBW.exe, the
+ * rom_path, with the move of an older one to XDG_CONFIG_HOME, to another volume too, and none read when it cannot be
+ * moved), log_open (main's albw.log: next to ALBW.exe, the
  * HOME fallback, portable) and win_data_apply (main's portable folders and XDG variables) write and read them,
  * installed and portable, names byte for byte (the wide API lists them with the same names). Not covered: pick_rom's
  * ROM search and file dialog, and the rest of main. */
@@ -46,6 +48,7 @@ uintptr_t call_elf(void *fn, int n, const uintptr_t *a) {
 
 static int fails;
 static char work[1024];
+static char g_other[1024];   /* a folder on another volume than work, "" when none was given */
 static void check(int ok, const char *what) {
     if (!ok) { printf("win_probe: FAIL %s (errno %d)\n", what, errno); fails++; }
 }
@@ -350,6 +353,40 @@ static void t_nonascii(void) {
           "XDG_CONFIG_HOME: the older rom_path is moved to XDG_CONFIG_HOME/albw-port");
     wide_name(p.rom_cfg, "rom_path");
 
+    /* an older rom_path that cannot be moved (held open without delete sharing) is not read where it is: fs.c's
+       rom_forget only forgets XDG_CONFIG_HOME's, and a game file it rejects would be tried on every start; with
+       nothing read the start asks again. On another volume it is moved (copied, then deleted) (Codex review R3) */
+    WinDataPaths q;
+    char held_xdg[ALBW_PATH_MAX];
+    check(!win_data_paths(&q, NULL, exe, is_dir, NULL, home) && !rom_cfg_write(&q, line), "the older rom_path made again");
+    WCHAR wl[ALBW_PATH_MAX];
+    HANDLE held = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, want, -1, wl, ALBW_PATH_MAX) > 0
+                      ? CreateFileW(wl, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL) : INVALID_HANDLE_VALUE;
+    check(held != INVALID_HANDLE_VALUE, "hold the older rom_path open");
+    if (*g_other && !is_dir(g_other)) g_other[0] = 0;
+    for (int k = 0; k < 2; k++) {
+        if (k && !*g_other) break;
+        if (k) snprintf(held_xdg, sizeof held_xdg, "%s/held", g_other);
+        else snprintf(held_xdg, sizeof held_xdg, "%s/xdg-held", home);
+        check(!win_data_paths(&q, NULL, exe, is_dir, held_xdg, home), "XDG_CONFIG_HOME paths");
+        rom_read(&q, back, sizeof back);
+        check(!*back && GetFileAttributesA(q.rom_cfg) == INVALID_FILE_ATTRIBUTES,
+              k ? "XDG_CONFIG_HOME on another volume: an older rom_path that cannot be moved is not read, nor copied"
+                : "XDG_CONFIG_HOME: an older rom_path that cannot be moved is not read");
+    }
+    if (held != INVALID_HANDLE_VALUE) CloseHandle(held);
+    check(GetFileAttributesA(want) != INVALID_FILE_ATTRIBUTES, "the older rom_path that could not be moved is still there");
+    if (!*g_other) {
+        printf("win_probe: [skip] another volume: no folder on one given, or it cannot be reached\n");
+    } else {
+        snprintf(held_xdg, sizeof held_xdg, "%s/xdg", g_other);
+        check(!win_data_paths(&q, NULL, exe, is_dir, held_xdg, home), "XDG_CONFIG_HOME on another volume: paths");
+        rom_read(&q, back, sizeof back);
+        check(!strcmp(back, line), "XDG_CONFIG_HOME on another volume: the older rom_path is read");
+        check(GetFileAttributesA(q.rom_cfg) != INVALID_FILE_ATTRIBUTES && GetFileAttributesA(want) == INVALID_FILE_ATTRIBUTES,
+              "XDG_CONFIG_HOME on another volume: the older rom_path is moved there");
+    }
+
     /* portable: an albw-data folder in the game folder; main's folders and XDG variables, rom_path and albw.log inside */
     static WinDataPaths pp;   /* static: _putenv keeps pp.env */
     snprintf(want, sizeof want, "%s/albw-data", exe);
@@ -369,7 +406,11 @@ static void t_nonascii(void) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 2 || snprintf(work, sizeof work, "%s", argv[1]) >= (int)sizeof work) { printf("usage: win_probe <work folder>\n"); return 2; }
+    if ((argc != 2 && argc != 3) || snprintf(work, sizeof work, "%s", argv[1]) >= (int)sizeof work ||
+        snprintf(g_other, sizeof g_other, "%s", argc == 3 ? argv[2] : "") >= (int)sizeof g_other) {
+        printf("usage: win_probe <work folder> [<folder on another volume>]\n");
+        return 2;
+    }
     if (GetACP() != CP_UTF8) { printf("win_probe: [skip] the manifest's UTF-8 code page is not in effect (GetACP %u: Windows before 10 1903?)\n", GetACP()); return 77; }
     /* a new folder, made here: run by hand on a folder that is there already, the cases below would truncate and
        delete files in it (Codex review R2) */
