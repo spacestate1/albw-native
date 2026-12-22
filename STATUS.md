@@ -44,7 +44,7 @@ after 1.0 the port moves to maintenance.
 | 5 | Partly met | The route gate is built (`tools/route_gate.sh`, SPEC-route-gate); no release has gone through it yet |
 | 6 | Not met | No floor measured or published. Reports: #184 (Samsung Galaxy A03 Core, PowerVR GE8322: low FPS), #163 (Celeron N5100: FPS drops) |
 | 7 | Partly met | PR #189 (after v0.7.0) moved the last game files into `albw-data`: the remembered ROM path, the AppImage's logs and `albw.log` on Windows. Host tests and a Windows probe check those paths; no test yet runs the whole game and lists everything it wrote. What still goes outside (temporary files, updates) is in README "Portable mode" |
-| 8 | Partly met | Freeze and cadence below. Every SPEC has a 1.0 disposition in the table below, but perf-metrics, matched-coverage-scaling and release-flow have 1.0 work left |
+| 8 | Partly met | Freeze and cadence below. Every SPEC has a 1.0 disposition in the table below, but perf-metrics, player-names-i18n, matched-coverage-scaling and release-flow have 1.0 work left |
 
 ### Feature freeze (until 1.0)
 
@@ -52,8 +52,9 @@ Only these are accepted until 1.0:
 
 - bug fixes;
 - performance work for low-end devices;
-- work already in flight: Arabic (PRs #182, #183), player names in the supported languages (SPEC being
-  written), the route gate, and the experimental ARM64 Linux build (PR #188, non-blocking).
+- work already in flight: player names in the supported languages
+  ([SPEC-player-names-i18n](docs/specs/SPEC-player-names-i18n.md); Arabic is in, PRs #182 and #183), the route gate,
+  and the experimental ARM64 Linux build (PR #188, non-blocking).
 
 New languages beyond those already supported are out of scope until after 1.0.
 
@@ -71,6 +72,7 @@ crashes and for lost saves.
 | [SPEC-perf-metrics](docs/specs/SPEC-perf-metrics.md) | Phase 1a implemented (PR #114). Phase 2 (latency) dropped. Phase 3 (GPU timers) and Phase 4 (benchmark) kept, to measure the area-transition stutter (#117); not started |
 | [SPEC-frame-interpolation](docs/specs/SPEC-frame-interpolation.md) | Complete for 1.0 (Phases 0-2, frame rate 120, v0.7.0). Phase 3 and 2F.3 parked until after 1.0 |
 | [SPEC-route-gate](docs/specs/SPEC-route-gate.md) | Implemented; must pass before every release (a 1.0 requirement) |
+| [SPEC-player-names-i18n](docs/specs/SPEC-player-names-i18n.md) | Approved. Arabic names merged (PRs #182, #183). Planned for 1.0: Phase 1, accented names typed on a keyboard; not started. Phase T (Arabic names readable in other languages) follows it and does not block 1.0; Phase 2 (accents by controller and touch) parked until after 1.0 |
 | [SPEC-matched-coverage-scaling](docs/specs/SPEC-matched-coverage-scaling.md) | Waves 1-2 and W0.1 dropped (coverage % has no player value). Kept: the L1, L5 and L7 fixes only, not done yet |
 | [SPEC-high-refresh](docs/specs/SPEC-high-refresh.md) | Parked until after 1.0 |
 | [SPEC-fsr1-present-upscale](docs/specs/SPEC-fsr1-present-upscale.md) | Parked ("do not build now") |
