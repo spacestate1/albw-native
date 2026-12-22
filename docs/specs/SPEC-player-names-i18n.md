@@ -229,9 +229,9 @@ Tables (sorted, binary search):
 | REPLACED | ASCII_COMMON |
 | NONE (the settings search) | U+0020-007E, as on `master` |
 
-Non-letters the stock fonts and the overlay share (`° · × ÷ – — ‘ ’ “ ” …` and arrows) stay out. Static tables, not a runtime CMAP read: STOCK
-and ARABIC are fixed and measured; a runtime read needs an unverified hook on the loaded font or a second large decode
-of `RegionBoot.szs` at mount, and helps only REPLACED (Phase 4).
+Non-letters the stock fonts and the overlay share (`° · × ÷ – — ‘ ’ “ ” …` and arrows) stay out. Static tables, not a
+runtime CMAP read: STOCK and ARABIC are fixed and measured; a runtime read needs an unverified hook on the loaded font
+or a second large decode of `RegionBoot.szs` at mount, and helps only REPLACED (Phase 4).
 
 ### 5.3 Applying the rule (Phase 1)
 
@@ -390,13 +390,14 @@ becomes the search's (NONE); the Arabic cases stay as they are. New:
   whole. REPLACED: "Zoé" gives `Zo`.
 - NONE: `@ % \` are taken, U+0301 is dropped.
 
-**Commit 4, wiring** (`run_host_tests.sh`, `suite_layout`, like its `layout_language_next` check): no host test runs
-`platform.c` or `plat_name_entry`, so every test above passes with the feature unconnected. Check in the source that
+**Commit 4, wiring** (`run_host_tests.sh`, `suite_layout`, like its `layout_language_next` check): no host test compiles the
+whole `platform.c` or `plat_name_entry`, so every test above passes with the feature unconnected. Check in the source that
 `plat_name_entry` passes `albw_name_font()`, that `plat_text_entry` passes `NAME_FONT_NONE`, and that `platform.c`
 includes `name_chars.c` before `menu.c`.
 
-**Commit 4, `swkbd_text_test.c`** (guards, green before the change)**:** "Hélène" and "Zoé علي" through `put_utf16` into 11 units, read back unchanged with
-`get_utf16` (N3). `"Zoë"`, mixed Arabic and Latin, and the 10-unit cut are there already.
+**Commit 4, `swkbd_text_test.c`** (guards, green before the change)**:** "Hélène" and "Zoé علي" through `put_utf16`
+into 11 units, read back unchanged with `get_utf16` (N3). `"Zoë"`, mixed Arabic and Latin, and the 10-unit cut are
+there already.
 
 ### 7.2 Builds and gates
 
