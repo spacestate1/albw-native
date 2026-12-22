@@ -95,7 +95,7 @@ the item menu: all identical. Wall-merge, Game Over, cutscenes, the map and wide
 
 | Question | Resolution |
 |---|---|
-| Is the even/odd frame difference the bottom screen? | Yes. `func_00322880` toggles gate +0x189 when the game is late, and in the port it always counts as late (its vblank count comes from `func_005FF6E4`, which first presents and waits), so it is drawn every second tick at any speed: about 16-19 ms per draw, 8-9 ms a frame on average (**M**) |
+| Is the even/odd frame difference the bottom screen? | Yes. `func_00322880` toggles gate +0x189 when the vblanks it asked for have already passed, and clears it otherwise. The port's normal pacing moves the vblank count on when the frame is presented, which is before this check, so in every run measured (Linux and Windows, below and at 60 fps, and uncapped) it was drawn every second tick. Debug pacing (`ALBW_PACING_LEGACY=1`, uncapped, vsync off) can differ: about 16-19 ms per draw, 8-9 ms a frame on average (**M**) |
 | 15-20 fps after skipping the right eye? | Too high for the field. 114 ms less one eye (45-53 ms) leaves 61-69 ms, which the display grid may round up to 67 or 83: **about 12-16 fps** (**L**) |
 
 ## 3. Goals and non-goals
@@ -173,8 +173,8 @@ reference to `func_0014C804__decomp`. The object is in save states, so it holds 
 read in sdk/gfx.c, as render_early.c does. Neither function goes into `never_blocks[]`.
 
 Expected (**L**): field 114 -> 61-69 ms (12-16 fps on the grid), Ice Ruins 166 -> 87-95 ms, Desert Palace 50-58 ms;
-exec from about 27 ms to 15-17. The bottom screen is drawn every second tick at any speed (2.4), so a
-device that gets near 60 fps keeps the gain.
+exec from about 27 ms to 15-17. The bottom screen was drawn every second tick in every run measured, at 60 fps
+too (2.4), so a device that gets near 60 fps should keep the gain.
 
 **4.2 Diagnostics**, as a separate PR:
 
@@ -346,12 +346,12 @@ One build, skip against `ALBW_RIGHT_EYE=1`, WSL, llvmpipe, 1x:
 | Row | Result |
 |---|---|
 | 1 | Green (32- and 64-bit). Red first: 20 failures with the unmodified pass; eight one-line mutants of the wrapper all fail |
-| 2 | Strong `func_0014C804`, defined `__decomp`, no stub: Linux x86, Windows, Android armv7 and ARM64. Draws counted on Linux x86 only; the others were linked, not run. armhf Linux: not released, only the object was compiled (no ARM sysroot here). `link64.sh`: not released, and fails with and without this change (`func_00670D14.c`: `ALBW_NAN_NEG` undeclared); both changed objects compile for x86-64 |
+| 2 | Strong `func_0014C804`, defined `__decomp`, no stub: Linux x86, Windows, Android armv7 and ARM64. In this Linux round draws were counted on Linux x86 only and the others were linked, not run; the Windows run is below. armhf Linux: not released, only the object was compiled (no ARM sysroot here). `link64.sh`: not released, and fails with and without this change (`func_00670D14.c`: `ALBW_NAN_NEG` undeclared); both changed objects compile for x86-64 |
 | 3 | PASS: `vane`, `ss`, `ssfresh` in class A on both sides, `death`, `death_quit`; the whole hash files are equal pair by pair, and so are the shots |
 | 4 | PASS: the seven areas by default, with `widescreen 1`, `zoom 200`, both, and joined windows; 939 pictures each (`ALBW_SHOT` and `ALBW_WIN_SHOT`), 0 different |
 | 5 | PASS with substitutes. Wall-merge 1245 pictures, title and intro 1984, `zelda_talk` 975, 0 different. Wall-merge used an edited copy of the `vane` save (the castle save is not in WSL). Combat: six Keese in the House of Gales (549) and six other enemies in the Ice Ruins (579), 0 different |
 | 6 | PASS: Pause, the item screen, the single-screen menus, transitions 0-8 and 11-13: 0 different. Both stages seen for the right eye: stage 0 from the item screen and the single-screen menus, stage 1 from transitions 4, 7, 8, 11 and 13. Most captures cost one unmodified pass. Transition 7 queues two captures and has three unmodified passes (runs 767, 809 and 810): on the second one `+0x210` was 1, so it drew no scene and took nothing, and the third took the capture (seen again with `+0x210` in the log line: 0, 1, 0) |
-| 7 | PASS at the speeds reached: ticks with and without the bottom screen, 0 different. At a true 60 fps on Windows: the field and `zelda_talk`, 0 different. The bottom screen was drawn every second tick in every run, at any speed (2.4) |
+| 7 | PASS at the speeds reached: ticks with and without the bottom screen, 0 different. At a true 60 fps on Windows: the field and `zelda_talk`, 0 different. The bottom screen was drawn every second tick in every run (2.4) |
 | 8 | PASS: all four crossings, in the same process and in a fresh one, also with states saved on the frames around the Pause and Items openings: equal hashes and pictures |
 | 9 | PASS: `ss` and `r7000`, `mismatched=0`, `skin=n/0`, `status=PASS`, 6396 of 6402 and 6998 of 7002 ticks on both sides; the window pictures are equal, the in-between ones too |
 | 10 | Scene fragments over the two frames of each area: -46, -45, -46, -44, -44, -45, -44% (table order of 2.2); single frames -39 to -50% |
