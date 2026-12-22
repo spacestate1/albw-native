@@ -13,8 +13,8 @@ after 1.0 the port moves to maintenance.
 1.0 ships when all eight hold:
 
 1. **No known crash or softlock on the main path**, including death, Game Over and Continue. The route
-   gate ([SPEC-route-gate.md](docs/specs/SPEC-route-gate.md)) covers that path: its first routes in the SPEC are
-   `r7000` and `vane`, so a death -> Game Over -> Continue route is added to it for 1.0 (in progress).
+   gate ([SPEC-route-gate.md](docs/specs/SPEC-route-gate.md)) covers part of that path: `r7000` and `vane`
+   (boot, title, a new game, an in-game save) and `death` / `death_quit` (Game Over, then Continue or Quit game).
 2. **In-game saves survive a crash or power loss** (`native/sdk/save_guard.h` and its host test
    `native/sdk/test/save_guard_test.c`), and formatting the save works with a `backup/` folder present.
 3. **Save states never corrupt anything:** a state that cannot load fails with a clear message, and a

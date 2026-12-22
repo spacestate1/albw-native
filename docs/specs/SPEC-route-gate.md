@@ -368,16 +368,18 @@ doing as one PR; not worth more until a route reaches a story point a bug depend
 
 1. **Python core.** `tools/route_gate.py` (standard library) does the work; `tools/route_gate.sh` is a
    three-line shim so the command of 4.1 works. "About 300 lines of bash" (section 8) was for less than
-   class logic, `/proc` sampling, save decoding and their tests.
+   class logic, save decoding and their tests.
 2. **Renderer blocks can be rebuilt.** A renderer with no block is exit 2 (setup), not FAIL.
    `save NAME --rebaseline [--runs N]` writes a block from fresh runs (they must agree on the prefix; the
-   distinct files become classes A, B, ...): the path for an intentional render change or a Mesa update.
+   distinct files become classes A, B, ...): the path for an intentional render change or a Mesa update,
+   so a prefix that differs from the renderer's old block is no obstacle (runs that differ from each other
+   before the prefix ends, or have another line count, are refused).
    `--accept-class` adds one class from the newest UNDECIDED run (or `--run DIR`).
 3. **`expect=` / `forbid=` are regexes** (frame numbers vary on closed-loop routes), matched anywhere in the
    log. What a route must *end* with is checked in order: `end_after=REGEX` names the last line of the log
    the end starts after, `expect_end=` / `forbid_end=` are matched only in the lines after it (`death`:
-   after the last `route: alive at`, one log block with course 0, a position other than the title's and
-   hearts above 0, and no `no player`).
+   after the last `route: alive at`, one log block with course 2 scene 0 (Link's house), a position other
+   than the title's and hearts above 0, and no `no player`).
 4. **Hash checks are per route:** `hash=classes` (r7000, vane, ss, ssfresh), `record` (fingerprint kept,
    no verdict: death, death_quit) or `off` (ssstress); `prefix=` per route (ssfresh: 0, it is
    deterministic and compared whole).
@@ -399,7 +401,8 @@ doing as one PR; not worth more until a route reaches a story point a bug depend
 8. **`route: blocked` is not a default forbid** (it is `goto`'s designed soft-continue); `vane` forbids it.
 9. **Inputs between routes:** `from=ROUTE` (that route's save folder) and `state=ROUTE:SLOT` (its save
    state): a passing run of the same invocation (its own file or exit 2, never an older reference; with
-   `--variant`, the variant runs take the variant run's file, the baseline runs the baseline's), else
+   `--variant`, each run takes the file of the same run of the route before it: `ssfresh` `var2` loads the
+   state of `ss` `var2`), else
    `ALBW_GATE_REF/ROUTE/`, else exit 2. Routes run in dependency order.
 10. **A failed route step or a crash stops the run 10 s later** (the runner reads the log as it grows): the
     half of `SPEC-matched-coverage-scaling.md` L7 that needs no game change. `ALBW_SMOKE_EXIT` was not
@@ -413,7 +416,9 @@ doing as one PR; not worth more until a route reaches a story point a bug depend
 14. **New route steps** (debug, `native/platform/platform.c`): `hp N` (Link's live quarter-hearts),
     `waitdeath [T]` / `waitalive [T]` (FAILED after T frames), the lines `route: player death (action
     0x98 ...)` and `route: revive` (the fairy's `RESURGE` 0x9A) while a route runs, hearts and the action
-    id in `log`. `albw_debug_player_hp` (`native/runtime/debug_spawn.c`) walks the pointers of
+    id in `log`; `mem` (`native/platform/memstat.h`): `route: f=N mem vm=<kB> rss=<kB> peak=<kB> fds=<n>`, the
+    process's own `VmSize`, `VmRSS`, `VmPeak` and open files at that frame (`mem unavailable` on Windows).
+    `albw_debug_player_hp` (`native/runtime/debug_spawn.c`) walks the pointers of
     `rumble_hooks.c`. Reads only, except `hp`.
 
 ### 10.2 Routes and the first runs
@@ -427,20 +432,21 @@ WSL (Ryzen 7 5800X3D), Mesa 25.2.8 llvmpipe (LLVM 20.1.2), branch `route-gate` b
 | `vane` | section 3's route, in-game save | 3 | class A `873c6dcef3` every run; the save equals `vane.save` (section 3's facts: course 0, scene 0x1A, entry 6, `02 22`, hearts `0C 0C`) |
 | `ss` | `ALBW_SS_AT=5600:save:1,6000:load:1`, to 6400 | 2 | class A `da042c1eeb` both (the note's) |
 | `ssfresh` | fresh process loads ss's state at 300, to 1000 | 4 | `c7c6174120` every run: deterministic, recorded as its only class |
-| `death` | vane save, `hp 0` at the vane, Game Over, Continue | 3 | **the same crash every run** (#175, 10.3); hash `71e1d80c3f` up to it in both gate runs |
+| `death` | vane save, `hp 0` at the vane, Game Over, Continue | 3 | **the same crash every run** (#175, 10.3); hash `71e1d80c3f` up to it in both gate runs. Since PR #190: PASS, hash `d05f81e7ab` |
 | `death_quit` | the same, Quit game, OK | 2 | title reached, no crash, saves unchanged; hash `396a7cade2` both |
-| `ssstress` | 30 states to slot 1, load, one more | 2 | 31 saved, 1 loaded, no temp file, address space flat (10.4); the first run FAILED on a first-vs-last growth measure that compared save-buffer spikes, since replaced by a per-level floor (samples of saves 2..half and of the last third split into address-space levels at gaps over the limit; a level with 3 samples in each window is judged, lowest against lowest; judged from at least 9 samples, so the two windows never overlap, with at most a quarter of the saves unsampled) |
+| `ssstress` | a save and a load, then 31 states to slot 1 with a load before the last | 1 | every save, load and reading in order, no temp file, address space and open files flat (10.4) |
 
 No run landed in class B or later: the host load stayed at 2 to 9 (the SPEC's B run was at 15 to 30).
 
 Wall time: vane 421 to 428 s, r7000 206 to 209 s, ss 196 to 198 s, ssfresh 39 s, death 153 s (to the
-crash), death_quit 200 to 206 s, ssstress 214 to 223 s; `check all` about 25 minutes.
+crash), death_quit 200 to 206 s, ssstress 214 to 295 s; `check all` about 25 minutes.
 
 ### 10.3 #175 reproduced on Linux: Continue after a Game Over crashed (fixed in PR #190)
 
 **Since the fix (PR #190, BOOT_LOG 235) `death` passes:** Link comes back in his house (course 2 IndoorLight,
-scene 0) with full hearts, as BOOT_LOG 159d describes; the route checks for exactly that. What follows is the
-record of the runs before the fix.
+scene 0) with 12 of 12 quarter-hearts, as BOOT_LOG 159d describes. The route checks the course, the scene, that
+he is not at the title's position and that he has hearts left (not how many). What follows is the record of the
+runs before the fix.
 
 Every `death` run (three: one experiment, two through the gate) crashes about 60 frames after
 Continue, while the screen is black (Continue pressed at f=3604..3609, the Game Over screen fades out by
@@ -465,41 +471,31 @@ in play, so the shortcut is unlikely to matter, but a death by damage was not tr
 
 ### 10.4 #163 and #68
 
-- **#163 (save states stop being created, 32-bit Windows):** not reproduced on Linux i386: 31 of 31
-  saves, the load, no failed or refused request, no temp file, no file-handle growth (8 open files
-  throughout). The address-space floor stays flat over the saves (+0 to +1 MB), so there is no leak; but
-  each save of the 24 MB state briefly needs about 230 MB more (the uncompressed state and the
-  `compressBound` buffer, freed after the write). The first runs read `/proc` every 250 ms, mostly after a
-  save had freed its buffers: floors 1786 and 1744 MB, peak about 1975 MB. Since the runner reads it every
-  50 ms (one sample per log read), most samples are taken before the buffers are freed, so the reported
-  floor sits near the spike level: about 1974 MB (31 samples for 31 saves, growth +1 MB, peak 2076 MB after
-  the load). So the samples have two address-space levels about 230 MB apart (after the save freed its
-  buffers, and during the spike), and the poll decides which one each window sees. Comparing the lowest
-  sample of each window mixed them: an early window taken during the spike and one late sample taken after
-  it hid a 250 MB leak (1973 -> 1995 MB), and an early sample after the spike against a late window during
-  it failed a clean run (+229 MB). The gate now splits the samples of saves 2..half and of the last third
-  into levels at every gap wider than the growth limit (`vm_growth_mb`, 64 MB: a step within it is
-  measured, a wider one is a new level) and judges a level with at least 3 samples in each window (the
-  lowest of its late samples against the lowest of its early ones). No such level is a problem (growth not
-  judged), and so is a level seen only early below one seen only late (a leak about the size of the spike,
-  whose late after-save level is the early spike level). The four recorded runs pass: 250 ms
-  (1744 MB level, +1 MB), 50 ms (1973 MB level, +1 MB). Left unseen: a leak of about the spike's size (within
-  64 MB of it, so roughly 165 to 293 MB) when the early window has 3 or more spiked samples, the late
-  window 3 or more after-save samples, and either the early window has no after-save level or the late window no
-  spiked level (every other mix is caught by the shift check). A leak of that size
-  moves the after-save level onto the old spike level, so the two windows share a level with enough samples
-  in each and its growth is about 0: for example an early window caught all during the spike against a late
-  one with 3 or more after-save samples (those sit on the early spike level, the late spike level above
-  them is seen only late, and no early-only level lies below it), or an early window with both levels
-  against a late one caught only after the saves. The values alone cannot tell such a leak from a poll that
-  caught up with the saves; the shift check only covers the case where each window holds a level the other
-  lacks. The real fix (future work, not built) is to label each sample: a second `/proc` read after the
-  save has freed its buffers, so every save gives one after-save value and the windows compare like with
-  like. A 32-bit process whose
-  floor is near that size on Windows (2 GB user space without `/3GB`, or a fragmented 4 GB one) can fail
-  those two allocations; `do_save` then says `Save state N failed: compression` or `cannot write state`
-  in the log. The next step is the reporter's `albw.log`; `ssstress` prints `ALBW_PRESS` / `ALBW_ROUTE`
-  to replay the stress by hand on Windows.
+- **#163 (save states stop being created, 32-bit Windows):** not reproduced on Linux i386: every save and
+  load works, no failed or refused request, no temp file, no leak. `ssstress` reads the process's memory with
+  the route step `mem`, taken by the game itself 10 frames after each save, when the save has freed its
+  buffers, so every reading is like the others (a sampler outside the process could not tell a sample taken
+  during a save from one after it; it is gone). The route warms up with one save and one load, takes a baseline
+  reading, then saves 31 times (a load before the last) with one reading each. The run fails when the log's
+  save, load and `mem` lines are not the route's steps in order (slots included), when any reading is more than
+  `vm_growth_mb` over the baseline, when a quarter of the readings set a new high (a slow leak that stays under
+  the limit), or when one more file is open.
+  - Seen (kB), a run without the warm-up: 1746988 before the first save, 1786792 after it, and exactly 1786792
+    after each of the next 29. A load keeps the state it read until the next load, once: +101 MB (1890680).
+    Later loads and the frames after them add 0 to 6 MB. The route itself: 1899132 at the baseline and after
+    each of 30 saves, 1905060 after the second load and the last save (+5.8 MB); 8 open files throughout.
+  - The limit is 16 MB: above the 6 MB a clean run can add after a load, below the 24 MB packed state, the
+    smallest buffer a save could leave behind whole. A leak that starts at any of the 31 saves is seen, also
+    at the last. Not seen: one that stays under 16 MB in total and grows at fewer than 8 of the saves.
+    A build with a deliberate leak (one compression buffer kept at the 11th judged save, one file at the 21st)
+    fails: "address space grew 106 MB (limit 16 MB), from judged save 11 on", "open files grew from judged
+    save 21 on".
+  - While it saves, the game needs about 230 MB more for a moment (`VmPeak`: the uncompressed state and the
+    `compressBound` buffer, about 100 MB each, and the picture), and after a load the 101 MB above on top. A
+    32-bit process near its limit on Windows (2 GB of user space without `/3GB`, or a fragmented 4 GB one) can
+    fail those allocations; `do_save` then says `Save state N failed: compression` or `cannot write state` in
+    the log. The next step is the reporter's `albw.log`; `ssstress` prints `ALBW_PRESS` / `ALBW_ROUTE` to replay
+    the stress by hand on Windows.
 - **#68 (fairy revive / death wipe):** the death route's shots every 4 frames show the iris closing on
   Link from about f=3220 to a small circle at 3244 and to full black by 3252, 48 frames after the death,
   then GAME OVER from about 3460: it does not stop on Link, which matches the issue's comment ("goes too
