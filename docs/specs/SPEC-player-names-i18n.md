@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **APPROVED (rev 4, 2026-12-20); rev 5 (2026-12-21) re-bases it on `master` after #182 and #183; rev 6 (2026-12-21) takes in rev 5's review. Phase 1 is implemented (2026-12-22); the owner's checks of 7.3 are open.** Phase 0 is done (section 6). Phase 1 ships before 1.0; Phase T comes right after it and does not block 1.0; Phase 2 waits until after 1.0 unless asked. The owner's decisions are settled (section 10) |
+| Status | **APPROVED (rev 4, 2026-12-20); rev 5 (2026-12-21) re-bases it on `master` after #182 and #183; rev 6 (2026-12-21) takes in rev 5's review; rev 7 (2026-12-22) the review of the code. Phase 1 is implemented; the owner's checks of 7.3 are open.** Phase 0 is done (section 6). Phase 1 ships before 1.0; Phase T comes right after it and does not block 1.0; Phase 2 waits until after 1.0 unless asked. The owner's decisions are settled (section 10) |
 | Base | `origin/master` @ `980bdd74` |
 | Related | PR #182 (Arabic player names, `9c928765`), PR #183 (20 December Arabic translation, USA ROM, `6e54afc5`), PR #180 (Windows UTF-8 manifest), #169 / #176 (translation packs), [SPEC-android-translation-import.md](SPEC-android-translation-import.md), README "Language" |
 | Decision owner | Sean |
@@ -125,7 +125,7 @@ So under Arabic "Hélène", "José" and "Müller" render; "Zoë", "Björn", "Jo�
 | Touch / mouse | `ne_hit_tap` (`menu.c:3242`): keypad letters (`NE_ROWS`, `ui_layout.c:893`, rows of at most 16; `keys[68]`, `ui_layout.h:166`) |
 | `ALBW_PLAYER_NAME` | `getenv`, UTF-8, cut to 10 units; no filter, by ruling; skips the box (`services.c:471-491`) |
 | Initial text | Always `"Link"` (`services.c:479`): the initial-text offset is -1, and the game's localized default name arrives as arg4, which `func_003E426C` ignores (N5) |
-| Settings search | Only the **controller-started** search shares the box (`menu_search_pad`, `menu.c:2067`, through `plat_text_entry`, `:3521`). Keyboard search typing never calls `ne_add` |
+| Settings search | The box is its editor (`menu_search_pad`, through `plat_text_entry`) when it is opened **with a controller** (Back / View in the Esc menu, also while a search is on) or **by touch** (Android: a tap on the search field, `vpad.c` `vpad_menu_event` -> `menu.c` `menu_touch_click_norm`). A key or a mouse click opens the menu's own search line, which never calls `ne_add` |
 
 `plat_name_entry` (`menu.c:3526`) passes `albw_arabic != 0` to `ne_open`. `platform.c` is one translation unit: it
 `#include`s `ui_layout.c`, `ui_draw.c` and `menu.c` (`platform.c:3989-3991`), and neither link script takes other
@@ -244,11 +244,25 @@ or a second large decode of `RegionBoot.szs` at mount, and helps only REPLACED (
   `albw_arabic` after the mount), so the page, legend, note and layout code of #182 does not change. The test is
   `== NAME_FONT_ARABIC`, never "not zero": NONE is -1 and REPLACED is 2. The "name entry: open" log line names the
   source.
-- **The handoff to the thread that draws:** `ne_open` (a game thread) fills the editor's globals, then asks through
-  `g_ne_state`; `ne_service` reads that state without the mutex. `volatile` does not order the globals behind it on
-  ARM, so the request is a release store and `ne_service`'s test an acquire load. It does not take `g_ne_mu` there:
-  that would lock a mutex the opener may still be creating, once a frame. The way back stays under the mutex.
-- **`ne_add` validates first:** a refused character returns before `g_ne_fresh` clears the text.
+- **A request owns its data.** The box's variables belong to the thread that draws. Another thread asks with an
+  `NeRequest` on its own stack (initial text, output, limit, font), published in `g_ne_req` with a release store, and
+  waits until it is done; `ne_service` loads it with acquire, and `ne_answer` fills the box, runs it and writes the
+  answer into the request. So the settings search may open while a request waits, or before its answer is taken. A
+  second asker waits until `g_ne_req` is free. In the game today none of this is needed: one place asks
+  (`func_0019AAFC`, only from `func_0032274C`), and it runs on the thread that draws (seen in a real run), which opens
+  the box directly. The tests cover the request path all the same. `ne_service` does not take the mutex to look: that
+  would be a lock per frame.
+- **The first answer stands:** the box takes no more events once it is confirmed or cancelled, also within one frame.
+  The rest stays in SDL's queue for the game or the Esc menu (a closed window and keys let go must reach them), except
+  text, which is dropped: the settings search would add it to the query just confirmed. Known limit (Android): SDL sends
+  a commit's keys before its text, so a keyboard that commits new letters and a newline **in one go** (a pasted
+  `Zoé\n`) confirms the box without them; Enter as its own commit, the usual case, is fine.
+- **Broken UTF-8 is a refused character** (`ne_type`; `ui_utf8_next`, which gives `?` for it, stays as it is). SDL 3.4.20
+  hands on Android's `commitText` as `GetStringUTFChars` gives it. JNI specifies modified UTF-8 there (an emoji as two
+  surrogates of three bytes each), but Android's own runtime writes a proper pair as normal four-byte UTF-8 (AOSP
+  sources of 7.0, our minimum, 10, 14, 16 and main); only an unpaired surrogate comes as three bytes.
+- **`ne_add` validates first:** a refused character returns before `g_ne_fresh` clears the text. The settings search
+  shares this, intended: a refused first key (`é`) no longer clears the query the box opened with.
 - **Combining marks:** U+0300, 0301, 0302, 0303, 0308, 030A and 0327. A mark composes only with **the letter that the
   input directly before it appended** (`g_ne_base`), when the two compose (`name_compose`: 48 pairs, every LATIN_STOCK
   letter but `ß æ ð ø Œ œ`) to a letter the rule allows: that letter is replaced. Any other mark is dropped. "The text's
@@ -328,7 +342,11 @@ holds a player name, at the point that buffer is made for display, and on nothin
 ### 5.7 Save states and determinism
 
 Phase 1 touches only input and a host-side mount flag: stored bytes, the player-name tag and font drawing are
-unchanged, so no `never_blocks[]` or `ss_convert` change. Automated runs never open the box. Phase T writes only into
+unchanged, so no `never_blocks[]` or `ss_convert` change. States are saved at the end of a frame on the drawing thread,
+never inside the box, and the game asks for the name on that thread. Another thread that waited in `ne_open` would not
+be at a park point, so a save would be refused; only after its answer, while it waits for the core
+(`albw_sched_block_end`), could a state hold `ne_open`, and then the answer is already on that thread's own stack.
+Automated runs never open the box. Phase T writes only into
 the display callers' name buffers; automated runs use ASCII names.
 
 ## 6. Phase 0 results (2026-12-20)
@@ -369,7 +387,8 @@ No change to `ui_layout.{c,h}`, `ui_draw.c`, `hooks.cpp`, `rtl_core.h`, the font
 **Commit 1, `check_recipes.py`** (`check_set` already returns each archive's instructions): rebuild the known bytes of
 both `RegionBoot.szs`, `FROM_EU` copies included, find the CMAP and assert that it is wholly known, that the two are
 equal, that their code points are exactly `messagefont_ar.txt`, that only U+0020 maps to glyph 0, that U+FE80-FEF4 is
-complete, and that the USA FINF alternate index is 0. Entries are found through the index files, not fixed offsets.
+complete, that the code points are strictly increasing (the game uses a binary search; `check_recipes_test.py`), and that
+the USA FINF alternate index is 0. Entries are found through the index files, not fixed offsets.
 Prove it with a mutation (one entry of the list changed: red).
 
 **Commit 2, `name_chars_test.c`** (linked with `ui_layout.c`; takes the data folder as its argument):
@@ -421,10 +440,14 @@ unconnected, or with the Arabic page open for NONE or REPLACED.
   `plat_text_entry` (whatever font is mounted): the page the box opens on, whether the switch key works, and which of
   `é`, `ب` and `@` are taken. Both ways in: on the drawing thread, and asked from another thread. Where the host's
   clang or gcc has ThreadSanitizer (64-bit), it also runs under it: the handoff is red with the `volatile` state.
+  It also opens the search while a request waits and before its answer is taken, and has two threads ask in turn.
+- `name_event_test.c` runs `ne_event` and the box's loop (`ALBW_NE_EVENT_BLOCK`) on scripted events: the text event
+  reaches the name, the first answer stands, what is left in the queue.
 - `run_host_tests.sh`: `platform.c` includes `name_chars.c` before `menu.c`.
 
 **Commit 4, `swkbd_text_test.c`** (guards, green before the change)**:** "Hélène" and "Zoé علي" through `put_utf16`
-into 11 units, read back unchanged with `get_utf16` (N3). `"Zoë"`, mixed Arabic and Latin, and the 10-unit cut are
+into 11 units, read back unchanged with `get_utf16` (N3). `func_003E426C` itself asks `plat_name_entry`, not
+`plat_text_entry`. `"Zoë"`, mixed Arabic and Latin, and the 10-unit cut are
 there already.
 
 ### 7.2 Builds and gates
@@ -497,3 +520,7 @@ recipes. Phase T: about 100 more bytes and one pass over at most 10 units per na
   checked against the source and adopted. F1 (High): a mark composes only with the letter typed directly before it
   (5.3). F2: the accessor under `fs_lock`, release / acquire for the box's handoff (5.2, 5.3). F3: the opening code is
   run by a test for all four sources (7.1). F4: save states and plain overrides (5.4). D7 added.
+- rev 7 (2026-12-22, Claude Opus): the code reviewed by another model family; five findings, all adopted, red-first
+  (5.3, 5.7, 7.1). F1: events after the answer. F2: broken UTF-8. F3: the order of the Arabic CMAP. F4: the search's
+  kept query is intended, and touch opens its editor too (2.4). F5: a request owns its data. Two gaps closed: the text
+  event, and which box the software keyboard asks.
