@@ -1,6 +1,7 @@
 /* State byte streams (native/runtime/pmem.c, ALBW_SSBUF_BLOCK): bounds checks that a huge length from a
  * damaged or crafted state file cannot get past by wrapping size_t (GitHub #119). Built -m32 and -m64 by
- * tools/run_host_tests.sh with the block extracted into ssbuf_block.inc. */
+ * tools/run_host_tests.sh with the block extracted into ssbuf_block.inc, and with ARM's aligned copies
+ * (-DSS_PEEK_COPIES). */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -70,6 +71,28 @@ int main(void) {
         CHECK(ss_peek(&b, 1) == NULL && b.err);
         free(b.p);
     }
+#ifdef SS_PEEK_COPIES
+    /* ARM: a misaligned part comes as an aligned copy, load after load, though each load's buffer gets the address of
+     * the one before (freed): 100 parts a load, over the 256 copies there is room for at the third */
+    {
+        int same = 0;
+        const void *last = NULL;
+        for (int load = 0; load < 5; load++) {
+            SsBuf b = buf_of(1u << 16, 1);
+            same += b.p == last;
+            last = b.p;
+            memset(b.p, load + 1, b.n);
+            for (int i = 0; i < 100; i++) {
+                const uint8_t *p = ss_peek(&b, 40);
+                CHECK(p && !((uintptr_t)p & 7) && p[0] == load + 1 && p[39] == load + 1);
+                if (fails) break;
+            }
+            ss_buf_free(&b);
+            CHECK(!b.p && !b.n && !b.rd && g_peek_n == 0);
+        }
+        CHECK(same);   /* else the test proves nothing */
+    }
+#endif
     printf("ssbuf_test (%zu-bit): %s (%d failures)\n", sizeof(size_t) * 8, fails ? "FAILED" : "ok", fails);
     return fails != 0;
 }

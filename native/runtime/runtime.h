@@ -87,7 +87,8 @@ void pmem_arena_restore(const void *bytes, size_t n);
 typedef struct { uint8_t *p; size_t n, cap, rd; int err; } SsBuf;
 void ss_put(SsBuf *b, const void *p, size_t n);
 int ss_get(SsBuf *b, void *p, size_t n);
-const void *ss_peek(SsBuf *b, size_t n);
+const void *ss_peek(SsBuf *b, size_t n);   /* a pointer into b, good until ss_buf_free */
+void ss_buf_free(SsBuf *b);
 void ss_put_u32(SsBuf *b, uint32_t v);
 uint32_t ss_get_u32(SsBuf *b);
 void ss_section(SsBuf *b, uint32_t tag, const void *p, size_t n);

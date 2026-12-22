@@ -1242,6 +1242,13 @@ suite_runtime_ss_compile() {
         grep -q 'const void \*ss_get_section' "$TMP/ssbuf/ssbuf_block.inc" || return 1
         clang "${cf[@]}" -Werror -I"$TMP/ssbuf" native/runtime/test/ssbuf_test.c -o "$TMP/ssbuf_test_$m" || return 1
         "$TMP/ssbuf_test_$m" || return 1
+        clang "${cf[@]}" -Werror -DSS_PEEK_COPIES -I"$TMP/ssbuf" native/runtime/test/ssbuf_test.c -o "$TMP/ssbuf_test_arm_$m" || return 1
+        "$TMP/ssbuf_test_arm_$m" || return 1
+        # a load frees the unpacked state before the game goes on: the real savestate.c on a made-up game (GitHub #163)
+        clang "${cf[@]}" -no-pie -Wno-unused-function -Wno-pointer-bool-conversion -I"$TMP/ssbuf" native/runtime/test/ss_load_mem_test.c \
+            native/runtime/ss_ctx.c native/assets/romfs.c native/assets/sarc.c native/assets/yaz0.c -lz -o "$TMP/ss_load_mem_test_$m" || return 1
+        rm -rf "$TMP/ss_load_mem_$m"; mkdir "$TMP/ss_load_mem_$m" || return 1
+        "$TMP/ss_load_mem_test_$m" "$TMP/ss_load_mem_$m" 2>/dev/null || return 1
         # load: memory / VRAM sizes refused before anything changes, grow first, a failed grow taken back,
         # shrink last (savestate.c ALBW_SSRESIZE_BLOCK)
         sed -n '/ALBW_SSRESIZE_BLOCK_BEGIN/,/ALBW_SSRESIZE_BLOCK_END/p' native/runtime/savestate.c > "$TMP/ssbuf/ss_resize_block.inc" || return 1

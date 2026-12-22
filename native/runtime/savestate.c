@@ -1054,16 +1054,17 @@ static int ss_resize_regions(const size_t memn[2], const uint32_t was[2], int (*
 /* ALBW_SSRESIZE_BLOCK_END */
 
 /* ---- load */
-static SsBuf g_lb;            /* the state being loaded (alive while threads restore from it) */
-static const MainHdr *g_lmh;
-static const uint8_t *g_lmain;
+/* the main thread's part of the state being loaded, copied out of it: main_restore_tramp runs after do_load has
+ * freed the state (the other threads' parts: albw_os_ss_load's caps / stacks). Kept until the next load (about 30 KB) */
+static MainHdr g_lmh;
+static uint8_t *g_lmain;
 
 uintptr_t albw_os_ss_canary(void);
 static void main_restore_tramp(void *p) {
     (void)p;
     albw_canary_set(albw_os_ss_canary());   /* the restored frames carry the saving run's canary */
-    memcpy((void *)g_lmh->sp, g_lmain, g_lmh->len);
-    albw_ctx_jump(&g_lmh->ctx, 1);
+    memcpy((void *)g_lmh.sp, g_lmain, g_lmh.len);
+    albw_ctx_jump(&g_lmh.ctx, 1);
 }
 
 static int read_state(int slot, SsBuf *b, char *why, size_t whylen, int *other_build) {
@@ -1095,31 +1096,33 @@ static int read_state(int slot, SsBuf *b, char *why, size_t whylen, int *other_b
 
 static void do_load(int slot) {
     char why[200];
-    free(g_lb.p);
-    memset(&g_lb, 0, sizeof g_lb);
+    SsBuf lb = {0}, *b = &lb;   /* the unpacked state, about 100 MB: freed on every way out (GitHub #163) */
     int other = 0;
-    if (read_state(slot, &g_lb, why, sizeof why, &other)) { note("Cannot load state %d: %s", slot + 1, why); return; }
+    if (read_state(slot, b, why, sizeof why, &other)) { note("Cannot load state %d: %s", slot + 1, why); return; }
     if (other) {   /* another build: rewrite it for this one (ss_convert.c) */
         SsLayout lay;
         ss_layout(&lay);
         SsRangeInfo *ri = ss_range_info();
-        int bad = !ri || ss_convert(&g_lb, &lay, ri, g_nranges, why, sizeof why);
+        int bad = !ri || ss_convert(b, &lay, ri, g_nranges, why, sizeof why);
         free(ri);
         if (bad) {
             note("Cannot load state %d: %s", slot + 1, why);
-            free(g_lb.p);
-            memset(&g_lb, 0, sizeof g_lb);
+            ss_buf_free(b);
             return;
         }
     }
-    SsBuf *b = &g_lb;
     /* 1. check every part before anything changes */
     size_t n;
 #define FAIL(...) do { snprintf(why, sizeof why, __VA_ARGS__); goto fail; } while (0)
     if (ss_get_u32(b) != TAG('M', 'A', 'I', 'N')) FAIL("damaged state");
-    g_lmh = ss_peek(b, sizeof(MainHdr));
-    if (!g_lmh || !(g_lmain = ss_peek(b, g_lmh->len))) FAIL("damaged state (main thread)");
-    if (g_lmh->base != g_main_base) FAIL("the main thread's stack differs (another build?)");
+    const MainHdr *lmh = ss_peek(b, sizeof *lmh);
+    const void *lmain = lmh ? ss_peek(b, lmh->len) : NULL;
+    if (!lmain) FAIL("damaged state (main thread)");
+    if (lmh->base != g_main_base) FAIL("the main thread's stack differs (another build?)");
+    free(g_lmain);
+    if (!(g_lmain = malloc(lmh->len ? lmh->len : 1))) FAIL("out of memory");
+    g_lmh = *lmh;
+    memcpy(g_lmain, lmain, lmh->len);
     const void *mtls = ss_get_section(b, TAG('M', 'T', 'L', 'S'), &n);
     if (!mtls || n != albw_os_ss_main_tls_size()) FAIL("damaged state (main thread)");
     if (ss_get_u32(b) != TAG('R', 'N', 'G', 'S') || ss_get_u32(b) != (uint32_t)g_nranges) FAIL("the saved data ranges differ");
@@ -1209,12 +1212,14 @@ static void do_load(int slot) {
     b->rd = os_at;
     albw_os_ss_load(b);   /* the other threads are back in their saved waits (still parked) */
     albw_os_ss_main_tls((void *)mtls, albw_os_ss_main_tls_size(), 1);
+    /* the state's last reader: every import above copied its part, albw_os_ss_load returned after each other
+       thread had restored itself (from its own copy) and parked again, and the main thread has its copy too */
+    ss_buf_free(b);
     if (plat_ss_loaded) plat_ss_loaded();
     albw_ctx_run_on(g_main_alt + MAIN_ALT, main_restore_tramp, NULL);   /* -> do_save's second return */
 fail:
     note("Cannot load state %d: %s", slot + 1, why);
-    free(g_lb.p);
-    memset(&g_lb, 0, sizeof g_lb);
+    ss_buf_free(b);
 #undef FAIL
 }
 
