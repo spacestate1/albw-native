@@ -1637,10 +1637,11 @@ void *func_0049BAF8(void *self) {
     return func_004A1520(self);
 }
 
+/* ALBW_THREAD_DTOR_BLOCK_BEGIN (test/thread_dtor_test.c) */
 extern uint32_t data_006F751C[];     /* sead::Thread vtable (secondary at +0x4C) */
 extern void * ALBW_GP data_00715430[];        /* sead::ThreadMgr instance */
 extern void func_0010F1F8(void *node);
-extern void func_0049BC44(void *self);
+extern void func_0049BC44(void *self, uint32_t front);
 extern void func_0058FA5C(void *p);  /* operator delete */
 extern void func_0058FA08(void *p);  /* operator delete[] */
 extern void func_0048C0C0(void *q);
@@ -1663,7 +1664,7 @@ void *func_0049C008(void *self) {
             }
             int32_t st = S32(self, 0x78);
             if (st == 1) {
-                func_0049BC44(self);
+                func_0049BC44(self, 0);   /* the quit message at the back of its queue (0049BC70) */
             } else if (st == 2 || st == 3) {
                 void *t = PTR(self, 0x7C);
                 result_check(albw_os_wait1(NNTHREAD_HANDLE(t), -1));
@@ -1682,6 +1683,7 @@ void *func_0049C008(void *self) {
     }
     return func_004A1520((uint8_t *)func_0048C144((uint8_t *)self + 0x1C) - 0x1C);
 }
+/* ALBW_THREAD_DTOR_BLOCK_END */
 
 /* USA 0049C004 (EU 0049BFDC)  alias entry of the same destructor (a `mov r0,r0` before it). */
 void *func_0049C004(void *self) { return func_0049C008(self); }

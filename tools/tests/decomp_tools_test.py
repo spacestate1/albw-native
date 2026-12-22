@@ -1180,7 +1180,7 @@ class PackedFieldTest(unittest.TestCase):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as d:
                 p = os.path.join(d, "t.c")
                 write(p, text)
-                r = subprocess.run([clang, "--target=" + target, "-std=gnu11", "-w", "-fsyntax-only", "-include",
+                r = subprocess.run([clang, "--target=" + target, "-std=gnu11", "-w", "-ffreestanding", "-nostdlibinc", "-fsyntax-only", "-include",
                                     os.path.join(ROOT, "native", "albw_native.h"), p], capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, r.stderr)
 
