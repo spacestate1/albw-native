@@ -212,6 +212,14 @@ class LogChecks(unittest.TestCase):
             probs = rg.check_log(GOOD_LOG + bad, self.route(), 0)
             self.assertTrue(probs, bad)
 
+    def test_ss_needs_a_state_another_process_can_load(self):
+        # Codex round 2, H3: a state "this run only" (no fixed addresses) is refused by a fresh process
+        # (savestate.c read_state), so ssfresh could not use it, but `save ss` made it the reference
+        r = rg.load_route('ss', ROOT)
+        log = GOOD_LOG.replace('lines=7001', 'lines=6400') + 'savestate: Loaded state 1\n'
+        self.assertEqual(rg.check_log(log + 'savestate: Saved state 1 (24 MB)\n', r, 0), [])
+        self.assertTrue(rg.check_log(log + 'savestate: Saved state 1 (24 MB) - this run only\n', r, 0))
+
     def test_interp_verify(self):
         # Codex review F11: an interp-verify-fail line passed, and with ALBW_INTERP_VERIFY set a failing (or
         # missing: verification never ran) verify-summary was not read
