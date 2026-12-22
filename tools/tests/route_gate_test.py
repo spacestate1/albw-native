@@ -3,6 +3,7 @@
 log checks, the save-state stress verdict, the isolated environment, the game-save compare and its CRC
 patcher. Standard library only; no ROM, no build, no game run (the real runs are WSL-only:
 tools/route_gate.sh check)."""
+import argparse
 import contextlib
 import hashlib
 import io
@@ -503,6 +504,22 @@ class StressVerdict(unittest.TestCase):
             self.assertIn('climbs', ''.join(self.verdict(self.log(lambda i: i * step))), step)
         self.assertIn('climbs', ''.join(self.verdict(self.log(lambda i: i // 3 * 0.13))))   # the heap grows in steps
         self.assertIn('grew', ''.join(self.verdict(self.log(lambda i: i * 0.6))))
+        # ... also when it starts from below the baseline
+        self.assertIn('climbs', ''.join(self.verdict(self.log(lambda i: 0 if i < 1 else i * 0.125 - 6))))
+
+    def test_a_file_closed_and_leaked(self):
+        self.assertIn('from judged save 20 on', ''.join(self.verdict(self.log(fds=lambda i: 7 if 5 <= i < 20 else 8))))
+        self.assertEqual(self.verdict(self.log(fds=lambda i: 8 if i < 5 else 7)), [])
+
+    def test_states_of_this_run_only(self):
+        log = self.log().replace('(24 MB)', '(24 MB) - this run only', 1)
+        self.assertIn('this run only', ''.join(self.verdict(log)))
+
+    def test_no_runs_is_no_pass(self):
+        for n in ('0', '-1', 'x'):
+            with self.assertRaises((argparse.ArgumentTypeError, ValueError)):
+                rg.positive(n)
+        self.assertEqual(rg.positive('2'), 2)
 
     def test_steps_of_clean_runs_pass(self):
         # seen in WSL: the same kB after every save, up to 5.5 MB more once in the frames after a load

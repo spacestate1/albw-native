@@ -478,7 +478,7 @@ in play, so the shortcut is unlikely to matter, but a death by damage was not tr
   during a save from one after it; it is gone). The route warms up with one save and one load, takes a baseline
   reading, then saves 31 times (a load before the last) with one reading each. The run fails when the log's
   save, load and `mem` lines are not the route's steps in order (slots included), when any reading is more than
-  `vm_growth_mb` over the lowest before it, when a quarter of the readings set a new high (a slow leak that stays under
+  `vm_growth_mb` over the lowest before it, when a quarter of the readings set a new high since the lowest (a slow leak that stays under
   the limit), or when one more file is open.
   - Seen (kB), a run without the warm-up: 1746988 before the first save, 1786792 after it, and exactly 1786792
     after each of the next 29. A load keeps the state it read until the next load, once: +101 MB (1890680).

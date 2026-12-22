@@ -506,14 +506,17 @@ def stress_steps(route):
 def stress_verdict(log, steps, state_files, limit_mb):
     """the log's save-state lines and `mem` readings against the route's steps. Every reading is taken by the
     game itself some frames after a save, when the save has freed its buffers, so all are alike: the first `mem`
-    (after the warm-up) is the baseline; none may be over the lowest reading before it by more than limit_mb, or show
-    one more open file than the baseline. A slow leak stays under the limit but keeps setting new highs: a quarter of the readings doing so
-    fails too (a clean run sets a few at most). -> (problems, the readings in one line)"""
+    (after the warm-up) is the baseline, and none may be over the lowest reading before it by more than limit_mb
+    or by one open file. A slow leak stays under the limit but keeps climbing: a quarter of the readings at a
+    new high since the lowest one fails too (a clean run has a few at most). -> (problems, the readings in one
+    line)"""
     probs, seen, mem = [], [], []
     for m in re.finditer(rf'^(?:savestate: (Saved|Loaded) state (\d+)|{MEM})', log, re.M):
         seen.append({'Saved': 'save ', 'Loaded': 'load ', None: 'mem'}[m[1]] + (m[2] or ''))
         if not m[1]:
             mem.append(tuple(map(int, m.groups()[2:])) if m[3] else None)
+    if re.search(r'^savestate: Saved state .*this run only', log, re.M):
+        probs.append('a state saved for this run only: no other process can load it')
     tmp = [f for f in state_files if '.tmp.' in f]
     if tmp:
         probs.append(f'temp files left in the state folder: {" ".join(tmp)}')
@@ -531,12 +534,18 @@ def stress_verdict(log, steps, state_files, limit_mb):
     if over:
         probs.append(f'address space grew {max(grown):.0f} MB (limit {limit_mb} MB), from judged save '
                      f'{over[0]} on: ' + ' '.join(f'{v:.0f}' for v in vm))
-    highs = sum(v > max(vm[:i]) for i, v in enumerate(vm) if i)
+    highs = low = 0   # readings at a new high since the lowest one
+    for i, v in enumerate(vm):
+        if v < vm[low]:
+            highs, low = 0, i
+        elif i and v > max(vm[low:i]):
+            highs += 1
     if highs >= max(2, len(vm) // 4) and not over:
         probs.append(f'address space climbs: {highs} new highs in {len(vm) - 1} saves: '
                      + ' '.join(f'{v:.1f}' for v in vm))
-    if max(fds) > fds[0]:
-        probs.append(f'open files grew from judged save {next(i for i, n in enumerate(fds) if n > fds[0])} on: '
+    more = next((i for i, n in enumerate(fds) if n > min(fds[:i + 1])), None)
+    if more is not None:
+        probs.append(f'open files grew from judged save {more} on: '
                      + ' '.join(map(str, fds)))
     return probs, (f' address space {vm[0]:.0f} MB, {max(grown):+.1f} MB at most over {len(vm) - 1} saves, '
                    f'+{(mem[-1][1] - mem[-1][0]) / 1024:.0f} MB more while saving (peak {mem[-1][1] / 1024:.0f} MB), '
@@ -1106,6 +1115,13 @@ def _latest_undecided(tree, name):
     return cands[-1] if cands else None
 
 
+def positive(text):
+    n = int(text)
+    if n < 1:   # 0 runs would pass
+        raise argparse.ArgumentTypeError('must be at least 1')
+    return n
+
+
 def main(argv=None, platform=None, environ=None):
     platform = platform or sys.platform
     environ = os.environ if environ is None else environ
@@ -1116,12 +1132,12 @@ def main(argv=None, platform=None, environ=None):
         if c == 'list':
             continue
         p.add_argument('routes', nargs='*')
-        p.add_argument('--runs', type=int, default=2)
+        p.add_argument('--runs', type=positive, default=2)
         p.add_argument('--bin')
         p.add_argument('--keep', action='store_true', help='(runs are always kept under build/route-gate/)')
         if c == 'check':
             p.add_argument('--variant')
-            p.add_argument('--pairs', type=int, default=1)
+            p.add_argument('--pairs', type=positive, default=1)
             p.add_argument('--strict-class', action='store_true')
         else:
             p.add_argument('--accept-class')
