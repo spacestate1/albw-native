@@ -427,6 +427,13 @@ uint32_t func_003E5AD8(void) { return RESULT_OK; }
 uint32_t func_003E5B08(uint32_t app_id) { return RESULT_OK; }
 uint32_t func_003E5B40(uint32_t app_id) { return RESULT_OK; }
 
+/* platform/menu.c (weak here: builds without the platform layer confirm at once) */
+__attribute__((weak)) int plat_name_entry(const char *initial, char *out, size_t n, unsigned max_len) {
+    (void)initial, (void)out, (void)n, (void)max_len;
+    return -1;
+}
+
+/* ALBW_SWKBD_ASK_BLOCK_BEGIN: the keyboard itself, to ALBW_SWKBD_ASK_BLOCK_END (sdk/test/swkbd_text_test.c) */
 /* USA 003E426C (EU 003E424C)  software keyboard: start the swkbd library applet (appId 0x401)
  * and wait for it (u8 *outHomeRequested, SwkbdConfig *cfg, void *sharedMem, u32 sharedMemSize,
  * ...4 more unused here) -> 1 if the keyboard ran, 0 if the configuration was rejected.
@@ -448,12 +455,6 @@ enum {
     SWKBD_SHARED_MEMORY_SIZE = 0x130, SWKBD_RESULT = 0x138, SWKBD_TEXT_OFFSET = 0x144,
     SWKBD_TEXT_LENGTH = 0x148,
 };
-
-/* platform/menu.c (weak here: builds without the platform layer confirm at once) */
-__attribute__((weak)) int plat_name_entry(const char *initial, char *out, size_t n, unsigned max_len) {
-    (void)initial, (void)out, (void)n, (void)max_len;
-    return -1;
-}
 
 static int32_t rd_i32(const uint8_t *p) { int32_t v; memcpy(&v, p, 4); return v; }
 static uint16_t rd_u16(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
@@ -499,6 +500,7 @@ uint32_t func_003E426C(uint8_t *out_home_requested, uint8_t *cfg, uint8_t *share
     fprintf(stderr, "services: software keyboard -> \"%s\"\n", text);
     return 1;
 }
+/* ALBW_SWKBD_ASK_BLOCK_END */
 
 /* Session 0x716780 (unidentified; the failure code C9405001 that USA 001093C0 checks belongs to
  * module 20 = CAM, so probably cam:u). Only used by the APT sleep path (001093AC/001093C0/

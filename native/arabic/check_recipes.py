@@ -91,8 +91,11 @@ def font_map(path, ops, pool=None):
     size, first, last, method, _, following, count = struct.unpack_from("<IHHHHIH", data, at + 4)
     assert all(known[at:at + size]), f"{path}: part of the font's character map is the ROM's"
     assert method == 2 and following == 0 and size >= 22 + 4 * count, path
-    chars = dict(struct.unpack_from("<HH", data, at + 22 + 4 * k) for k in range(count))
-    assert len(chars) == count and all(first <= c <= last for c in chars) and 0xFFFF not in chars.values(), path
+    pairs = [struct.unpack_from("<HH", data, at + 22 + 4 * k) for k in range(count)]
+    # the game finds a character by a binary search over these
+    assert all(a[0] < b[0] for a, b in zip(pairs, pairs[1:])), f"{path}: the font's character map is not in order"
+    chars = dict(pairs)
+    assert all(first <= c <= last for c in chars) and 0xFFFF not in chars.values(), path
     return chars
 
 

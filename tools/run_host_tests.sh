@@ -1115,6 +1115,7 @@ suite_linux_launch() {
 # --- 4b. Screen layout / layout.cfg (native/platform/layout.c & ui_layout.c) ---
 suite_layout() {
     python3 native/arabic/check_recipes.py || return 1
+    python3 native/arabic/test/check_recipes_test.py || return 1
     # the recipes' decoder (archive.c apply_ops), FROM_EU copies included, on made-up streams (PR #183 review F2)
     local m
     for m in "${ARCHES[@]}"; do
@@ -1155,7 +1156,10 @@ suite_layout() {
         # the software keyboard's text: the name box's UTF-8 <-> the game's UTF-16 (services.c ALBW_SWKBD_TEXT_BLOCK)
         sed -n '/ALBW_SWKBD_TEXT_BLOCK_BEGIN/,/ALBW_SWKBD_TEXT_BLOCK_END/p' native/sdk/services.c > "$TMP/swkbd_block.inc" || return 1
         grep -q 'static size_t put_utf16(' "$TMP/swkbd_block.inc" || return 1
-        clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -fno-strict-aliasing -I"$TMP" \
+        # ... and the keyboard itself, which asks for a name (plat_name_entry), not for plain text (plat_text_entry)
+        sed -n '/ALBW_SWKBD_ASK_BLOCK_BEGIN/,/ALBW_SWKBD_ASK_BLOCK_END/p' native/sdk/services.c > "$TMP/swkbd_ask_block.inc" || return 1
+        grep -q '^uint32_t func_003E426C(' "$TMP/swkbd_ask_block.inc" || return 1
+        clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -Wno-unused-parameter -fno-strict-aliasing -I"$TMP" \
             native/sdk/test/swkbd_text_test.c -o "$TMP/swkbd_text_test$m" || return 1
         "$TMP/swkbd_text_test$m" || return 1
         # sead::Thread::~Thread (os.c ALBW_THREAD_DTOR_BLOCK); 4-byte pointers only
