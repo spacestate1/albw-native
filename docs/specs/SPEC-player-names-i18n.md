@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **APPROVED (rev 4, 2026-12-20); rev 5 (2026-12-21) re-bases it on `master` after #182 and #183. Phase 1 can start; it is not implemented.** Phase 0 is done (section 6). Phase 1 ships before 1.0; Phase T comes right after it and does not block 1.0; Phase 2 waits until after 1.0 unless asked. No open decisions (section 10) |
+| Status | **APPROVED (rev 4, 2026-12-20); rev 5 (2026-12-21) re-bases it on `master` after #182 and #183. Phase 1 can start; it is not implemented.** Phase 0 is done (section 6). Phase 1 ships before 1.0; Phase T comes right after it and does not block 1.0; Phase 2 waits until after 1.0 unless asked. The owner's decisions are settled (section 10); one new question, a ROM that is already patched, is in section 9 |
 | Base | `origin/master` @ `980bdd74` |
 | Related | PR #182 (Arabic player names, `9c928765`), PR #183 (20 December Arabic translation, USA ROM, `6e54afc5`), PR #180 (Windows UTF-8 manifest), #169 / #176 (translation packs), [SPEC-android-translation-import.md](SPEC-android-translation-import.md), README "Language" |
 | Decision owner | Sean |
@@ -95,6 +95,10 @@ sees them all:
 | **STOCK** | Nothing mounted at `<R>/RegionBoot.szs` (no overlay; a Portuguese pack without it; a fallback that mounts nothing there) | Known exactly (section 6) |
 | **ARABIC** | It came from `translate_file` | Known exactly (2.3), the same for both ROMs |
 | **REPLACED** | It came from a host file (Chinese always; Portuguese or a plain override if they ship it) | Unknown: best effort |
+
+**Not seen by this: a ROM whose own RomFS already holds another font** (a dump with a fan translation patched in).
+Nothing is mounted, so it counts as STOCK. The port checks a ROM's product code, not its RomFS (`fs.c:1180-1203`).
+See section 9.
 
 ### 2.3 The Arabic font's character map *(verified on `980bdd74`: parsed from the committed recipes, no ROM)*
 
@@ -194,13 +198,14 @@ uint32_t name_compose(uint32_t base, uint32_t mark);  /* the precomposed letter,
 ```
 
 - **`name_chars.c` must be `#include`d by `platform.c`** before `menu.c` (2.4). Left out, its functions are undefined
-  at the link and `gen_stubs.py` turns them into fatal stubs.
+  at the link and `gen_stubs.py` turns them into fatal stubs, and the forbidden-stub check does not see them: it
+  matches `albw_*`, not `name_*`. The source check in 7.1 covers it.
 - The font query is named **`albw_name_font`**, not rev 4's `fs_name_font`: the `albw_` prefix puts it under the
   link's forbidden-stub check (`tools/link_checks.py`), and `platform.c` gives it a weak default next to
   `albw_rom_usa` (`platform.c:31`), as AGENTS.md section 1 asks.
-- **In `fs.c`:** `VromWalkCtx` and `vrom` each get an `int name_font` (0 = STOCK). `vrom_add` sets
-  `ctx->name_font = NAME_FONT_REPLACED` on success when `rel` is this ROM's `<R>/RegionBoot.szs`; `translate_file`
-  then raises it to `NAME_FONT_ARABIC`. `vrom_mount_locked` copies it into `vrom` with the other fields when it
+- **In `fs.c`:** `VromWalkCtx` and `vrom` each get an `int name_font` (0 = STOCK). `vrom_add` sets `ctx->name_font =
+  NAME_FONT_REPLACED` on success when `rel` is this ROM's `<R>/RegionBoot.szs`; `translate_file`, for that same path
+  only, then raises it to `NAME_FONT_ARABIC`. `vrom_mount_locked` copies it into `vrom` with the other fields when it
   commits the walk (`fs.c:1003-1010`). A failed walk's context is thrown away, so the fallback mount's answer stands
   and no reset is needed. Setting it in `vrom_add` rather than in its callers means a skipped file never counts and a
   future caller cannot be missed. Host-side state, not in save states, like the rest of `vrom`.
@@ -224,7 +229,7 @@ Tables (sorted, binary search):
 | REPLACED | ASCII_COMMON |
 | NONE (the settings search) | U+0020-007E, as on `master` |
 
-Non-letters the fonts share (`° · × ÷ – — ‘ ’ “ ” …` and arrows) stay out. Static tables, not a runtime CMAP read: STOCK
+Non-letters the stock fonts and the overlay share (`° · × ÷ – — ‘ ’ “ ” …` and arrows) stay out. Static tables, not a runtime CMAP read: STOCK
 and ARABIC are fixed and measured; a runtime read needs an unverified hook on the loaded font or a second large decode
 of `RegionBoot.szs` at mount, and helps only REPLACED (Phase 4).
 
@@ -329,14 +334,15 @@ Two independent parsers, run locally on the owner's EU and USA ROMs, agree. Phas
 ## 7. Phase 1 work list
 
 One PR, five commits, each of which builds and passes `bash tools/run_host_tests.sh`. Commits 2 to 4 are red-first:
-the new test is seen to fail before the code. The ROM is not needed.
+the new test is seen to fail before the code (not the `swkbd_text_test.c` cases, which pass on `master` already and
+only guard it). The ROM is not needed.
 
 | # | Commit | Files |
 |---|---|---|
 | 1 | `test(names)`: the fonts' code-point lists; the Arabic recipes' character map checked against its list | new `native/platform/test/data/messagefont_eu.txt`, `messagefont_us.txt` (Phase 0's `EU-` / `US-MessageFont.txt`, unchanged) and `messagefont_ar.txt` (294, from the recipes); `native/arabic/check_recipes.py` |
 | 2 | `feat(names)`: which characters a player name may hold, per font | new `native/platform/name_chars.h`, `name_chars.c`, `test/name_chars_test.c`; `tools/run_host_tests.sh` (`suite_layout`) |
 | 3 | `feat(names)`: the font source of the mounted RomFS | `native/sdk/fs.c`; `native/platform/platform.c` (weak `albw_name_font`); `native/sdk/test/files_lang_test.c` |
-| 4 | `feat(names)`: Name Entry takes the letters the game's font can draw | `native/platform/menu.c`; `platform.c` (`#include "name_chars.c"`); `native/sdk/services.c` (comments only); `test/name_entry_test.c`; `native/sdk/test/swkbd_text_test.c`; `tools/run_host_tests.sh` (`name_chars.c` on the `name_entry_test` line) |
+| 4 | `feat(names)`: Name Entry takes the letters the game's font can draw | `native/platform/menu.c`; `platform.c` (`#include "name_chars.c"`); `native/sdk/services.c` (comments only); `test/name_entry_test.c`; `native/sdk/test/swkbd_text_test.c`; `tools/run_host_tests.sh` (`name_chars.c` on the `name_entry_test` line; the wiring check) |
 | 5 | `docs`: accented player names | README "Language" (which letters each language takes; an accented letter Arabic or a replaced font lacks), `docs/testing/UI-BASELINE.md` (the "Name box" row), `STATUS.md`, this SPEC's Status |
 
 No change to `ui_layout.{c,h}`, `ui_draw.c`, `hooks.cpp`, `rtl_core.h`, the font atlases, `tools/link.sh`,
@@ -367,7 +373,11 @@ override needs its own path helper, since `path_in` uses the selected pack's fol
 without `RegionBoot.szs` -> STOCK, with it -> REPLACED; Chinese -> REPLACED, and from the other release's files
 (converted) too; a plain override with `RegionBoot.szs` -> REPLACED, without -> STOCK; Arabic -> ARABIC, also with an
 override folder holding one; through `vrom_init_locked`, a refused Chinese pack and refused Arabic -> STOCK, or
-REPLACED when the plain override folder has the file.
+REPLACED when the plain override folder has the file. The refusal must come **after** the font was added, or the case
+passes even when a failed walk leaks its flag. The walk reads `<R>/` before `<R>_English/`, so: a good
+`RegionBoot.szs` with a `BAD` `LanguageBoot.szs`, and an `arabic_archive` stand-in that refuses only
+`LanguageBoot.szs` (today's `refuse_arabic` refuses the font first). The STOCK cases alone pass with a function that
+returns 0; the REPLACED and ARABIC ones are the red ones.
 
 **Commit 4, `name_entry_test.c`:** `reset()` takes a font source. The existing "other languages" case (U+00EB refused)
 becomes the search's (NONE); the Arabic cases stay as they are. New:
@@ -376,11 +386,16 @@ becomes the search's (NONE); the Arabic cases stay as they are. New:
   letters fill the limit; the D-pad cycle from an accented last letter gives an allowed letter.
 - A refused first key (`@`, a lone U+0301, `ë` under ARABIC) leaves `Link` and leaves it fresh; the next allowed key
   replaces it.
-- ARABIC: "Zoë" gives `Zo`, and so does `e` + U+0308 after `Zo` give `Zoe` (the mark is dropped); "Ali علي" is taken
+- ARABIC: "Zoë" gives `Zo`; "Zo", `e`, U+0308 gives `Zoe` (the mark is dropped); "Hélène" and "Ali علي" are taken
   whole. REPLACED: "Zoé" gives `Zo`.
 - NONE: `@ % \` are taken, U+0301 is dropped.
 
-**Commit 4, `swkbd_text_test.c`:** "Hélène" and "Zoé علي" through `put_utf16` into 11 units, read back unchanged with
+**Commit 4, wiring** (`run_host_tests.sh`, `suite_layout`, like its `layout_language_next` check): no host test runs
+`platform.c` or `plat_name_entry`, so every test above passes with the feature unconnected. Check in the source that
+`plat_name_entry` passes `albw_name_font()`, that `plat_text_entry` passes `NAME_FONT_NONE`, and that `platform.c`
+includes `name_chars.c` before `menu.c`.
+
+**Commit 4, `swkbd_text_test.c`** (guards, green before the change)**:** "Hélène" and "Zoé علي" through `put_utf16` into 11 units, read back unchanged with
 `get_utf16` (N3). `"Zoë"`, mixed Arabic and Latin, and the 10-unit cut are there already.
 
 ### 7.2 Builds and gates
@@ -411,6 +426,7 @@ recipes. Phase T: about 100 more bytes and one pass over at most 10 units per na
 |---|---|---|
 | An unknown replacement font lacks ASCII, has a visible alternate glyph, or an out-of-range alternate index | M for fan fonts | REPLACED gets only ASCII_COMMON, documented as best effort (5.4) |
 | A pack ships `RegionBoot.szs` with the stock font (REPLACED by rule): accents refused needlessly. **The Portuguese pack's file list is still unverified**; no copy is on the development PC | M | Does not block Phase 1's code: check the pack before commit 5. If it ships the file, the README says Portuguese names are ASCII only, or take Phase 4 |
+| **Open: a ROM with a fan translation already patched in** has another font but counts as STOCK (2.2), so accents its font lacks are taken and draw as its alternate glyph | M | Not decided. Either document it as a limit, or count the font as REPLACED when the ROM's own `RegionBoot.szs` is not the known one (its size is in the Arabic recipes for both ROMs: `arabic_archive_size`; same-size changes need a checksum) |
 | A mount path that replaces the font is missed | L | The flag is set in `vrom_add`, which every mounted file passes; tests per path |
 | A future Arabic translation changes the font | L | `check_recipes.py` fails when the CMAP leaves its list |
 | Names the font cannot draw (the variable, save sets, Arabic saves) | L | Never rewritten; blanks; README; Phase T |
@@ -443,4 +459,7 @@ recipes. Phase T: about 100 more bytes and one pass over at most 10 units per na
   the counts redone from `master`'s recipes and atlas. Delivered work moved to 1.1. Design corrections, none touching a
   decision: `albw_name_font` in place of `fs_name_font`; the flag set in `vrom_add` with no reset; `name_chars.c`
   included by `platform.c`; `ne_is_arabic` leaves the edit block; the Arabic CMAP as a committed list; Phase 2 must
-  first separate the switch key from Arabic. Section 7 is new. Not yet reviewed by another model family.
+  first separate the switch key from Arabic. Section 7 is new.
+- rev 5 check (2026-12-21, a second Claude Opus session): counts re-derived from the lists, the recipes and the atlas,
+  all correct; line references correct. Added: the patched-ROM gap (2.2, 9), a refusal order that tests the fallback,
+  the wiring check, and which cases are not red-first. Not yet reviewed by another model family.
