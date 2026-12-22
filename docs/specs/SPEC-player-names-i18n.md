@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **APPROVED (rev 4, 2026-12-20); rev 5 (2026-12-21) re-bases it on `master` after #182 and #183. Phase 1 can start; it is not implemented.** Phase 0 is done (section 6). Phase 1 ships before 1.0; Phase T comes right after it and does not block 1.0; Phase 2 waits until after 1.0 unless asked. The owner's decisions are settled (section 10); one new question, a ROM that is already patched, is in section 9 |
+| Status | **APPROVED (rev 4, 2026-12-20); rev 5 (2026-12-21) re-bases it on `master` after #182 and #183; rev 6 (2026-12-21) takes in rev 5's review. Phase 1 can start; it is not implemented.** Phase 0 is done (section 6). Phase 1 ships before 1.0; Phase T comes right after it and does not block 1.0; Phase 2 waits until after 1.0 unless asked. The owner's decisions are settled (section 10) |
 | Base | `origin/master` @ `980bdd74` |
 | Related | PR #182 (Arabic player names, `9c928765`), PR #183 (20 December Arabic translation, USA ROM, `6e54afc5`), PR #180 (Windows UTF-8 manifest), #169 / #176 (translation packs), [SPEC-android-translation-import.md](SPEC-android-translation-import.md), README "Language" |
 | Decision owner | Sean |
@@ -98,7 +98,7 @@ sees them all:
 
 **Not seen by this: a ROM whose own RomFS already holds another font** (a dump with a fan translation patched in).
 Nothing is mounted, so it counts as STOCK. The port checks a ROM's product code, not its RomFS (`fs.c:1180-1203`).
-See section 9.
+Decided: a known limit, documented, with no detection (section 10).
 
 ### 2.3 The Arabic font's character map *(verified on `980bdd74`: parsed from the committed recipes, no ROM)*
 
@@ -209,6 +209,10 @@ uint32_t name_compose(uint32_t base, uint32_t mark);  /* the precomposed letter,
   commits the walk (`fs.c:1003-1010`). A failed walk's context is thrown away, so the fallback mount's answer stands
   and no reset is needed. Setting it in `vrom_add` rather than in its callers means a skipped file never counts and a
   future caller cannot be missed. Host-side state, not in save states, like the rest of `vrom`.
+- **`albw_name_font()` is written exactly like `albw_rom_usa()`:** take `fs_lock`, `rom_open_locked()`, read
+  `vrom.name_font`, unlock. `rom.ready` becomes 1 *before* `vrom_init_locked` mounts, so a read without the lock can
+  see STOCK while Arabic or a pack is still being mounted. `plat_name_entry` calls it before `ne_open` takes any lock,
+  so no two locks are held at once; the box's drawing and events use the stored `g_ne_font`, never the accessor.
 
 Tables (sorted, binary search):
 
@@ -237,13 +241,21 @@ or a second large decode of `RegionBoot.szs` at mount, and helps only REPLACED (
 
 - `ne_open` takes the font source: `plat_name_entry` passes `albw_name_font()`, `plat_text_entry` passes
   `NAME_FONT_NONE`. A new `g_ne_font` holds it; `g_ne_arabic_ok` stays as `font == NAME_FONT_ARABIC` (equal to
-  `albw_arabic` after the mount), so the page, legend, note and layout code of #182 does not change. The "name entry:
-  open" log line names the source.
+  `albw_arabic` after the mount), so the page, legend, note and layout code of #182 does not change. The test is
+  `== NAME_FONT_ARABIC`, never "not zero": NONE is -1 and REPLACED is 2. The "name entry: open" log line names the
+  source.
+- **The handoff to the thread that draws:** `ne_open` (a game thread) fills the editor's globals, then asks through
+  `g_ne_state`; `ne_service` reads that state without the mutex. `volatile` does not order the globals behind it on
+  ARM, so the request is a release store and `ne_service`'s test an acquire load. It does not take `g_ne_mu` there:
+  that would lock a mutex the opener may still be creating, once a frame. The way back stays under the mutex.
 - **`ne_add` validates first:** a refused character returns before `g_ne_fresh` clears the text.
-- **Combining marks:** U+0300, 0301, 0302, 0303, 0308, 030A and 0327. When the text's last letter plus the mark
-  composes (`name_compose`: 48 pairs, every LATIN_STOCK letter but `ß æ ð ø Œ œ`) to a letter the rule allows, the last
-  letter is replaced; any other mark is dropped. A mark on the still fresh `"Link"` is dropped and leaves it fresh.
-  Composing works at the 10-letter limit (it replaces). It works whether base and mark come in one event or two. The
+- **Combining marks:** U+0300, 0301, 0302, 0303, 0308, 030A and 0327. A mark composes only with **the letter that the
+  input directly before it appended** (`g_ne_base`), when the two compose (`name_compose`: 48 pairs, every LATIN_STOCK
+  letter but `ß æ ð ø Œ œ`) to a letter the rule allows: that letter is replaced. Any other mark is dropped. "The text's
+  last letter" is not enough: in a full `123456789a`, `e` + U+0301 has its `e` refused, and the mark would turn the `a`
+  into `á`. So a refused character, a letter past the limit, Delete, the D-pad cycle, a page switch, a mark (used or
+  dropped) and opening the box all clear `g_ne_base`. A mark on the still fresh `"Link"` is dropped and leaves it fresh.
+  Composing works at the 10-letter limit (it replaces), and whether base and mark come in one event or two. The
   settings search does no composition.
 - The existing two-byte append covers every allowed code point (all < U+0800), and each is one UTF-16 unit.
 - `ne_is_arabic` moves out of the `ALBW_NE_EDIT_BLOCK`: once `ne_add` uses the rule, only `ne_has_arabic` (outside the
@@ -262,6 +274,10 @@ or a second large decode of `RegionBoot.szs` at mount, and helps only REPLACED (
   the name. An all-Arabic name under English shows as an empty name. Phase T fixes that case.
 - Into REPLACED the save is safe too, but the drawing is **not guaranteed**: the font's alternate glyph is unknown and
   its index is not bounds-checked (2.1). A font that fails here already fails in the game's own dialogue.
+- **Save states and plain overrides (known limit):** a save state holds the font that was in memory when it was made,
+  and nothing records a plain RomFS override (only a translation pack's files are, `vrom_files_mix`). A state loaded
+  after `RegionBoot.szs` was added to or removed from the override folder can therefore draw with the other font than
+  the flag says. After changing overrides, start the game fresh and load a regular save. README, "RomFS overrides".
 - #182 ships the documentation: the README sentence and the note in the Arabic name box. Phase T rewords both.
 - Rejected: font fallback in the engine (N2); one character set for all languages (removes Arabic names);
   substituting "Link" for a name the font cannot show (hides the player's name).
@@ -341,9 +357,9 @@ only guard it). The ROM is not needed.
 |---|---|---|
 | 1 | `test(names)`: the fonts' code-point lists; the Arabic recipes' character map checked against its list | new `native/platform/test/data/messagefont_eu.txt`, `messagefont_us.txt` (Phase 0's `EU-` / `US-MessageFont.txt`, unchanged) and `messagefont_ar.txt` (294, from the recipes); `native/arabic/check_recipes.py` |
 | 2 | `feat(names)`: which characters a player name may hold, per font | new `native/platform/name_chars.h`, `name_chars.c`, `test/name_chars_test.c`; `tools/run_host_tests.sh` (`suite_layout`) |
-| 3 | `feat(names)`: the font source of the mounted RomFS | `native/sdk/fs.c`; `native/platform/platform.c` (weak `albw_name_font`); `native/sdk/test/files_lang_test.c` |
-| 4 | `feat(names)`: Name Entry takes the letters the game's font can draw | `native/platform/menu.c`; `platform.c` (`#include "name_chars.c"`); `native/sdk/services.c` (comments only); `test/name_entry_test.c`; `native/sdk/test/swkbd_text_test.c`; `tools/run_host_tests.sh` (`name_chars.c` on the `name_entry_test` line; the wiring check) |
-| 5 | `docs`: accented player names | README "Language" (which letters each language takes; an accented letter Arabic or a replaced font lacks), `docs/testing/UI-BASELINE.md` (the "Name box" row), `STATUS.md`, this SPEC's Status |
+| 3 | `feat(names)`: the font source of the mounted RomFS | `native/sdk/fs.c`; `native/platform/platform.c` (weak `albw_name_font`); `native/sdk/test/files_lang_test.c`; `tools/run_host_tests.sh` (its `-lpthread`) |
+| 4 | `feat(names)`: Name Entry takes the letters the game's font can draw | `native/platform/menu.c`; `platform.c` (`#include "name_chars.c"`); `native/sdk/services.c` (comments only); `test/name_entry_test.c`, new `test/name_open_test.c`; `native/sdk/test/swkbd_text_test.c`; `tools/run_host_tests.sh` |
+| 5 | `docs`: accented player names | README "Language" (which letters each language takes; an accented letter Arabic or a replaced font lacks; a ROM with a translation patched in) and "RomFS overrides" (5.4's save-state limit), `docs/testing/UI-BASELINE.md` (the "Name box" row), `STATUS.md`, this SPEC's Status |
 
 No change to `ui_layout.{c,h}`, `ui_draw.c`, `hooks.cpp`, `rtl_core.h`, the font atlases, `tools/link.sh`,
 `tools/arm64/link.py` or the save-state code. A diff there means the work left its scope.
@@ -377,7 +393,10 @@ REPLACED when the plain override folder has the file. The refusal must come **af
 passes even when a failed walk leaks its flag. The walk reads `<R>/` before `<R>_English/`, so: a good
 `RegionBoot.szs` with a `BAD` `LanguageBoot.szs`, and an `arabic_archive` stand-in that refuses only
 `LanguageBoot.szs` (today's `refuse_arabic` refuses the font first). The STOCK cases alone pass with a function that
-returns 0; the REPLACED and ARABIC ones are the red ones.
+returns 0; the REPLACED and ARABIC ones are the red ones. The cases ask the real `albw_name_font`, so the made-up ROM is
+marked ready (`make_romfs` sets only its descriptor, sizes and region; without that the accessor opens a real ROM).
+One more case holds `fs_lock` with the ROM ready and nothing mounted yet: a second thread's `albw_name_font` must wait
+and return the font committed before the unlock.
 
 **Commit 4, `name_entry_test.c`:** `reset()` takes a font source. The existing "other languages" case (U+00EB refused)
 becomes the search's (NONE); the Arabic cases stay as they are. New:
@@ -389,11 +408,20 @@ becomes the search's (NONE); the Arabic cases stay as they are. New:
 - ARABIC: "Zoë" gives `Zo`; "Zo", `e`, U+0308 gives `Zoe` (the mark is dropped); "Hélène" and "Ali علي" are taken
   whole. REPLACED: "Zoé" gives `Zo`.
 - NONE: `@ % \` are taken, U+0301 is dropped.
+- A mark only touches the letter typed directly before it: `123456789a`, then `e` + U+0301, stays; so does `a`, a refused
+  character, U+0301; the same after Delete, a cycle and a page switch. Each also with the base and the mark in separate
+  events.
 
-**Commit 4, wiring** (`run_host_tests.sh`, `suite_layout`, like its `layout_language_next` check): no host test compiles the
-whole `platform.c` or `plat_name_entry`, so every test above passes with the feature unconnected. Check in the source that
-`plat_name_entry` passes `albw_name_font()`, that `plat_text_entry` passes `NAME_FONT_NONE`, and that `platform.c`
-includes `name_chars.c` before `menu.c`.
+**Commit 4, wiring:** no host test compiles the whole `platform.c`, so every test above passes with the feature
+unconnected, or with the Arabic page open for NONE or REPLACED.
+
+- New `name_open_test.c` compiles the real opening code (`ne_service`, `ne_open`, `plat_text_entry`, `plat_name_entry`:
+  menu.c `ALBW_NE_OPEN_BLOCK`) with the edit block and `name_chars.c`; the window, the drawing loop and
+  `albw_name_font` are stand-ins. For STOCK, ARABIC and REPLACED through `plat_name_entry`, and NONE through
+  `plat_text_entry` (whatever font is mounted): the page the box opens on, whether the switch key works, and which of
+  `é`, `ب` and `@` are taken. Both ways in: on the drawing thread, and asked from another thread. Where the host has
+  clang's ThreadSanitizer (64-bit), it also runs under it: the handoff is red with the `volatile` state.
+- `run_host_tests.sh`: `platform.c` includes `name_chars.c` before `menu.c`.
 
 **Commit 4, `swkbd_text_test.c`** (guards, green before the change)**:** "Hélène" and "Zoé علي" through `put_utf16`
 into 11 units, read back unchanged with `get_utf16` (N3). `"Zoë"`, mixed Arabic and Latin, and the 10-unit cut are
@@ -426,15 +454,15 @@ recipes. Phase T: about 100 more bytes and one pass over at most 10 units per na
 | Risk | Likelihood | Mitigation |
 |---|---|---|
 | An unknown replacement font lacks ASCII, has a visible alternate glyph, or an out-of-range alternate index | M for fan fonts | REPLACED gets only ASCII_COMMON, documented as best effort (5.4) |
-| A pack ships `RegionBoot.szs` with the stock font (REPLACED by rule): accents refused needlessly. **The Portuguese pack's file list is still unverified**; no copy is on the development PC | M | Does not block Phase 1's code: check the pack before commit 5. If it ships the file, the README says Portuguese names are ASCII only, or take Phase 4 |
-| **Open: a ROM with a fan translation already patched in** has another font but counts as STOCK (2.2), so accents its font lacks are taken and draw as its alternate glyph | M | Not decided. Either document it as a limit, or count the font as REPLACED when the ROM's own `RegionBoot.szs` is not the known one (its size is in the Arabic recipes for both ROMs: `arabic_archive_size`; same-size changes need a checksum) |
+| A pack ships `RegionBoot.szs` with the stock font (REPLACED by rule): accents refused needlessly. **The Portuguese pack's file list is still unverified**; no copy is on the development PC | M | The README's wording is true either way: accents with the game's own font, plain letters when the added files bring their own `RegionBoot.szs` |
+| A ROM with a fan translation already patched in has another font but counts as STOCK (2.2), so accents its font lacks are taken and draw as its alternate glyph | M | Decided: a documented limit, no detection (section 10). README: unsupported accents may show as blanks or another sign |
 | A mount path that replaces the font is missed | L | The flag is set in `vrom_add`, which every mounted file passes; tests per path |
 | A future Arabic translation changes the font | L | `check_recipes.py` fails when the CMAP leaves its list |
 | Names the font cannot draw (the variable, save sets, Arabic saves) | L | Never rewritten; blanks; README; Phase T |
 | Phase T changes text that is not a name, or the StreetPass record | L | Name-scoped hooks at display callers only; byte-identity tests (5.5) |
 | T0 finds a display path with no name-scoped hook | M | That path stays blank, documented; the owner decides (5.5) |
 
-## 10. Decisions (all settled by Sean; none open)
+## 10. Decisions (settled by Sean; D7 with the rev 5 review; none open)
 
 - Switch policy: blanks, README and box note now, Phase T later. `ALBW_PLAYER_NAME` takes any UTF-8. Phases 0 + 1
   before 1.0, Phase 2 after unless asked. REPLACED fonts get best-effort ASCII (no Chinese letters).
@@ -442,6 +470,7 @@ recipes. Phase T: about 100 more bytes and one pass over at most 10 units per na
   blocked it.
 - **D4. Upper-case `Ã Õ`: left out**, no atlas change (N10). Portuguese names use lower-case `ã õ`, which STOCK allows.
 - **D6. Phase T: right after Phase 1, not blocking 1.0.**
+- **D7. A ROM file that is already patched: a known limit**, documented; its font counts as STOCK and is not detected.
 
 ## 11. Is it worth doing?
 
@@ -463,4 +492,8 @@ recipes. Phase T: about 100 more bytes and one pass over at most 10 units per na
   first separate the switch key from Arabic. Section 7 is new.
 - rev 5 check (2026-12-21, a second Claude Opus session): counts re-derived from the lists, the recipes and the atlas,
   all correct; line references correct. Added: the patched-ROM gap (2.2, 9), a refusal order that tests the fallback,
-  the wiring check, and which cases are not red-first. Not yet reviewed by another model family.
+  the wiring check, and which cases are not red-first.
+- rev 6 (2026-12-21, Claude Opus): rev 5 reviewed by Codex GPT-6.3 Astra (medium), APPROVE-WITH-CHANGES; all four findings
+  checked against the source and adopted. F1 (High): a mark composes only with the letter typed directly before it
+  (5.3). F2: the accessor under `fs_lock`, release / acquire for the box's handoff (5.2, 5.3). F3: the opening code is
+  run by a test for all four sources (7.1). F4: save states and plain overrides (5.4). D7 added.
