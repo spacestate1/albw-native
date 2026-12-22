@@ -2036,6 +2036,8 @@ static MENU_NOINLINE void menu_touch_click_norm(float nx, float ny, int is_secon
 
 /* ------------------------------------------------------------------ Event Handling */
 /* ------------------------------------------------------------------ Settings search & hold-to-toggle */
+/* ALBW_MENU_EVENT_BLOCK_BEGIN: the menu's events, to ALBW_MENU_EVENT_BLOCK_END, and the loop that takes them
+ * (menu_run, below): platform/test/name_event_test.c runs Name Entry inside it */
 static MENU_NOINLINE void menu_search_open(int on) {
     g_search_on = on;
     g_search_q[0] = 0;
@@ -2065,8 +2067,9 @@ static MENU_NOINLINE void menu_search_pad(void) {
      * controller's removal too) do not pass menu_event: a prompt armed for a controller unplugged there would
      * otherwise survive a cancelled search */
     menu_disarm_confirm();
-    int ok = plat_text_entry(g_search_on ? g_search_q : "", q, sizeof q, 24) == 1;
-    if (g_quit_req) {   /* a window closed during Name Entry (ne_event ate the event): leave the menu too */
+    /* no box once the window is closed: menu_run still hands over the rest of that poll's events */
+    int ok = !g_quit_req && plat_text_entry(g_search_on ? g_search_q : "", q, sizeof q, 24) == 1;
+    if (g_quit_req) {   /* a window closed before or during Name Entry (ne_event ate the event): leave the menu too */
         g_menu_open = 0;
         return;
     }
@@ -2532,6 +2535,7 @@ static MENU_NOINLINE void menu_event(const SDL_Event *e) {
         return;
     }
 }
+/* ALBW_MENU_EVENT_BLOCK_END */
 
 /* ------------------------------------------------------------------ Workspace Rendering */
 /* PR #152 D1: the controller legends name the buttons that really confirm, cancel, reset and do the
@@ -2888,6 +2892,7 @@ static MENU_NOINLINE void menu_draw(int ww, int wh) {
     plat_qol_menu_drawn(g_menu_wl.m.fb_w, g_menu_wl.m.fb_h);   /* ALBW_QOL_SCRIPT (debug) */
 }
 
+/* ALBW_MENU_EVENT_BLOCK_BEGIN (the loop) */
 /* menu_run is inlined into plat_end_frame (a fixed stack frame): its entry / exit work stays out of line */
 static MENU_NOINLINE void menu_run_begin(void) {
 #ifdef ALBW_ANDROID
@@ -2960,6 +2965,7 @@ static void menu_run(void) {
     plat_rumble_pause_set(RMB_PAUSE_MENU, 0);
     pace_restart();
 }
+/* ALBW_MENU_EVENT_BLOCK_END */
 
 /* ------------------------------------------------------------------ Standalone Banner / Hint / Zoom Pills */
 /* Authentic floating ALBW title prompt matched to the 3DS bottom-screen styling
@@ -3296,10 +3302,21 @@ static MENU_NOINLINE void ne_hit_tap(float mx, float my) {
     if (ne_in_rect(g_ne_layout.cancel_btn, mx, my)) { ne_finish(0); return; }
 }
 
+/* ne_run hands over every event of the poll that brought the answer too, so that none of them acts on the menu the box
+ * was opened from (Return after Escape would press its selected row). They keep the books, but the first answer stands. */
 static MENU_NOINLINE void ne_event(const SDL_Event *e) {
     SDL_Window *tw = menu_window();
     float pd = SDL_GetWindowPixelDensity(tw);
     plat_qol_event(e);   /* background mute and cursor auto-hide while Name Entry is up, as in menu_event */
+    if (!g_ne_open) {   /* answered */
+        switch (e->type) {
+        case SDL_EVENT_QUIT: case SDL_EVENT_WINDOW_CLOSE_REQUESTED: g_quit_req = 1; return;
+        case SDL_EVENT_GAMEPAD_BUTTON_DOWN: input_handle_event(e); return;
+        case SDL_EVENT_FINGER_DOWN: g_ui_touch_seen = 1; return;
+        case SDL_EVENT_TEXT_INPUT: case SDL_EVENT_KEY_DOWN: case SDL_EVENT_MOUSE_BUTTON_DOWN: return;
+        default: break;
+        }
+    }
     switch (e->type) {
     case SDL_EVENT_QUIT:
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -3501,7 +3518,7 @@ static void ne_run(void) {
     g_ne_open = 1;
     while (g_ne_open) {
         SDL_Event e;
-        while (g_ne_open && SDL_PollEvent(&e)) ne_event(&e);   /* the first answer stands: the rest stays queued */
+        while (SDL_PollEvent(&e)) ne_event(&e);   /* all of them, after the answer too (see ne_event) */
         if (!g_ne_open) break;
         if (!g_separate) {
             plat_layout_update();
@@ -3524,7 +3541,6 @@ static void ne_run(void) {
         pace_to(plat_ticks_ns(), 100);
     }
     SDL_StopTextInput(tw);
-    SDL_FlushEvent(SDL_EVENT_TEXT_INPUT);   /* typed after the answer: the settings search would add it to its query */
     input_require_fresh_press();   /* L3 held through Name Entry (it ignores L3): no pause menu after OK */
     plat_rumble_pause_set(RMB_PAUSE_NE, 0);
     pace_restart();

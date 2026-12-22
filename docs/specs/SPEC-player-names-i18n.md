@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **APPROVED (rev 4, 2026-12-20); rev 5 (2026-12-21) re-bases it on `master` after #182 and #183; rev 6 (2026-12-21) takes in rev 5's review; rev 7 (2026-12-22) the review of the code. Phase 1 is implemented; the owner's checks of 7.3 are open.** Phase 0 is done (section 6). Phase 1 ships before 1.0; Phase T comes right after it and does not block 1.0; Phase 2 waits until after 1.0 unless asked. The owner's decisions are settled (section 10) |
+| Status | **APPROVED (rev 4, 2026-12-20); rev 5 (2026-12-21) re-bases it on `master` after #182 and #183; rev 6 (2026-12-21) takes in rev 5's review; rev 7 (2026-12-22) the review of the code; rev 8 (2026-12-22) that review's second round. Phase 1 is implemented; the owner's checks of 7.3 are open.** Phase 0 is done (section 6). Phase 1 ships before 1.0; Phase T comes right after it and does not block 1.0; Phase 2 waits until after 1.0 unless asked. The owner's decisions are settled (section 10) |
 | Base | `origin/master` @ `980bdd74` |
 | Related | PR #182 (Arabic player names, `9c928765`), PR #183 (20 December Arabic translation, USA ROM, `6e54afc5`), PR #180 (Windows UTF-8 manifest), #169 / #176 (translation packs), [SPEC-android-translation-import.md](SPEC-android-translation-import.md), README "Language" |
 | Decision owner | Sean |
@@ -252,11 +252,14 @@ or a second large decode of `RegionBoot.szs` at mount, and helps only REPLACED (
   (`func_0019AAFC`, only from `func_0032274C`), and it runs on the thread that draws (seen in a real run), which opens
   the box directly. The tests cover the request path all the same. `ne_service` does not take the mutex to look: that
   would be a lock per frame.
-- **The first answer stands:** the box takes no more events once it is confirmed or cancelled, also within one frame.
-  The rest stays in SDL's queue for the game or the Esc menu (a closed window and keys let go must reach them), except
-  text, which is dropped: the settings search would add it to the query just confirmed. Known limit (Android): SDL sends
-  a commit's keys before its text, so a keyboard that commits new letters and a newline **in one go** (a pasted
-  `Zoé\n`) confirms the box without them; Enter as its own commit, the usual case, is fine.
+- **The first answer stands:** once the box is confirmed or cancelled, the rest of that poll's events changes neither
+  the name nor the answer. The box still takes them all, as on `master`: the settings search opens it inside the Esc
+  menu's own poll loop, so a Return left in the queue after Escape would press the menu's selected row ("Save state"
+  overwrites a state). They only keep the books: input.c hears of keys let go and of controllers, a moved window is
+  noted, and a closed window still quits, without changing the answer. `menu_search_pad` opens no box once the window is
+  closed. Known limit (Android): SDL sends a commit's keys before its text, so a keyboard that commits new letters and
+  a newline **in one go** (a pasted `Zoé\n`) confirms the box without them; Enter as its own commit, the usual case, is
+  fine.
 - **Broken UTF-8 is a refused character** (`ne_type`; `ui_utf8_next`, which gives `?` for it, stays as it is). SDL 3.4.20
   hands on Android's `commitText` as `GetStringUTFChars` gives it. JNI specifies modified UTF-8 there (an emoji as two
   surrogates of three bytes each), but Android's own runtime writes a proper pair as normal four-byte UTF-8 (AOSP
@@ -442,7 +445,9 @@ unconnected, or with the Arabic page open for NONE or REPLACED.
   clang or gcc has ThreadSanitizer (64-bit), it also runs under it: the handoff is red with the `volatile` state.
   It also opens the search while a request waits and before its answer is taken, and has two threads ask in turn.
 - `name_event_test.c` runs `ne_event` and the box's loop (`ALBW_NE_EVENT_BLOCK`) on scripted events: the text event
-  reaches the name, the first answer stands, what is left in the queue.
+  reaches the name, the first answer stands, the bookkeeping goes on after it. It also runs the box inside the real menu
+  (`ALBW_MENU_EVENT_BLOCK`: `menu_search_pad`, `menu_event`, `menu_run`) with "Save state" selected: Escape + Return and
+  Back + South in one poll save nothing, and a closed window + Back opens no second box.
 - `run_host_tests.sh`: `platform.c` includes `name_chars.c` before `menu.c`.
 
 **Commit 4, `swkbd_text_test.c`** (guards, green before the change)**:** "Hélène" and "Zoé علي" through `put_utf16`
@@ -524,3 +529,6 @@ recipes. Phase T: about 100 more bytes and one pass over at most 10 units per na
   (5.3, 5.7, 7.1). F1: events after the answer. F2: broken UTF-8. F3: the order of the Arabic CMAP. F4: the search's
   kept query is intended, and touch opens its editor too (2.4). F5: a request owns its data. Two gaps closed: the text
   event, and which box the software keyboard asks.
+- rev 8 (2026-12-22, Claude Opus): the second round on the code, by the other model family: two regressions of F1's first
+  fix, which stopped polling at the answer and left the rest queued. Both adopted, red-first (5.3, 7.1). N1 (medium):
+  Escape + Return in one poll pressed the menu's selected row. N2 (low): a closed window + Back opened the box again.
