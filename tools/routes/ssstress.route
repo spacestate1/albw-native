@@ -4,9 +4,9 @@
 # about 100 MB, until the next load), and the baseline `mem`. Then 31 saves, a load before the last one, each
 # with a `mem` some frames later: the save has freed its buffers by then, so every reading is like the first.
 # Fails on a missing, failed or refused save, a step out of order, a temp file left behind, more address space
-# than vm_growth_mb over the baseline (or a slow climb below it), or one more open file. The limit: clean runs
-# read the same kB after every save and up to 6 MB more once in the frames after a load, and the smallest thing
-# a save could leave behind whole is the 24 MB packed state. Linux i386 does not model 32-bit Windows
+# than vm_growth_mb over the lowest reading before (or a slow climb below it), or one more open file. The limit: clean runs
+# read the same kB after every save and up to 6 MB more once in the frames after a load, and each of the
+# two big buffers of a save is about 100 MB. Linux i386 does not model 32-bit Windows
 # address-space fragmentation: a pass here does not clear #163; the printed ALBW_PRESS / ALBW_ROUTE replay it by
 # hand on Windows ("mem unavailable" there).
 desc=31 save states to one slot, a load before the last (#163)

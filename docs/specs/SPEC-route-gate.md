@@ -478,14 +478,14 @@ in play, so the shortcut is unlikely to matter, but a death by damage was not tr
   during a save from one after it; it is gone). The route warms up with one save and one load, takes a baseline
   reading, then saves 31 times (a load before the last) with one reading each. The run fails when the log's
   save, load and `mem` lines are not the route's steps in order (slots included), when any reading is more than
-  `vm_growth_mb` over the baseline, when a quarter of the readings set a new high (a slow leak that stays under
+  `vm_growth_mb` over the lowest before it, when a quarter of the readings set a new high (a slow leak that stays under
   the limit), or when one more file is open.
   - Seen (kB), a run without the warm-up: 1746988 before the first save, 1786792 after it, and exactly 1786792
     after each of the next 29. A load keeps the state it read until the next load, once: +101 MB (1890680).
     Later loads and the frames after them add 0 to 6 MB. The route itself: 1899132 at the baseline and after
     each of 30 saves, 1905060 after the second load and the last save (+5.8 MB); 8 open files throughout.
-  - The limit is 16 MB: above the 6 MB a clean run can add after a load, below the 24 MB packed state, the
-    smallest buffer a save could leave behind whole. A leak that starts at any of the 31 saves is seen, also
+  - The limit is 16 MB: above the 6 MB a clean run can add after a load, far below the two big buffers
+    of a save (about 100 MB each). A leak that starts at any of the 31 saves is seen, also
     at the last. Not seen: one that stays under 16 MB in total and grows at fewer than 8 of the saves.
     A build with a deliberate leak (one compression buffer kept at the 11th judged save, one file at the 21st)
     fails: "address space grew 106 MB (limit 16 MB), from judged save 11 on", "open files grew from judged

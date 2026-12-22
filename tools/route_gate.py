@@ -506,8 +506,8 @@ def stress_steps(route):
 def stress_verdict(log, steps, state_files, limit_mb):
     """the log's save-state lines and `mem` readings against the route's steps. Every reading is taken by the
     game itself some frames after a save, when the save has freed its buffers, so all are alike: the first `mem`
-    (after the warm-up) is the baseline, and no later one may be over it by more than limit_mb or show one more
-    open file. A slow leak stays under the limit but keeps setting new highs: a quarter of the readings doing so
+    (after the warm-up) is the baseline; none may be over the lowest reading before it by more than limit_mb, or show
+    one more open file than the baseline. A slow leak stays under the limit but keeps setting new highs: a quarter of the readings doing so
     fails too (a clean run sets a few at most). -> (problems, the readings in one line)"""
     probs, seen, mem = [], [], []
     for m in re.finditer(rf'^(?:savestate: (Saved|Loaded) state (\d+)|{MEM})', log, re.M):
@@ -526,9 +526,10 @@ def stress_verdict(log, steps, state_files, limit_mb):
                      f'step {i + 1} of {len(steps)}: the log has {at(seen)}, the route {at(steps)}')
         return probs + ['growth not judged'], ''
     vm, fds = [m[0] / 1024 for m in mem], [m[2] for m in mem]
-    over = [i for i, v in enumerate(vm) if v - vm[0] > limit_mb]
+    grown = [v - min(vm[:i + 1]) for i, v in enumerate(vm)]   # over the lowest so far: a drop hides no later leak
+    over = [i for i, g in enumerate(grown) if g > limit_mb]
     if over:
-        probs.append(f'address space grew {max(vm) - vm[0]:.0f} MB (limit {limit_mb} MB), from judged save '
+        probs.append(f'address space grew {max(grown):.0f} MB (limit {limit_mb} MB), from judged save '
                      f'{over[0]} on: ' + ' '.join(f'{v:.0f}' for v in vm))
     highs = sum(v > max(vm[:i]) for i, v in enumerate(vm) if i)
     if highs >= max(2, len(vm) // 4) and not over:
@@ -537,7 +538,7 @@ def stress_verdict(log, steps, state_files, limit_mb):
     if max(fds) > fds[0]:
         probs.append(f'open files grew from judged save {next(i for i, n in enumerate(fds) if n > fds[0])} on: '
                      + ' '.join(map(str, fds)))
-    return probs, (f' address space {vm[0]:.0f} MB, {max(vm) - vm[0]:+.1f} MB at most over {len(vm) - 1} saves, '
+    return probs, (f' address space {vm[0]:.0f} MB, {max(grown):+.1f} MB at most over {len(vm) - 1} saves, '
                    f'+{(mem[-1][1] - mem[-1][0]) / 1024:.0f} MB more while saving (peak {mem[-1][1] / 1024:.0f} MB), '
                    f'fds {max(fds)}')
 

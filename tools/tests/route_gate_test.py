@@ -491,6 +491,13 @@ class StressVerdict(unittest.TestCase):
             probs = self.verdict(self.log(fds=lambda i: 9 if i >= n else 8))
             self.assertIn(f'from judged save {n} on', ''.join(probs))
 
+    def test_a_drop_does_not_hide_a_later_leak(self):
+        # the raw state a load keeps (about 101 MB) freed after the baseline, then a leak of its size
+        probs = self.verdict(self.log(lambda i: 0 if i < 3 or i >= 12 else -101))
+        self.assertIn('address space grew 101 MB', ''.join(probs))
+        self.assertIn('from judged save 12 on', ''.join(probs))
+        self.assertEqual(self.verdict(self.log(lambda i: 0 if i < 3 else -101)), [])   # only the drop
+
     def test_a_slow_leak(self):
         for step in (0.05, 0.2, self.LIMIT / 32):   # MB a save: under the limit at the end
             self.assertIn('climbs', ''.join(self.verdict(self.log(lambda i: i * step))), step)
