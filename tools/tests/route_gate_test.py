@@ -11,6 +11,7 @@ import struct
 import sys
 import tempfile
 import unittest
+import unittest.mock
 import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -709,6 +710,48 @@ class SaveCommand(unittest.TestCase):
         finally:
             rg.shutil.copytree = real
         self.assertEqual(self.snapshot(dst), before)
+
+    def failing(self, fail_at):
+        """os.rename and os.replace that fail at the call number fail_at (from 1)"""
+        calls = []
+
+        def wrap(real):
+            def f(*a):
+                calls.append(a)
+                if len(calls) == fail_at:
+                    raise OSError('no space left')
+                return real(*a)
+            return f
+        return unittest.mock.patch.multiple(rg.os, rename=wrap(os.rename), replace=wrap(os.replace))
+
+    def test_failed_swap_keeps_the_old_reference(self):
+        # Codex round 2, H7: the old folder was renamed away, then a failing second rename left no reference
+        src, dst = os.path.join(self.tree, 'new'), os.path.join(self.ref, 'x', 'save')
+        write_dir(src)
+        os.makedirs(dst)
+        open(os.path.join(dst, 'old'), 'w').close()
+        for fail_at in (1, 2):
+            with self.failing(fail_at), self.assertRaises(OSError):
+                rg._swap_dir(src, dst)
+            self.assertEqual(os.listdir(dst), ['old'], fail_at)
+            self.assertEqual(os.listdir(os.path.dirname(dst)), ['save'], fail_at)
+        rg._swap_dir(src, dst)
+        self.assertEqual(self.snapshot(dst), self.snapshot(src))
+
+    def test_failed_accept_keeps_the_classes(self):
+        # Codex round 2, H7: --accept-class wrote over .classes in place, so a failed write cut it short
+        self.fake_class_runs(b'1\n2\n3\n5\n')
+        before = open(self.classes).read()
+        run = self.gate.run_once(rg.load_route('t', self.tree), 'r1')
+        self.assertEqual(run.status, rg.UNDECIDED)
+        a = type('A', (self.A,), {'accept_class': 'B', 'run': run.dir})()
+        for fail_at in (1, 2):   # the raw hash file, then the classes
+            with self.failing(fail_at), self.assertRaises(OSError):
+                rg._cmd_save(a, self.gate, ['t'], self.tree)
+            self.assertEqual(open(self.classes).read(), before, fail_at)
+            self.assertEqual(sorted(os.listdir(os.path.dirname(self.classes))), ['t.classes', 't.route'])
+        self.assertEqual(rg._cmd_save(a, self.gate, ['t'], self.tree), 0)
+        self.assertEqual([c.name for c in rg.load_classes('t', self.tree)['Mesa | llvmpipe'].classes], ['A', 'B'])
 
 
 class Isolation(unittest.TestCase):

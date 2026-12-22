@@ -980,28 +980,35 @@ def _why_not_saved(r, run, blocks, rebaseline_on):
 
 
 def _swap_dir(src, dst):
-    """dst becomes a copy of src as a whole: copied beside dst first, then renamed into place, so a copy that
-    fails part-way leaves the old dst as it was"""
+    """dst becomes a copy of src as a whole: copied beside dst first, then renamed into place; a step that fails
+    leaves the old dst as it was"""
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     tmp, old = f'{dst}.new-{os.getpid()}', f'{dst}.old-{os.getpid()}'
     shutil.rmtree(tmp, ignore_errors=True)
     try:
         shutil.copytree(src, tmp)
+        if os.path.lexists(dst):
+            os.rename(dst, old)
+        os.rename(tmp, dst)
     except BaseException:
+        if os.path.lexists(old) and not os.path.lexists(dst):
+            os.rename(old, dst)
         shutil.rmtree(tmp, ignore_errors=True)
         raise
-    if os.path.lexists(dst):
-        os.rename(dst, old)
-    os.rename(tmp, dst)
     shutil.rmtree(old, ignore_errors=True)
 
 
 def _write_file(path, data):
-    """written beside path, then renamed over it"""
+    """written beside path, then renamed over it: a step that fails leaves the old file as it was"""
     tmp = f'{path}.new-{os.getpid()}'
-    with open(tmp, 'wb') as f:
-        f.write(data.encode() if isinstance(data, str) else data)
-    os.replace(tmp, path)
+    try:
+        with open(tmp, 'wb') as f:
+            f.write(data.encode() if isinstance(data, str) else data)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
 
 
 def _cmd_save(a, gate, names, root):
@@ -1071,10 +1078,9 @@ def _accept(a, gate, r, root):
         p = os.path.join(gate.ref_dir(r.name, ren), f'hash_{blocks[ren].classes[-1].name}.txt')
         prev = open(p, 'rb').read() if os.path.isfile(p) else None
     blocks = accept_class(blocks, ren, a.accept_class, data, r.lines, prev)
-    with open(route_path(r.name, root, '.classes'), 'w', newline='\n') as f:
-        f.write(format_classes(blocks, CLASSES_HEADER))
     os.makedirs(gate.ref_dir(r.name, ren), exist_ok=True)
-    shutil.copy(os.path.join(rd, 'hash.txt'), os.path.join(gate.ref_dir(r.name, ren), f'hash_{a.accept_class}.txt'))
+    _write_file(os.path.join(gate.ref_dir(r.name, ren), f'hash_{a.accept_class}.txt'), data)
+    _write_file(route_path(r.name, root, '.classes'), format_classes(blocks, CLASSES_HEADER))
     gate.out(f'route-gate: {r.name}: class {a.accept_class} = {md10(data)} added for "{ren}"')
     return 0
 
