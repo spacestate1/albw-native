@@ -1166,6 +1166,11 @@ suite_layout() {
                 native/sdk/test/thread_dtor_test.c -o "$TMP/thread_dtor_test" || return 1
             "$TMP/thread_dtor_test" || return 1
         fi
+        # which characters a player name may hold, per font (name_chars.c), against the fonts' character lists
+        clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -fno-strict-aliasing -Inative/platform \
+            native/platform/name_chars.c native/platform/ui_layout.c native/platform/test/name_chars_test.c \
+            -lm -o "$TMP/name_chars_test$m" || return 1
+        "$TMP/name_chars_test$m" native/platform/test/data || return 1
         # Name Entry's editing: the Arabic gate, the letter limit, delete, cycle (menu.c ALBW_NE_EDIT_BLOCK)
         sed -n '/ALBW_NE_EDIT_BLOCK_BEGIN/,/ALBW_NE_EDIT_BLOCK_END/p' native/platform/menu.c > "$TMP/ne_edit_block.inc" || return 1
         grep -q 'static void ne_add(' "$TMP/ne_edit_block.inc" || return 1
