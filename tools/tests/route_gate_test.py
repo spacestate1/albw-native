@@ -551,23 +551,32 @@ class Inputs(unittest.TestCase):
         self.gate.passed.clear()
         self.assertEqual(open(self.gate._input_state('ss', 1), 'rb').read(), b'reference')
 
-    def test_variant_inputs_per_side(self):
-        # --variant: the variant runs of a dependent route load the variant's own state, the baseline runs
-        # the baseline's
-        runs = {'base1': self.run_dir('ss-base1', b'base'), 'var1': self.run_dir('ss-var1', b'var')}
-        seen = []
+    def test_variant_inputs_per_run(self):
+        # --variant: each run of a dependent route loads the state of the same run of the route before it. Codex
+        # round 2, H4: with --pairs 2 both variant runs took the first variant run's state, so a second state
+        # that does not load was never tried
+        loaded = {}
 
-        def fake_run_once(r, tag, variant=None, side='base'):
-            seen.append((tag, side))
-            return runs[tag]
-        self.gate.run_once = fake_run_once
-        a = type('A', (), {'variant': 'ALBW_X=1', 'pairs': 1, 'strict_class': False})()
-        r = rg.parse_route('route=at 10;quit\n', name='ss', root=ROOT)
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(rg._variant(a, self.gate, r), rg.PASS)
-        self.assertEqual(sorted(seen), [('base1', 'base'), ('var1', 'var')])
-        self.assertEqual(open(self.gate._input_state('ss', 1, 'base'), 'rb').read(), b'base')
-        self.assertEqual(open(self.gate._input_state('ss', 1, 'var'), 'rb').read(), b'var')
+        def launch(binary, rom, env, log_path, timeout):
+            name, tag = os.path.basename(os.path.dirname(log_path)).split('-')
+            state = os.path.join(env['ALBW_STATE_DIR'], 'slot1.state')
+            if name == 'ssfresh':
+                loaded[tag] = open(state).read()
+            else:
+                with open(state, 'w') as f:
+                    f.write('state of ' + tag)
+            with open(log_path, 'w') as f:
+                f.write(GL_LINE + 'route: quit at f=10\n')
+            return 0, 0.0
+        real, rg.launch = rg.launch, launch
+        a = type('A', (), {'variant': 'ALBW_X=1', 'pairs': 2, 'strict_class': False})()
+        try:
+            for name, text in (('ss', ''), ('ssfresh', 'state=ss:1\n')):
+                r = rg.parse_route('route=at 10;quit\n' + text, name=name, root=ROOT)
+                self.assertEqual(rg._variant(a, self.gate, r), rg.PASS)
+        finally:
+            rg.launch = real
+        self.assertEqual(loaded, {t: 'state of ' + t for t in ('base1', 'var1', 'base2', 'var2')})
 
 
 class SaveCommand(unittest.TestCase):

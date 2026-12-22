@@ -735,14 +735,14 @@ class Gate:
         self.tree, self.bin, self.rom, self.ref, self.out = tree, binary, rom, ref, out
         self.base = make_base(os.path.join(tree, 'build', 'route-gate'), stamp)
         self.scale = timeout_scale
-        self.passed = {}   # (route, side) -> latest passing Run (inputs for from= / state=); side: base or var
+        self.passed = {}   # (route, side) -> passing Run (inputs for from= / state=); side: base, or a variant check's tag
 
     def ref_dir(self, route, renderer=None):
         return os.path.join(self.ref, route, renderer.replace(' | ', '_').replace(' ', '_')) if renderer \
             else os.path.join(self.ref, route)
 
-    # a route that passed in this check gives its own save / state or none (never an older reference); the
-    # variant runs of a --variant check take the variant run's, the baseline runs the baseline's
+    # a route that passed in this check gives its own save / state or none (never an older reference); in a
+    # --variant check each run (base1, var1, base2, ...) takes the same run's of the route before it
     def _input_save(self, name, side='base'):
         run = self.passed.get((name, side))
         p = os.path.join(run.dir, 'save') if run else os.path.join(self.ref, name, 'save')
@@ -922,8 +922,8 @@ def _variant(a, gate, r):
     statuses, base, vv, base_runs, var_runs = [], [], [], [], []
     for i in range(1, a.pairs + 1):
         out = {}
-        t1 = threading.Thread(target=lambda: out.__setitem__('b', gate.run_once(r, f'base{i}')))
-        t2 = threading.Thread(target=lambda: out.__setitem__('v', gate.run_once(r, f'var{i}', var, side='var')))
+        t1 = threading.Thread(target=lambda: out.__setitem__('b', gate.run_once(r, f'base{i}', side=f'base{i}')))
+        t2 = threading.Thread(target=lambda: out.__setitem__('v', gate.run_once(r, f'var{i}', var, side=f'var{i}')))
         t1.start(), t2.start(), t1.join(), t2.join()
         base_runs.append(out['b'])
         var_runs.append(out['v'])
@@ -936,8 +936,9 @@ def _variant(a, gate, r):
     if st == PASS and a.strict_class and not strict_pair_ok(base, vv):
         gate.out('    strict: no baseline / variant pair in the same class with identical hash files')
         st = UNDECIDED
-    if st == PASS:   # the inputs of a dependent route (state= / from=), per side
-        gate.passed[(r.name, 'base')], gate.passed[(r.name, 'var')] = base_runs[0], var_runs[0]
+    if st == PASS:   # the inputs of a dependent route (state= / from=), run by run
+        for i, (b, v) in enumerate(zip(base_runs, var_runs), 1):
+            gate.passed[(r.name, f'base{i}')], gate.passed[(r.name, f'var{i}')] = b, v
     return st
 
 
