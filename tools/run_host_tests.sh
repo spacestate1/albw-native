@@ -1314,7 +1314,7 @@ suite_runtime_ss_compile() {
         "$TMP/rom_usa_$m" "$TMP/rom_usa_dir_$m" || return 1
         # which of the player's translation files are used, and from which folder (files_lang_root, vrom_walk_locked)
         clang "${cf[@]}" "${SDL_CFLAGS[@]}" -Wno-unused-function -fms-extensions -ffunction-sections -fdata-sections -Wl,--gc-sections \
-            native/sdk/test/files_lang_test.c native/runtime/pmem.c -o "$TMP/files_lang_$m" || return 1
+            native/sdk/test/files_lang_test.c native/runtime/pmem.c -lpthread -o "$TMP/files_lang_$m" || return 1
         rm -rf "$TMP/files_lang_dir_$m"; mkdir "$TMP/files_lang_dir_$m" || return 1
         "$TMP/files_lang_$m" "$TMP/files_lang_dir_$m" || return 1
         # the save-state folder: states (European ROM) / states-usa (American ROM), ALBW_STATE_DIR first, portable

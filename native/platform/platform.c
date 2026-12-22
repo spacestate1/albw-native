@@ -29,6 +29,9 @@ __attribute__((weak)) void render_set_widescreen(int rows) { (void)rows; }
 __attribute__((weak)) void prof_frame(void) {}
 /* sdk/fs.c: 1 = the American ROM (menu.c's language choice); no game, the European one */
 __attribute__((weak)) int albw_rom_usa(void) { return 0; }
+/* sdk/fs.c: the font that draws the player's name; no game, the ROM's own */
+#include "name_chars.h"
+__attribute__((weak)) int albw_name_font(void) { return NAME_FONT_STOCK; }
 /* sdk/services.c: the game runs in Arabic (Name Entry then takes Arabic letters); arabic/hooks.cpp: a line of text
  * as the glyphs to draw (shaped, visual order). Without them: no Arabic, the text as it is */
 __attribute__((weak)) int albw_arabic;
