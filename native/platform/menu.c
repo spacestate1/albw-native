@@ -7,6 +7,7 @@
  */
 #include "../arabic/archive.h"
 #include <ctype.h>
+#include <pthread.h>
 #include <sys/stat.h>
 
 #ifndef PLAT_UPDATE_UI_SEPARATE
@@ -3131,16 +3132,14 @@ draw:
  * the unit the game's limit counts). The game's own name (plat_name_entry) takes the characters that the font the
  * game draws it with has (name_chars.h), accented letters from the keyboard only. With the Arabic font that is also
  * the Arabic letters: typed on the keyboard, or from the Arabic keypad (shown first) or the D-pad cycle; the
- * switch key, Tab or the alternate face button toggles the keypad. The settings search takes plain ASCII. */
+ * switch key, Tab or the alternate face button toggles the keypad. The settings search takes plain ASCII.
+ * Only the thread that draws touches these variables; a name asked for by another thread comes as an NeRequest. */
 static char g_ne_text[128], g_ne_old[128];
 static unsigned g_ne_max;
-static int g_ne_state;                  /* 0 idle, 1 asked, 2 open, 3 answered (ne_open, ne_service) */
 static int g_ne_ok, g_ne_fresh;
 static int g_ne_font;                   /* NAME_FONT_*: which characters may be typed */
 static int g_ne_base;                   /* the input just before appended the last letter: a combining mark may join it */
 static int g_ne_arabic_ok, g_ne_page;   /* Arabic letters allowed; the keypad shows them (UI_NE_ARABIC) */
-static SDL_Mutex *g_ne_mu;
-static SDL_Condition *g_ne_cv;
 static UiNeLayout g_ne_layout;
 static int g_ne_open;
 /* ALBW_NE_EDIT_BLOCK_BEGIN: the name's editing, to ALBW_NE_EDIT_BLOCK_END (platform/test/name_entry_test.c) */
@@ -3533,39 +3532,58 @@ static void ne_run(void) {
 /* ALBW_NE_EVENT_BLOCK_END */
 
 /* ALBW_NE_OPEN_BLOCK_BEGIN: how the box is opened, to ALBW_NE_OPEN_BLOCK_END (platform/test/name_open_test.c) */
-/* The thread that draws, once a frame. It sees the request without the mutex (which the asking thread may only just
- * have made), so g_ne_state is stored with release and loaded with acquire: what ne_begin wrote is visible with it, on
- * ARM too (volatile did not order that). */
-static void ne_service(void) {
-    if (__atomic_load_n(&g_ne_state, __ATOMIC_ACQUIRE) != 1) return;
-    __atomic_store_n(&g_ne_state, 2, __ATOMIC_RELAXED);
+/* What a thread asks for. It belongs to that thread, which waits until done, so it may point to that thread's own data;
+ * the thread that draws reads it and writes the answer. */
+typedef struct {
+    const char *initial;
+    char *out;
+    size_t n;
+    unsigned max_len;
+    int font;
+    int ok, done;
+} NeRequest;
+static NeRequest *g_ne_req;   /* the one that waits; NULL: none (set and cleared under g_ne_mu) */
+static pthread_mutex_t g_ne_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_ne_cv = PTHREAD_COND_INITIALIZER;
+
+/* the thread that draws: shows the box and answers r */
+static void ne_answer(NeRequest *r) {
+    static const char *const source[] = {"the settings search", "the ROM's font", "the Arabic font", "a replaced font"};
+    ne_begin(r->initial, r->max_len, r->font);
+    fprintf(stderr, "name entry: open (\"%s\", up to %u letters, %s)\n", g_ne_old, g_ne_max, source[r->font + 1]);
     ne_run();
-    SDL_LockMutex(g_ne_mu);
-    __atomic_store_n(&g_ne_state, 3, __ATOMIC_RELEASE);
-    SDL_BroadcastCondition(g_ne_cv);
-    SDL_UnlockMutex(g_ne_mu);
+    snprintf(r->out, r->n, "%s", g_ne_text);
+    r->ok = g_ne_ok;
+}
+
+/* The thread that draws, once a frame. It looks for a request without the mutex, so g_ne_req is stored with release and
+ * loaded with acquire: what the request holds is visible with it, on ARM too. */
+static void ne_service(void) {
+    NeRequest *r = __atomic_load_n(&g_ne_req, __ATOMIC_ACQUIRE);
+    if (!r) return;
+    ne_answer(r);
+    pthread_mutex_lock(&g_ne_mu);
+    __atomic_store_n(&g_ne_req, NULL, __ATOMIC_RELAXED);
+    r->done = 1;   /* r is gone once its thread sees this */
+    pthread_cond_broadcast(&g_ne_cv);   /* its thread, and one that waits to ask */
+    pthread_mutex_unlock(&g_ne_mu);
 }
 
 static int ne_open(const char *initial, char *out, size_t n, unsigned max_len, int font) {
-    static const char *const source[] = {"the settings search", "the ROM's font", "the Arabic font", "a replaced font"};
     if (!win || !ctx || !n) return -1;
-    if (!g_ne_mu) { g_ne_mu = SDL_CreateMutex(); g_ne_cv = SDL_CreateCondition(); }
-    if (!g_ne_mu || !g_ne_cv) return -1;
-    ne_begin(initial, max_len, font);
-    fprintf(stderr, "name entry: open (\"%s\", up to %u letters, %s)\n", g_ne_old, g_ne_max, source[font + 1]);
-    if (SDL_GL_GetCurrentContext() == ctx) {
-        ne_run();
-    } else {
-        SDL_LockMutex(g_ne_mu);
-        __atomic_store_n(&g_ne_state, 1, __ATOMIC_RELEASE);
-        albw_sched_block_begin();
-        while (__atomic_load_n(&g_ne_state, __ATOMIC_ACQUIRE) != 3) SDL_WaitCondition(g_ne_cv, g_ne_mu);
-        __atomic_store_n(&g_ne_state, 0, __ATOMIC_RELAXED);
-        SDL_UnlockMutex(g_ne_mu);
-        albw_sched_block_end();
+    NeRequest r = {initial, out, n, max_len, font, 0, 0};
+    if (SDL_GL_GetCurrentContext() == ctx) {   /* this thread draws */
+        ne_answer(&r);
+        return r.ok;
     }
-    snprintf(out, n, "%s", g_ne_text);
-    return g_ne_ok;
+    pthread_mutex_lock(&g_ne_mu);
+    albw_sched_block_begin();
+    while (g_ne_req) pthread_cond_wait(&g_ne_cv, &g_ne_mu);   /* another thread's request first */
+    __atomic_store_n(&g_ne_req, &r, __ATOMIC_RELEASE);
+    while (!r.done) pthread_cond_wait(&g_ne_cv, &g_ne_mu);
+    pthread_mutex_unlock(&g_ne_mu);
+    albw_sched_block_end();
+    return r.ok;
 }
 
 /* plain ASCII text (the settings search) */
@@ -3574,7 +3592,7 @@ int plat_text_entry(const char *initial, char *out, size_t n, unsigned max_len) 
 }
 
 /* the game's player name (sdk/services.c, the software keyboard): the letters its font has. The font is asked for here,
- * before ne_open takes a lock, and kept in g_ne_font: the box itself never waits for the file system's lock. */
+ * before ne_open takes a lock, and goes with the request: the box itself never waits for the file system's lock. */
 int plat_name_entry(const char *initial, char *out, size_t n, unsigned max_len) {
     return ne_open(initial, out, n, max_len, albw_name_font());
 }
