@@ -322,7 +322,7 @@ const void *ss_peek(SsBuf *b, size_t n) {   /* the next n bytes in place (advanc
     /* ARM: sections sit at any byte offset of a state, and readers take structures straight from
      * them (8-byte loads fault when misaligned): a misaligned one up to 4 MiB as an aligned copy
      * (the large ones, game memory and VRAM, are only memcpy'd). Copies live until
-     * ss_buf_free or a peek into another buffer. */
+     * ss_buf_free or a peek into another buffer (runtime.h: one buffer at a time, one thread). */
     if (((uintptr_t)p & 7) && n && n <= (4u << 20)) {
         if (g_peek_of != b->p) ss_peek_drop(b->p);
         void *q = g_peek_n < SS_PEEK_COPIES_MAX ? malloc(n) : NULL;   /* malloc: 8-byte aligned */
