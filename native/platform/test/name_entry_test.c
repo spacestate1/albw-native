@@ -1,7 +1,7 @@
 /* Name Entry's editing (menu.c ALBW_NE_EDIT_BLOCK, extracted by tools/run_host_tests.sh; Codex review F6): the
  * letters of the game's font only (name_chars.c), the limit in letters (code points, two UTF-8 bytes for an accented
  * or Arabic one), a refused key changes nothing, a combining mark joins only the letter typed right before it, Delete
- * takes a whole letter, the D-pad cycle wraps through the Arabic keypad's letters. */
+ * takes a whole letter, the D-pad cycle wraps through the Arabic keypad's letters, broken UTF-8 is dropped. */
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -155,8 +155,30 @@ static int marks(void) {
     return 0;
 }
 
+/* broken UTF-8 is a refused character, not the '?' it decodes to: cut short, a surrogate in three bytes (how Java's
+ * strings may hold half an emoji), a lone second byte, an overlong form, past the last character */
+static int malformed(void) {
+    static const char *const bad[] = {
+        "\xC3", "\xE0\xA4", "\xF0\x9F\x99", "\xED\xA0\xBD", "\xED\xA0\xBD\xED\xB8\x80", "\xA9", "\xC0\xBF", "\xF4\x90\x80\x80", "\xFF",
+    };
+    static const int fonts[] = {NAME_FONT_STOCK, NAME_FONT_ARABIC, NAME_FONT_REPLACED, NAME_FONT_NONE};
+    for (unsigned i = 0; i < sizeof bad / sizeof *bad; i++)
+        for (unsigned f = 0; f < sizeof fonts / sizeof *fonts; f++) {
+            fresh(fonts[f], bad[i], ACUTE);
+            IS("Link");
+            assert(g_ne_fresh);
+            ne_type("?");                               /* the character itself is one a name may hold */
+            IS("?");
+            after("e", fonts[f], bad[i], ACUTE);        /* and no mark joins past a broken one */
+            IS("e");
+            after("a", fonts[f], bad[i], "?b");
+            IS("a?b");
+        }
+    return 0;
+}
+
 int main(void) {
-    if (letters() || refused_first() || marks()) return 1;
+    if (letters() || refused_first() || marks() || malformed()) return 1;
 
     /* the settings search: plain Latin only, the page never switches */
     reset("", 10, NAME_FONT_NONE, UI_NE_LATIN);
@@ -212,6 +234,6 @@ int main(void) {
     ne_cycle(1);                              /* on the Latin page an Arabic letter cycles from 'A' */
     assert(!strcmp(g_ne_text, "B"));
 
-    puts("name entry: letters per font, limit, combining marks, delete, cycle: passed");
+    puts("name entry: letters per font, limit, combining marks, broken UTF-8, delete, cycle: passed");
     return 0;
 }

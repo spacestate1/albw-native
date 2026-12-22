@@ -1178,6 +1178,13 @@ suite_layout() {
             native/platform/ui_layout.c native/platform/name_chars.c native/platform/test/name_entry_test.c \
             -lm -o "$TMP/name_entry_test$m" || return 1
         "$TMP/name_entry_test$m" || return 1
+        # ... its events: typed text, one answer, the rest left in the queue (ALBW_NE_EVENT_BLOCK: ne_event and its loop)
+        sed -n '/ALBW_NE_EVENT_BLOCK_BEGIN/,/ALBW_NE_EVENT_BLOCK_END/p' native/platform/menu.c > "$TMP/ne_event_block.inc" || return 1
+        grep -q '^static void ne_run(void)' "$TMP/ne_event_block.inc" || return 1
+        clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -fno-strict-aliasing -Inative/platform -I"$TMP" \
+            native/platform/ui_layout.c native/platform/name_chars.c native/platform/test/name_event_test.c \
+            -lm -o "$TMP/name_event_test$m" || return 1
+        "$TMP/name_event_test$m" || return 1
         # ... and its opening: the mounted font reaches it, the page, the request from a game thread (ALBW_NE_OPEN_BLOCK)
         sed -n '/ALBW_NE_OPEN_BLOCK_BEGIN/,/ALBW_NE_OPEN_BLOCK_END/p' native/platform/menu.c > "$TMP/ne_open_block.inc" || return 1
         grep -q '^int plat_name_entry(' "$TMP/ne_open_block.inc" || return 1

@@ -2057,7 +2057,7 @@ static MENU_NOINLINE void menu_search_jump(int mi) {
     }
 }
 
-/* a controller has no keyboard: type the query in the Name Entry overlay */
+/* Back / View on a controller, a tap on the search field (vpad.c, Android): type the query in the Name Entry overlay */
 static MENU_NOINLINE void menu_search_pad(void) {
     char q[64];
     /* the search leaves an armed prompt (as menu_search_open does), and before Name Entry, whose events (a
@@ -3190,9 +3190,14 @@ static void ne_add(uint32_t c) {
     }
 }
 
-/* typed text (one text event); a letter and its combining mark may also come in two */
+/* typed text (one text event); a letter and its combining mark may also come in two. ui_utf8_next gives '?' for broken
+ * UTF-8, a character a name may hold: here that is U+FFFD instead, which no name takes. */
 static void ne_type(const char *t) {
-    while (t && *t) ne_add(ui_utf8_next(&t));
+    while (t && *t) {
+        char first = *t;
+        uint32_t c = ui_utf8_next(&t);
+        ne_add(c == '?' && first != '?' ? 0xFFFDu : c);
+    }
 }
 
 static void ne_del(void) {
@@ -3269,6 +3274,8 @@ static int ne_has_arabic(const char *s) {
     return 0;
 }
 
+/* ALBW_NE_EVENT_BLOCK_BEGIN: its events, to ALBW_NE_EVENT_BLOCK_END, and the loop that takes them (ne_run, below):
+ * platform/test/name_event_test.c */
 static void ne_finish(int ok) {
     g_ne_ok = ok;
     if (!ok) snprintf(g_ne_text, sizeof g_ne_text, "%s", g_ne_old);
@@ -3363,6 +3370,7 @@ static MENU_NOINLINE void ne_event(const SDL_Event *e) {
         return;
     }
 }
+/* ALBW_NE_EVENT_BLOCK_END */
 
 static MENU_NOINLINE void ne_draw(int ww, int wh) {
     if (ww <= 0 || wh <= 0) return;
@@ -3485,6 +3493,7 @@ static MENU_NOINLINE void ne_draw(int ww, int wh) {
     ui_end();
 }
 
+/* ALBW_NE_EVENT_BLOCK_BEGIN (the loop) */
 static void ne_run(void) {
     plat_rumble_pause_set(RMB_PAUSE_NE, 1);
     menu_gl_init();
@@ -3493,7 +3502,7 @@ static void ne_run(void) {
     g_ne_open = 1;
     while (g_ne_open) {
         SDL_Event e;
-        while (SDL_PollEvent(&e)) ne_event(&e);
+        while (g_ne_open && SDL_PollEvent(&e)) ne_event(&e);   /* the first answer stands: the rest stays queued */
         if (!g_ne_open) break;
         if (!g_separate) {
             plat_layout_update();
@@ -3516,10 +3525,12 @@ static void ne_run(void) {
         pace_to(plat_ticks_ns(), 100);
     }
     SDL_StopTextInput(tw);
+    SDL_FlushEvent(SDL_EVENT_TEXT_INPUT);   /* typed after the answer: the settings search would add it to its query */
     input_require_fresh_press();   /* L3 held through Name Entry (it ignores L3): no pause menu after OK */
     plat_rumble_pause_set(RMB_PAUSE_NE, 0);
     pace_restart();
 }
+/* ALBW_NE_EVENT_BLOCK_END */
 
 /* ALBW_NE_OPEN_BLOCK_BEGIN: how the box is opened, to ALBW_NE_OPEN_BLOCK_END (platform/test/name_open_test.c) */
 /* The thread that draws, once a frame. It sees the request without the mutex (which the asking thread may only just
