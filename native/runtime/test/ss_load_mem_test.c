@@ -150,6 +150,16 @@ static volatile int at;
 static volatile long base_kb;
 static volatile uint32_t slot_value[SS_SLOTS];
 
+/* the last load's copy of the main thread's part (g_lmh, g_lmain), as it was before this load: a refused one leaves it */
+static MainHdr kept_h;
+static uint8_t *kept_p;
+static uint32_t kept_sum;
+static uint32_t copy_sum(void) {
+    uint32_t v = 0;
+    for (uint32_t i = 0; g_lmain && i < g_lmh.len; i++) v = v * 31 + g_lmain[i];
+    return v;
+}
+
 static long vm_kb(void) { MemStat m; return mem_stat(&m) ? -1 : m.vm_kb; }
 
 /* one value in every part of the made-up game that a state holds */
@@ -231,12 +241,16 @@ static __attribute__((noinline)) int frames(void *arg) {
         else {
             if (s->op != 'l') slot_value[s->slot] = 1000 + (uint32_t)at;
             set_game(s->op == 'l' ? 7 : slot_value[s->slot]);
+            kept_h = g_lmh, kept_p = g_lmain, kept_sum = copy_sum();
             if (s->op == 'S') run_deep(SS_SAVE, s->slot);
             else run(s->op == 'l' ? SS_LOAD : SS_SAVE, s->slot);
             s = &cs->steps[at];   /* a load comes back here in the frame of the step that saved */
             int refused = !strncmp(s->want, "Cannot", 6);
             CHECK(!strncmp(albw_ss_note(), s->want, strlen(s->want)), "step %d: \"%s\", not \"%s\"", at, albw_ss_note(), s->want);
             CHECK(game_is(refused ? 7 : slot_value[s->slot]), "step %d: the game's memory is %u", at, game_value);
+            if (refused)
+                CHECK(g_lmain == kept_p && !memcmp(&g_lmh, &kept_h, sizeof kept_h) && copy_sum() == kept_sum,
+                      "step %d: a refused load changed the last load's copy of the main thread's stack", at);
             long vm = vm_kb();
             if (!at) base_kb = vm;   /* after a first save: its one-time allocations are made */
             CHECK(vm > 0 && vm - base_kb < 4096, "step %d (%c %d): %ld MB of address space more than after the first save",
