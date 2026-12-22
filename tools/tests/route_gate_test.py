@@ -630,6 +630,56 @@ class SaveCommand(unittest.TestCase):
             return run
         self.gate.run_once = run_once
 
+    def fake_class_runs(self, *files):
+        """route t (hash=classes, 4 lines, prefix 2) with a recorded block; its runs give these hash files"""
+        d = os.path.join(self.tree, 'tools', 'routes')
+        os.makedirs(d)
+        with open(os.path.join(d, 't.route'), 'w') as f:
+            f.write('route=at 10;quit\nhash=classes\nlines=4\nprefix=2\n')
+        old = rg.rebaseline({}, 'Mesa | llvmpipe', [b'1\n2\n3\n4\n'], 4, 2)
+        self.classes = os.path.join(d, 't.classes')
+        with open(self.classes, 'w') as f:
+            f.write(rg.format_classes(old))
+        files = iter(files)
+
+        def run_once(r, tag, variant=None, side='base'):
+            d = os.path.join(self.gate.base, f'{r.name}-{tag}')
+            os.makedirs(d)
+            data = next(files)
+            with open(os.path.join(d, 'hash.txt'), 'wb') as f:
+                f.write(data)
+            with open(os.path.join(d, 'log.txt'), 'w') as f:
+                f.write(GL_LINE + f'interp-producer: final hash-summary lines={data.count(10)} hashed=1 '
+                        'status=COMPLETE\nroute: quit at f=10\n')
+            run = rg.Run(r.name, d)
+            self.gate.judge(r, run)
+            return run
+        self.gate.run_once = run_once
+
+    def test_rebaseline_takes_a_new_prefix(self):
+        # Codex round 2, H6: an intended render change or a Mesa update changes the prefix as well; the documented
+        # `save NAME --rebaseline` refused every such run while the renderer had a block
+        a = type('A', (self.A,), {'rebaseline': True, 'runs': 2})()
+        self.fake_class_runs(b'x\ny\n3\n4\n', b'x\ny\n3\n5\n')
+        self.assertEqual(rg._cmd_save(a, self.gate, ['t'], self.tree), 0)
+        b = rg.load_classes('t', self.tree)['Mesa | llvmpipe']
+        self.assertEqual(b.prefix_md5, rg.md10(b'x\ny\n'))
+        self.assertEqual([c.md5 for c in b.classes], [rg.md10(b'x\ny\n3\n4\n'), rg.md10(b'x\ny\n3\n5\n')])
+
+    def test_rebaseline_still_refuses(self):
+        for rebaseline, files in ((True, (b'x\ny\n3\n4\n', b'x\nz\n3\n4\n')),   # the fresh runs disagree
+                                  (True, (b'x\ny\n3\n', b'x\ny\n3\n')),          # not the route's length
+                                  (False, (b'x\ny\n3\n4\n',))):                   # no --rebaseline
+            self.tearDown(), self.setUp()
+            self.fake_class_runs(*files)
+            before = open(self.classes).read()
+            a = type('A', (self.A,), {'rebaseline': rebaseline, 'runs': 2})()
+            try:
+                self.assertEqual(rg._cmd_save(a, self.gate, ['t'], self.tree), 1)
+            except rg.RouteError:
+                pass
+            self.assertEqual(open(self.classes).read(), before)
+
     def test_bad_save_writes_no_expectation(self):
         self.fake_runs(save_ok=False)
         with contextlib.redirect_stdout(io.StringIO()):

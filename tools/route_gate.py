@@ -963,8 +963,9 @@ def _order(names, root):
 
 def _why_not_saved(r, run, blocks, rebaseline_on):
     """'' when the run may become the reference (Codex review F2): it PASSed, or its only problems are an
-    unlisted class or a renderer without classes while a block is (re)written, or a first save of a
-    save=compare route (no .save yet); else the first reason it may not"""
+    unlisted class, a changed prefix or a renderer without classes while a block is (re)written (rebaseline()
+    checks that the fresh runs agree), or a first save of a save=compare route (no .save yet); else the first
+    reason it may not"""
     if not run.judged:   # refused before the launch: SETUP
         return f'{run.status}: ' + ('; '.join(run.problems) or 'not run')
     if run.hard:
@@ -973,7 +974,7 @@ def _why_not_saved(r, run, blocks, rebaseline_on):
         return ''
     new_block = r.hash == 'classes' and (rebaseline_on or run.renderer not in blocks)
     for p in run.problems:
-        if not (p.startswith(f'save: no tools/routes/{r.name}.save') or (new_block and _class_only(p))):
+        if not (p.startswith(f'save: no tools/routes/{r.name}.save') or (new_block and (_class_only(p) or p.startswith('prefix (lines 1..')))):
             return p
     return ''
 
