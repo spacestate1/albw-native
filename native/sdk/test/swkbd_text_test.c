@@ -45,6 +45,15 @@ int main(void) {
     units_of(mem, (const uint16_t[]){'?', '(', '?', '?', '?', '?', '?', '?', 0}, 9);
     assert(put_utf16(mem, 32, "x\xD9") == 2);
 
+    /* accented and mixed names reach the game's ten-unit buffer and come back as typed (SPEC-player-names-i18n N3) */
+    static const char *const names[] = {"H\xC3\xA9l\xC3\xA8ne", "Zo\xC3\xA9 \xD8\xB9\xD9\x84\xD9\x8A"};
+    for (int i = 0; i < 2; i++) {
+        memset(mem, 0xAA, sizeof mem);
+        assert(put_utf16(mem, 11, names[i]) == (i ? 7 : 6));
+        get_utf16(mem, 11, s, sizeof s);
+        assert(!strcmp(s, names[i]));
+    }
+
     /* the limit counts UTF-16 units and cuts between characters */
     strcpy(s, "\xD8\xB9\xD8\xA8\xD8\xAF\xD8\xA7\xD9\x84\xD8\xB1\xD8\xAD\xD9\x85\xD9\x86\xD8\xA9\xD8\xA8");  /* 11 letters */
     utf8_cut_units(s, 10);

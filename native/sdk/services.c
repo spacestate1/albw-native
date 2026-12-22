@@ -432,15 +432,16 @@ uint32_t func_003E5B40(uint32_t app_id) { return RESULT_OK; }
  * ...4 more unused here) -> 1 if the keyboard ran, 0 if the configuration was rejected.
  * Original: validate (003E3F30), Prepare/StartLibraryApplet, create the shared memory block,
  * save gsp/dsp state, wait for the applet's reply which overwrites the 0x400-byte config.
- * Native meaning: a name box over the paused game (platform/menu.c plat_text_entry), confirmed
+ * Native meaning: a name box over the paused game (platform/menu.c plat_name_entry), confirmed
  * with the typed text; cancel or an automated run gives the default text. The config layout
  * is the CTR swkbd parameter block (cross-checked: the game reads the result at cfg+0x138 =
  * 0x674+0x138 = 0x7AC in USA 0019AAFC, checks filter flags at +0x18 and the shared-memory size at
  * +0x130, and sets max text length at +0x20 = 10 in USA 0019ACC8).
  * Text: ALBW_PLAYER_NAME (UTF-8), else the initial text if one was given, else "Link"; at most max text
- * length UTF-16 code units. The platform's name box works in UTF-8 and, with the Arabic language, also takes
- * Arabic letters: the game keeps the name as plain UTF-16 (logical order, unshaped), and its text hooks
- * (arabic/hooks.cpp) shape and reorder it wherever it is drawn, as they do every other text.
+ * length UTF-16 code units. The platform's name box works in UTF-8 and takes the letters the game's font has
+ * (platform/name_chars.h: accented ones, and with the Arabic translation the Arabic ones); ALBW_PLAYER_NAME is not
+ * checked. The game keeps the name as plain UTF-16 (logical order, unshaped), and its text hooks (arabic/hooks.cpp)
+ * shape and reorder it wherever it is drawn, as they do every other text.
  * Confidence: medium (layout from the public swkbd parameter format + the cross-checks above). */
 enum {
     SWKBD_NUM_BUTTONS_M1 = 0x004, SWKBD_MAX_TEXT_LEN = 0x020, SWKBD_INITIAL_TEXT_OFFSET = 0x120,
