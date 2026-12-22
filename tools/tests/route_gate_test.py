@@ -799,6 +799,13 @@ class Isolation(unittest.TestCase):
             self.assertEqual(env['ALBW_PROFILE'], os.path.join(d, 'prof.txt'))   # relative: in the run folder
             self.assertEqual(env['ALBW_INTERP_VERIFY_DUMP'], os.path.join(d, 'dumps'))
             self.assertEqual(env['ALBW_SS_AT'], '1:save:1')
+            # Codex round 2, H8: ALBW_QOL_SCRIPT is the menu script itself, not a file; it became RUN/menu;row ...
+            env = rg.build_env(d, rom='/r', tree='/t', extra={'ALBW_QOL_SCRIPT': 'menu;row save;activate'},
+                               hash_file=None, shots=None)
+            self.assertEqual(env['ALBW_QOL_SCRIPT'], 'menu;row save;activate')
+            with self.assertRaises(rg.RouteError):   # "shot" writes a file: never outside the run folder
+                rg.build_env(d, rom='/r', tree='/t', extra={'ALBW_QOL_SCRIPT': 'menu;shot ../../x'}, hash_file=None,
+                             shots=None)
             # verifier nit: files the game opens for writing from these variables; a bare name was passed through
             # and opened in the game's working folder (the tree), not the run folder (ALBW_INTERP_CAMTRACE: interp.c)
             for k in ('ALBW_SS_CONVERT_LOG', 'ALBW_UPD_BOOT_MARKER', 'ALBW_UPD_REQ_FILE', 'ALBW_INTERP_CAMTRACE'):
