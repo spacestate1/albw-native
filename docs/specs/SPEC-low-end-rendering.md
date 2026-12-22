@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Proposed 1.0 disposition: Phases 0-1 are 1.0 work (low-end performance, allowed by the freeze; Phase 1 also feeds item 6, the published floor). Phase 2 only if Phase 0 or 1 points to it. Phase 3 parked.** DRAFT rev 3 (2026-12-21, after the cross-family review, section 11). **4.1 is built and tested on Linux (2026-12-22, section 12); it has not run on Windows, Android or a real GPU yet. 4.2 and Phases 0, 2 and 3 are not built.** |
+| Status | **Proposed 1.0 disposition: Phases 0-1 are 1.0 work (low-end performance, allowed by the freeze; Phase 1 also feeds item 6, the published floor). Phase 2 only if Phase 0 or 1 points to it. Phase 3 parked.** DRAFT rev 3 (2026-12-21, after the cross-family review, section 11). **4.1 is built and tested on Linux (2026-12-22, section 12); it ran on Windows with a real GPU too, but not on Android yet. 4.2 and Phases 0, 2 and 3 are not built.** |
 | Base | `origin/master` @ `9b8030b8` |
 | Related | Issue #184 (Galaxy A03 Core, PowerVR GE8322), #163 (Celeron N5100), [SPEC-perf-metrics.md](SPEC-perf-metrics.md) Phase 3 (GPU timers), [STATUS.md](../../STATUS.md#road-to-10) item 6 |
 | Decision owner | The project owner |
@@ -95,7 +95,7 @@ the item menu: all identical. Wall-merge, Game Over, cutscenes, the map and wide
 
 | Question | Resolution |
 |---|---|
-| Is the even/odd frame difference the bottom screen? | Yes. `func_00322880` toggles gate +0x189 when the game is late, so it is drawn every second tick: about 16-19 ms per draw, 8-9 ms a frame on average (**M**) |
+| Is the even/odd frame difference the bottom screen? | Yes. `func_00322880` toggles gate +0x189 when the game is late, and in the port it always counts as late (its vblank count comes from `func_005FF6E4`, which first presents and waits), so it is drawn every second tick at any speed: about 16-19 ms per draw, 8-9 ms a frame on average (**M**) |
 | 15-20 fps after skipping the right eye? | Too high for the field. 114 ms less one eye (45-53 ms) leaves 61-69 ms, which the display grid may round up to 67 or 83: **about 12-16 fps** (**L**) |
 
 ## 3. Goals and non-goals
@@ -173,8 +173,8 @@ reference to `func_0014C804__decomp`. The object is in save states, so it holds 
 read in sdk/gfx.c, as render_early.c does. Neither function goes into `never_blocks[]`.
 
 Expected (**L**): field 114 -> 61-69 ms (12-16 fps on the grid), Ice Ruins 166 -> 87-95 ms, Desert Palace 50-58 ms;
-exec from about 27 ms to 15-17. The bottom screen is drawn every second tick only while the game is late, so a
-device that gets near 60 fps gives part of the gain back by drawing it every tick.
+exec from about 27 ms to 15-17. The bottom screen is drawn every second tick at any speed (2.4), so a
+device that gets near 60 fps keeps the gain.
 
 **4.2 Diagnostics**, as a separate PR:
 
@@ -231,8 +231,7 @@ starve, and save states, input and pacing assume one present per tick. It would 
 
 ## 6. Test plan
 
-WSL only, Mesa llvmpipe, 1x. "Skip" is the new default, "full" is `ALBW_RIGHT_EYE=1`. The route gate is on branch
-`route-gate`, not on `master` (STATUS item 5), and must land first. Extra runs start from the save of `vane`:
+WSL only, Mesa llvmpipe, 1x. "Skip" is the new default, "full" is `ALBW_RIGHT_EYE=1`. Extra runs start from the save of `vane`:
 `ALBW_PRESS='1800:START,2200:A,2700:A'`, `ALBW_ROUTE='at 3200;...'`. The gate owns `layout.cfg`, so rows that change
 it run outside it, isolated the same way.
 
@@ -242,8 +241,8 @@ agreement to this split.
 - **To merge into `master`** (skip is then the default there): rows 1, 3-6 and 8-10; row 7 at the speeds llvmpipe
   reaches; the links of row 2.
 - **Before a release:** a run on Windows and one on Android, each with a real GPU: the field, the item menu, a room
-  change and Game Over, with the draws seen to drop (the rest of row 2), and the field at a true 60 fps, so that
-  the bottom screen is drawn every tick (the rest of row 7).
+  change and Game Over, with the draws seen to drop (the rest of row 2), and the field at a true 60 fps (the rest of
+  row 7).
 
 armhf Linux and the x86-64 build (`link64.sh`) are in neither gate, because neither is released: armhf Linux is a
 build from source, and `link64.sh` is a development build that already fails on `master` without this change.
@@ -352,7 +351,7 @@ One build, skip against `ALBW_RIGHT_EYE=1`, WSL, llvmpipe, 1x:
 | 4 | PASS: the seven areas by default, with `widescreen 1`, `zoom 200`, both, and joined windows; 939 pictures each (`ALBW_SHOT` and `ALBW_WIN_SHOT`), 0 different |
 | 5 | PASS with substitutes. Wall-merge 1245 pictures, title and intro 1984, `zelda_talk` 975, 0 different. Wall-merge used an edited copy of the `vane` save (the castle save is not in WSL). Combat: six Keese in the House of Gales (549) and six other enemies in the Ice Ruins (579), 0 different |
 | 6 | PASS: Pause, the item screen, the single-screen menus, transitions 0-8 and 11-13: 0 different. Both stages seen for the right eye: stage 0 from the item screen and the single-screen menus, stage 1 from transitions 4, 7, 8, 11 and 13. Most captures cost one unmodified pass. Transition 7 queues two captures and has three unmodified passes (runs 767, 809 and 810): on the second one `+0x210` was 1, so it drew no scene and took nothing, and the third took the capture (seen again with `+0x210` in the log line: 0, 1, 0) |
-| 7 | PASS at the speeds reached: ticks with and without the bottom screen, 0 different. **Not covered:** the field with the bottom screen drawn every tick, because llvmpipe is too slow there; `zelda_talk` did draw it every tick |
+| 7 | PASS at the speeds reached: ticks with and without the bottom screen, 0 different. At a true 60 fps on Windows: the field and `zelda_talk`, 0 different. The bottom screen was drawn every second tick in every run, at any speed (2.4) |
 | 8 | PASS: all four crossings, in the same process and in a fresh one, also with states saved on the frames around the Pause and Items openings: equal hashes and pictures |
 | 9 | PASS: `ss` and `r7000`, `mismatched=0`, `skin=n/0`, `status=PASS`, 6396 of 6402 and 6998 of 7002 ticks on both sides; the window pictures are equal, the in-between ones too |
 | 10 | Scene fragments over the two frames of each area: -46, -45, -46, -44, -44, -45, -44% (table order of 2.2); single frames -39 to -50% |
@@ -369,8 +368,24 @@ transitions 1, 4, 7 and 8, 120 fps, and `master` without the wrapper against thi
 After the table, a review by another model family led to changes in the trace (wording, `+0x210`, the queue check), its
 new host test and this text. The wrapper's machine code is the same as in the tested build.
 
-**The merge gate of section 6 is met** by this table. **Still to do before a release:** the runs on Windows and Android with
-real GPUs, as listed there: the field, the item menu, a room change, Game Over, and the field at a true 60 fps, which
-also closes row 7. Row 12, the real gain, is open too. Not tested at all: bosses, the ending, most cutscenes, StreetPass.
+**The merge gate of section 6 is met** by this table.
+
+**Windows, NVIDIA RTX 3090 (2026-12-22, commit 789ba866): the Windows half of the release gate is met.** 45 runs, isolated
+folders, both screens hashed on every tick, skip against `ALBW_RIGHT_EYE=1`: 0 of 9963 ticks different (field, single-screen
+menus, transitions 1, 4, 7 and 8, wall-merge, six Keese, the field and `zelda_talk` at 60 fps, and a cold boot through Game
+Over and Continue). Draws per tick fall by 38-46%. No crash, stub call or GL error in the logs.
+
+| `ALBW_SPEED=0`, frame time | Skip | Full | Change |
+|---|---|---|---|
+| 8x, field | 4.78 ms | 8.67 ms | -45% |
+| 8x, Ice Ruins | 4.87 ms | 8.59 ms | -43% |
+| 1x, field | 0.81 ms | 1.27 ms | -36% |
+| 1x, Ice Ruins | 1.39 ms | 1.88 ms | -26% |
+
+Medians of 3 (8x) or 4 (1x) runs each. At 8x the GPU is the limit, and the gain is what the fragments of row 10 predict. At 1x
+the CPU is mostly the limit, the machine was busy, and the field's ranges overlap.
+
+**Still to do before a release:** the same run on Android with a real GPU. Row 12, the real gain on low-end devices, is open too:
+this GPU is not one. Not tested at all: bosses, the ending, most cutscenes, StreetPass.
 
 The debug step `scene` with transition 9, 10 or 14 crashes the game, with this change and without it.
