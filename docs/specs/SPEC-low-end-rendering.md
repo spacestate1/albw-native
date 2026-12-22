@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Proposed 1.0 disposition: Phases 0-1 are 1.0 work (low-end performance, allowed by the freeze; Phase 1 also feeds item 6, the published floor). Phase 2 only if Phase 0 or 1 points to it. Phase 3 parked.** DRAFT rev 3 (2026-12-21, after the cross-family review, section 11). Nothing is built. |
+| Status | **Proposed 1.0 disposition: Phases 0-1 are 1.0 work (low-end performance, allowed by the freeze; Phase 1 also feeds item 6, the published floor). Phase 2 only if Phase 0 or 1 points to it. Phase 3 parked.** DRAFT rev 3 (2026-12-21, after the cross-family review, section 11). **4.1 is built (2026-12-21, section 12); 4.2 and Phases 0, 2 and 3 are not.** |
 | Base | `origin/master` @ `9b8030b8` |
 | Related | Issue #184 (Galaxy A03 Core, PowerVR GE8322), #163 (Celeron N5100), [SPEC-perf-metrics.md](SPEC-perf-metrics.md) Phase 3 (GPU timers), [STATUS.md](../../STATUS.md#road-to-10) item 6 |
 | Decision owner | The project owner |
@@ -314,3 +314,23 @@ the exemption, how to reach stage 1 (row 6), `skin` (row 9).
 
 Rev 1 -> rev 2, 2026-12-21, same family as the author: log numbers, right-eye counts and pictures reproduced.
 Still not checked: the frame-skip trial, "a third of all GL calls", "20 of 27 ms is the driver", Imagination's guides.
+
+## 12. Build record of 4.1 (2026-12-21)
+
+`native/sdk/right_eye.c` (the wrapper, no state), `gfx_right_eye.h`, the switch and trace in `native/sdk/gfx.c`, a line in
+`native/wraps.txt`, host test `native/sdk/test/right_eye_test.c`. `ALBW_RIGHT_EYE_TRACE=1` (off by default) logs each
+tick with captures waiting: stage and eye of each, and the full ticks so far. It reads the queue as the right-eye pass
+starts, when the left pass has already taken the left eye's requests, so normally only right-eye ones are listed.
+
+One build, skip against `ALBW_RIGHT_EYE=1`, WSL, llvmpipe, 1x:
+
+| Row | Result |
+|---|---|
+| 1 | Green (32- and 64-bit). Red first: 20 failures with the unmodified pass; eight one-line mutants of the wrapper all fail |
+| 2 | Strong `func_0014C804`, defined `__decomp`, no stub: Linux x86, Windows, Android armv7 and ARM64. Draws counted on Linux x86 only; the others were linked, not run. armhf Linux: only the object was compiled (no ARM sysroot here). `link64.sh`: fails with and without this change (`func_00670D14.c`: `ALBW_NAN_NEG` undeclared); both changed objects compile for x86-64 |
+| 3 | PASS: `vane`, `ss`, `ssfresh` in class A on both sides, `death`, `death_quit`; the whole hash files are equal pair by pair, and so are the shots |
+| 4 | Partly: the seven areas at default zoom, two frames each: 28 of 28 `ALBW_SHOT` pictures identical (also against the build without the wrapper). Not run: widescreen, zoom 200, `ALBW_WIN_SHOT` |
+| 6 | Partly: Pause, single-screen menus (START, R, R) and three warps with transitions 1 to 3: 1442 of 1442 pictures identical. Two captures, both stage 0, each costing one full tick. **Stage 1 was not seen: untested** |
+| 10 | Scene fragments over the two frames of each area: -46, -45, -46, -44, -44, -45, -44% (table order of 2.2); single frames -39 to -50% |
+
+Rows 5, 7, 8 (crossed pairs), 9 and 12 have not been run: **skip must not be the released default before rows 1-9 pass.**
