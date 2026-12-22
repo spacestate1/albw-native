@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **APPROVED (rev 4, 2026-12-20); rev 5 (2026-12-21) re-bases it on `master` after #182 and #183; rev 6 (2026-12-21) takes in rev 5's review. Phase 1 can start; it is not implemented.** Phase 0 is done (section 6). Phase 1 ships before 1.0; Phase T comes right after it and does not block 1.0; Phase 2 waits until after 1.0 unless asked. The owner's decisions are settled (section 10) |
+| Status | **APPROVED (rev 4, 2026-12-20); rev 5 (2026-12-21) re-bases it on `master` after #182 and #183; rev 6 (2026-12-21) takes in rev 5's review. Phase 1 is implemented (2026-12-22); the owner's checks of 7.3 are open.** Phase 0 is done (section 6). Phase 1 ships before 1.0; Phase T comes right after it and does not block 1.0; Phase 2 waits until after 1.0 unless asked. The owner's decisions are settled (section 10) |
 | Base | `origin/master` @ `980bdd74` |
 | Related | PR #182 (Arabic player names, `9c928765`), PR #183 (20 December Arabic translation, USA ROM, `6e54afc5`), PR #180 (Windows UTF-8 manifest), #169 / #176 (translation packs), [SPEC-android-translation-import.md](SPEC-android-translation-import.md), README "Language" |
 | Decision owner | Sean |
@@ -419,8 +419,8 @@ unconnected, or with the Arabic page open for NONE or REPLACED.
   menu.c `ALBW_NE_OPEN_BLOCK`) with the edit block and `name_chars.c`; the window, the drawing loop and
   `albw_name_font` are stand-ins. For STOCK, ARABIC and REPLACED through `plat_name_entry`, and NONE through
   `plat_text_entry` (whatever font is mounted): the page the box opens on, whether the switch key works, and which of
-  `é`, `ب` and `@` are taken. Both ways in: on the drawing thread, and asked from another thread. Where the host has
-  clang's ThreadSanitizer (64-bit), it also runs under it: the handoff is red with the `volatile` state.
+  `é`, `ب` and `@` are taken. Both ways in: on the drawing thread, and asked from another thread. Where the host's
+  clang or gcc has ThreadSanitizer (64-bit), it also runs under it: the handoff is red with the `volatile` state.
 - `run_host_tests.sh`: `platform.c` includes `name_chars.c` before `menu.c`.
 
 **Commit 4, `swkbd_text_test.c`** (guards, green before the change)**:** "Hélène" and "Zoé علي" through `put_utf16`
