@@ -102,6 +102,7 @@ static void input_require_fresh_press(void) { fresh_press++; }
 static uint64_t plat_ticks_ns(void) { return 0; }
 static void pace_restart(void) {}
 static int boxes, still_open;   /* boxes opened from the menu; ones still open after the last event */
+static int quit_frames;         /* frames the menu went on for with the window closed */
 static void pace_to(uint64_t now, int percent);
 
 static char g_ne_text[128], g_ne_old[128];
@@ -116,6 +117,7 @@ static void ne_draw(int ww, int wh) { (void)ww, (void)wh; drawn++; }
 /* after the last event the box is closed for the test (an error, still_open), or else the menu */
 static void pace_to(uint64_t now, int percent) {
     (void)now, (void)percent;
+    if (g_quit_req && g_menu_open && !g_ne_open) quit_frames++;
     if (queued) return;
     if (g_ne_open) still_open++, g_ne_open = 0;
     else g_menu_open = 0;
@@ -212,14 +214,14 @@ static void box(const SDL_Event *e, int n, int ok, const char *want, int left) {
 static void menu(const SDL_Event *e, int n, int want_saves, int want_boxes, const char *query) {
     memcpy(queue, e, (size_t)n * sizeof *e);
     queued = n;
-    g_quit_req = g_menu_sel = g_search_on = still_open = saves = boxes = found = 0;
+    g_quit_req = g_menu_sel = g_search_on = still_open = saves = boxes = found = quit_frames = 0;
     g_search_q[0] = 0;
     g_menu_open = 1;
     menu_run();
-    if (saves != want_saves || boxes != want_boxes || strcmp(g_search_q, query) || queued || found || still_open) {
-        fprintf(stderr, "name_event_test.c:%d: %d save(s) (want %d), %d box(es) (want %d), search \"%s\" (want \"%s\")%s%s\n",
+    if (saves != want_saves || boxes != want_boxes || strcmp(g_search_q, query) || queued || found || still_open || quit_frames) {
+        fprintf(stderr, "name_event_test.c:%d: %d save(s) (want %d), %d box(es) (want %d), search \"%s\" (want \"%s\")%s%s%s\n",
                 line, saves, want_saves, boxes, want_boxes, g_search_q, query, found ? ", jumped to a result" : "",
-                still_open ? ", box still open" : "");
+                still_open ? ", box still open" : "", quit_frames ? ", the menu went on after the window closed" : "");
         fails++;
     }
     assert(!rumble_paused);
@@ -248,6 +250,9 @@ int main(void) {
 
     g_ne_layout = (UiNeLayout){.fb_w = 100, .fb_h = 100, .ok_btn = {50, 50, 50, 50}, .cancel_btn = {0, 50, 50, 50}, .del_btn = {0, 0, 50, 50}};
     BOX(EVENTS(TEXT("e"), FINGER(0.75f, 0.75f), TEXT(ACUTE), FINGER(0.25f, 0.25f), FINGER(0.25f, 0.75f)), 1, "e", 0);
+    CHECK(g_ui_touch_seen);
+    g_ui_touch_seen = 0;   /* the first touch only after the answer: noted too */
+    BOX(EVENTS(TEXT("e"), KEY(RETURN), FINGER(0.25f, 0.25f)), 1, "e", 0);
     CHECK(g_ui_touch_seen);
     BOX(EVENTS(TEXT("e"), CLICK(75, 75), CLICK(25, 25), CLICK(25, 75)), 1, "e", 0);
     BOX(EVENTS(TEXT("e"), CLICK(25, 75), CLICK(75, 75)), 0, "Link", 0);
