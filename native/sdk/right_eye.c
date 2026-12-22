@@ -14,6 +14,7 @@
  * The original runs unmodified with ALBW_RIGHT_EYE=1, and on a tick with a screen capture waiting
  * (+0x1d0, the number of queued requests: 00231CE4 queues one per eye for a menu backdrop or a
  * transition): the pass takes the right eye's copy, and a skipped scene would give it an undrawn image.
+ * (While the byte +0x210 is not 0 the original draws no scene and takes no capture; the requests wait.)
  *
  * The decompiled 0014C804 stays as it is (native/wraps.txt exports it as func_0014C804__decomp). This
  * object is saved in save states (tools/gen_ssmap.py), so it keeps no static or global state: the

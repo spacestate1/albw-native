@@ -5,12 +5,15 @@
 
 #include <stdint.h>
 
-/* ALBW_RIGHT_EYE: 1 draws the right eye in full, as the 3DS does; default 0. Read once. */
+/* ALBW_RIGHT_EYE: 1 runs the right-eye pass unmodified, as the 3DS does; default 0. Read once. */
 int albw_gfx_right_eye_enabled(void);
 
-/* ALBW_RIGHT_EYE_TRACE=1 (default off): counts the pass's runs and the ones that ran in full, and logs
- * each run that starts with captures waiting in the TaskRender object at `self`, with the stage and eye
- * of each. The left pass, just before, has already taken the left eye's. */
-void albw_gfx_right_eye_trace(uint32_t self, int full);
+/* ALBW_RIGHT_EYE_TRACE=1 (default off): counts the pass's runs and the ones left unmodified, and logs each
+ * run that starts with captures waiting in the TaskRender object at `self`, with the stage and eye of each
+ * and the byte +0x210. Unmodified is not the same as drawn: while +0x210 is not 0 the original draws no
+ * scene and takes no capture, so the captures wait for a later tick (and the left eye's, normally taken by
+ * the left pass just before, are listed too). A queue with values the game never gives it is logged, not
+ * read. */
+void albw_gfx_right_eye_trace(uint32_t self, int unmodified);
 
 #endif

@@ -392,7 +392,8 @@ waits, swap, pacing). While either is on, each area change prints a
 **Right eye:** the 3DS draws the top screen twice, once per eye. The port shows only the left picture and
 leaves the right eye's scene out, which saves nearly half of the 3D drawing. `ALBW_RIGHT_EYE=1` draws it in full
 again: if a scene, a menu backdrop or an effect looks wrong, please try that and say in the report whether
-it helps. `ALBW_RIGHT_EYE_TRACE=1` logs the frames with a screen capture waiting (those always draw both eyes).
+it helps. `ALBW_RIGHT_EYE_TRACE=1` logs the frames with a screen capture waiting (on those the right-eye
+pass always runs as the 3DS has it).
 
 ## Texture packs
 

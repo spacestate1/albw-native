@@ -6,7 +6,7 @@
 | Base | `origin/master` @ `9b8030b8` |
 | Related | Issue #184 (Galaxy A03 Core, PowerVR GE8322), #163 (Celeron N5100), [SPEC-perf-metrics.md](SPEC-perf-metrics.md) Phase 3 (GPU timers), [STATUS.md](../../STATUS.md#road-to-10) item 6 |
 | Decision owner | The project owner |
-| **Recommendation** | **Build Phase 1: it halves the top screen's 3D draws on every device, and the picture was identical in every scene tested. It becomes the default only after the gate in section 6. Publish the reporter's phone as below the floor.** |
+| **Recommendation** | **Build Phase 1: it halves the top screen's 3D draws on every device, and the picture was identical in every scene tested. It becomes the default only after the merge gate in section 6. Publish the reporter's phone as below the floor.** |
 
 Confidence: **H** measured, or read in our source; **M** strong inference from measurements; **L** estimate or
 outside source only. Line numbers drift; go by the named symbol.
@@ -132,7 +132,9 @@ streaming mode are at the start of the log, which only 4.2 item 3 will bring bac
 **4.1 Right eye.** Wrap `func_0014C804`. The first version is deliberately narrow:
 
 1. If `ALBW_RIGHT_EYE=1`, **or a capture is pending on entry (`*(int32_t *)(self + 0x1d0) > 0`)**, call the
-   original unmodified. This stays until skipping is shown to be equivalent on such ticks.
+   original unmodified. This stays until skipping is shown to be equivalent on such ticks. Unmodified is not the
+   same as drawn: while the byte `+0x210` is not 0, the original itself draws no scene and takes no capture, in
+   both eyes' passes, and the requests wait for a later tick.
 2. Otherwise save both words on the stack, set `+0x21c |= 0x07` and `+0x218 |= 0x07`, call the original, and
    restore both words. The bottom pass (`func_0014B788`) tests `+0x218 & 4`: a leak would remove its effects.
 
@@ -153,7 +155,8 @@ this pass, so the restore should overwrite nothing (**M**).
 `func_002FE2DC` then filters both images, and `func_00532CC0` picks one by eye. Its three callers
 (`func_003AEF7C`, `func_00323A80`, `func_0026DEB0`) pick the left one for the left eye, so no visible use of the
 right one is known (**M**). An early return would lose the request; a skipped scene would capture an undrawn image.
-*Cost:* about one full tick per capture. The code that queues them does so once, when a menu backdrop opens
+*Cost:* about one unmodified pass per capture, plus one for each tick on which `+0x210` keeps it waiting (those draw
+no scene). The code that queues them does so once, when a menu backdrop opens
 (`func_0026DF10`) or a transition starts a phase, not every tick (**M**; row 6 counts them).
 
 *State the skipped passes would have changed.* `func_0012FC20` stores the current camera in the shared renderer
@@ -231,17 +234,30 @@ starve, and save states, input and pacing assume one present per tick. It would 
 WSL only, Mesa llvmpipe, 1x. "Skip" is the new default, "full" is `ALBW_RIGHT_EYE=1`. The route gate is on branch
 `route-gate`, not on `master` (STATUS item 5), and must land first. Extra runs start from the save of `vane`:
 `ALBW_PRESS='1800:START,2200:A,2700:A'`, `ALBW_ROUTE='at 3200;...'`. The gate owns `layout.cfg`, so rows that change
-it run outside it, isolated the same way. **Rows 1-9 must pass before skip is the default.**
+it run outside it, isolated the same way.
+
+**Two gates.** Not every row can be run on this machine, so the rows are split. Merging the PR is the project owner's
+agreement to this split.
+
+- **To merge into `master`** (skip is then the default there): rows 1, 3-6 and 8-10; row 7 at the speeds llvmpipe
+  reaches; the links of row 2.
+- **Before a release:** a run on Windows and one on Android, each with a real GPU: the field, the item menu, a room
+  change and Game Over, with the draws seen to drop (the rest of row 2), and the field at a true 60 fps, so that
+  the bottom screen is drawn every tick (the rest of row 7).
+
+armhf Linux and the x86-64 build (`link64.sh`) are in neither gate, because neither is released: armhf Linux is a
+build from source, and `link64.sh` is a development build that already fails on `master` without this change.
+Their changed objects only have to compile.
 
 | # | What | How | Pass |
 |---|---|---|---|
 | 1 | Wrapper | New host test beside `render_early_test.c`, red first: bits set during the call, both words restored, `+0x1d0 > 0` and the switch leave them alone, bit 0x20 never set, four arguments passed on | Green |
-| 2 | Links everywhere | x86, armhf and Android (`link.sh`), `link64.sh`, `tools/arm64/link.py`, Windows: `llvm-nm` shows a strong `func_0014C804` and a defined `__decomp`, no stub. No C file calls the pass by name, so also see the draws drop in a run of each build | All |
+| 2 | Links everywhere | x86 and Android (`link.sh`), `tools/arm64/link.py`, Windows (armhf and `link64.sh`: see above): `llvm-nm` shows a strong `func_0014C804` and a defined `__decomp`, no stub. No C file calls the pass by name, so also see the draws drop in a run of each released build | All links to merge, the runs before a release |
 | 3 | Known routes | `tools/route_gate.sh check vane ss ssfresh death death_quit --variant ALBW_RIGHT_EYE=1`. `death` and `death_quit` only record a hash: `cmp` their shots (wipe f=3200-3280, Continue from 3600) | Same class and prefix. **A changed prefix fails; no `--rebaseline` or `--accept-class`** |
 | 4 | Areas | `scene FieldLight 11 0`, then `CaveLight`, `CaveDark`, `DungeonWater`, `DungeonSand`, `DungeonDokuro`, `DungeonIce` with `1 0`, `wait 300` each; again with `widescreen 1` in `layout.cfg` and with `zoom 200` | `ALBW_SHOT` (both screens) and `ALBW_WIN_SHOT` (final window) byte-identical |
 | 5 | Scenes | Wall-merge: the Eastern Palace route in `native/PAINTING.md` (needs the castle save). Cutscenes: title and intro (first 7000 frames of `vane`), and `event zelda_talk`. Combat: `spawn EnemyKeese` six times, then `press B`, in the House of Gales (the Ice Ruins do not load that enemy) | As 4 |
-| 6 | Captures and overlays | Pause (`press START`). With `single_screen 1`: Items (`press START`), then `press R` for Map and Gear ([UI-BASELINE.md](../testing/UI-BASELINE.md)). Backdrops use stage 0, transition faders stage 1: also `scene` warps with other TRANSITION values. A debug line gives stage and eye of each request and counts full ticks | As 4. Both stages seen for the right eye; a stage not seen is reported as untested, not passed |
-| 7 | Bottom screen | Row 4's field at `ALBW_SPEED=0`, and at `ALBW_SPEED=100` idle and under CPU load | As 4, for ticks that drew it and ticks that did not; compare only pairs with the same pattern |
+| 6 | Captures and overlays | Pause (`press START`). With `single_screen 1`: Items (`press START`), then `press R` for Map and Gear ([UI-BASELINE.md](../testing/UI-BASELINE.md)). Backdrops use stage 0, transition faders stage 1: also `scene` warps with other TRANSITION values. A debug line gives stage and eye of each request and `+0x210`, and counts the unmodified passes | As 4. Both stages seen for the right eye; a stage not seen is reported as untested, not passed |
+| 7 | Bottom screen | Row 4's field at `ALBW_SPEED=0`, and at `ALBW_SPEED=100` idle and under CPU load | As 4, for ticks that drew it and ticks that did not; compare only pairs with the same pattern. The field at a true 60 fps needs a real GPU: before a release |
 | 8 | Save states | Save with skip or full, load with skip or full: in the same process (`ss`: `ALBW_SS_AT=5600:save:1,6000:load:1`) and a fresh one (`ssfresh`). The gate pairs equal values; run the two crossed pairs by hand, and one save on the frame Pause opens | Same hashes after the load in all four |
 | 9 | 120 fps replay | `r7000` and `ss`, skip and full, with `ALBW_FPS=120 ALBW_FPS_FORCE=1 ALBW_INTERP=1 ALBW_INTERP_VERIFY=1 ALBW_INTERP_PERF=1 ALBW_PACE_TRACE=1`. The hashes cover only the normal frames | `verify-summary` with `mismatched=0`, `skin=n/0` (n > 0) and `status=PASS`; the same published, snapped (`pace-sub:`) and fallback counts, `r7000` at 6998 of 7002 ticks as before; `win_<f>_sub.ppm` (`ALBW_WIN_SHOT`) equal |
 | 10 | Work drops | GL call counts in row 4's areas | Scene fragments down 40% or more |
@@ -276,7 +292,7 @@ Ruins). Phase 2 might bring 20-30 fps if a stall is the cause, but nothing measu
 | # | Question | Recommendation |
 |---|---|---|
 | D1 | Post the 1x / 2x question on #184 now? | **Yes.** It costs one comment and decides Phase 2 |
-| D2 | Skip the right eye by default, before 1.0? | **Yes**, on all platforms, once rows 1-9 of section 6 pass; `ALBW_RIGHT_EYE=1` is the way back |
+| D2 | Skip the right eye by default, before 1.0? | **Yes**, on all platforms, once the merge gate of section 6 is met; `ALBW_RIGHT_EYE=1` is the way back |
 | D3 | Wait for the reporter before Phase 1? | **No.** Its value does not depend on the answer |
 | D4 | Phase 2A before 1.0? | **Only if Phase 0 gives `p` under 0.6**, and first as switches in one test APK |
 | D5 | A scale below 1x? | **Not before 1.0.** Reconsider only if `p` is 0.6 or more and the floor phone needs it |
@@ -319,19 +335,23 @@ Still not checked: the frame-skip trial, "a third of all GL calls", "20 of 27 ms
 
 `native/sdk/right_eye.c` (the wrapper, no state), `gfx_right_eye.h`, the switch and trace in `native/sdk/gfx.c`, a line in
 `native/wraps.txt`, host test `native/sdk/test/right_eye_test.c`. `ALBW_RIGHT_EYE_TRACE=1` (off by default) logs each
-tick with captures waiting: stage and eye of each, and the full ticks so far. It reads the queue as the right-eye pass
-starts, when the left pass has already taken the left eye's requests, so normally only right-eye ones are listed.
+pass that starts with captures waiting: stage and eye of each, the byte `+0x210`, and how many passes were left
+unmodified so far. That is not the number that drew: with `+0x210` not 0 an unmodified pass draws no scene and takes
+no capture. The left pass has normally taken the left eye's requests by then, so only right-eye ones are listed; if
+left-eye ones are listed too, the left pass took none on that tick. The trace checks the queue before it reads an
+entry (base `+0x1d4`, capacity 3, as the constructor `func_0014CEE4` sets them; first 0-2, count 0-3) and only logs
+the values if they are odd (`native/sdk/test/right_eye_trace_test.c`).
 
 One build, skip against `ALBW_RIGHT_EYE=1`, WSL, llvmpipe, 1x:
 
 | Row | Result |
 |---|---|
 | 1 | Green (32- and 64-bit). Red first: 20 failures with the unmodified pass; eight one-line mutants of the wrapper all fail |
-| 2 | Strong `func_0014C804`, defined `__decomp`, no stub: Linux x86, Windows, Android armv7 and ARM64. Draws counted on Linux x86 only; the others were linked, not run. armhf Linux: only the object was compiled (no ARM sysroot here). `link64.sh`: fails with and without this change (`func_00670D14.c`: `ALBW_NAN_NEG` undeclared); both changed objects compile for x86-64 |
+| 2 | Strong `func_0014C804`, defined `__decomp`, no stub: Linux x86, Windows, Android armv7 and ARM64. Draws counted on Linux x86 only; the others were linked, not run. armhf Linux: not released, only the object was compiled (no ARM sysroot here). `link64.sh`: not released, and fails with and without this change (`func_00670D14.c`: `ALBW_NAN_NEG` undeclared); both changed objects compile for x86-64 |
 | 3 | PASS: `vane`, `ss`, `ssfresh` in class A on both sides, `death`, `death_quit`; the whole hash files are equal pair by pair, and so are the shots |
 | 4 | PASS: the seven areas by default, with `widescreen 1`, `zoom 200`, both, and joined windows; 939 pictures each (`ALBW_SHOT` and `ALBW_WIN_SHOT`), 0 different |
 | 5 | PASS with substitutes. Wall-merge 1245 pictures, title and intro 1984, `zelda_talk` 975, 0 different. Wall-merge used an edited copy of the `vane` save (the castle save is not in WSL). Combat: six Keese in the House of Gales (549) and six other enemies in the Ice Ruins (579), 0 different |
-| 6 | PASS: Pause, the item screen, the single-screen menus, transitions 0-8 and 11-13: 0 different. Both stages seen for the right eye: stage 0 from the item screen and the single-screen menus, stage 1 from transitions 4, 7, 8, 11 and 13. Each capture costs one full tick; transition 7 costs two |
+| 6 | PASS: Pause, the item screen, the single-screen menus, transitions 0-8 and 11-13: 0 different. Both stages seen for the right eye: stage 0 from the item screen and the single-screen menus, stage 1 from transitions 4, 7, 8, 11 and 13. Most captures cost one unmodified pass. Transition 7 queues two captures and has three unmodified passes (runs 767, 809 and 810): on the second one `+0x210` was 1, so it drew no scene and took nothing, and the third took the capture (seen again with `+0x210` in the log line: 0, 1, 0) |
 | 7 | PASS at the speeds reached: ticks with and without the bottom screen, 0 different. **Not covered:** the field with the bottom screen drawn every tick, because llvmpipe is too slow there; `zelda_talk` did draw it every tick |
 | 8 | PASS: all four crossings, in the same process and in a fresh one, also with states saved on the frames around the Pause and Items openings: equal hashes and pictures |
 | 9 | PASS: `ss` and `r7000`, `mismatched=0`, `skin=n/0`, `status=PASS`, 6396 of 6402 and 6998 of 7002 ticks on both sides; the window pictures are equal, the in-between ones too |
@@ -346,7 +366,11 @@ often each timing comes up is not known.
 A separate check by another agent on a fresh build found no difference either: other areas and menus, Game Over, wall-merge,
 transitions 1, 4, 7 and 8, 120 fps, and `master` without the wrapper against this build.
 
-**Still to do before a release:** row 2's run on Windows and Android, on real GPUs (the field, the item menu, a room change,
-Game Over), and row 12, the real gain. Not tested at all: bosses, the ending, most cutscenes, StreetPass.
+After the table, a review by another model family led to changes in the trace (wording, `+0x210`, the queue check), its
+new host test and this text. The wrapper's machine code is the same as in the tested build.
+
+**The merge gate of section 6 is met** by this table. **Still to do before a release:** the runs on Windows and Android with
+real GPUs, as listed there: the field, the item menu, a room change, Game Over, and the field at a true 60 fps, which
+also closes row 7. Row 12, the real gain, is open too. Not tested at all: bosses, the ending, most cutscenes, StreetPass.
 
 The debug step `scene` with transition 9, 10 or 14 crashes the game, with this change and without it.
