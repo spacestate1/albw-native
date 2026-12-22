@@ -1,10 +1,29 @@
-/* A load gives its memory back (GitHub #163): the unpacked state (about 100 MB in the game) is freed before the
- * loaded game goes on, not at the next load. The real savestate.c and ss_ctx.c save and load a made-up game
- * (36 MB of memory), stacks and jumps included; the parts behind them (os, gfx, fs, render) are the stubs below.
- * After every step the process's own address space is what it was before the first load. A block this large (over
- * glibc's highest mmap threshold, 32 MB) is unmapped by free, so a reader left behind would crash here. Built -m32 and -m64 by tools/run_host_tests.sh.
+/* Loads and memory (GitHub #163), and loads of damaged states. The real savestate.c, ss_ctx.c and lowmem.c save and
+ * load a made-up game (36 MB of memory), stacks and jumps included; the parts behind them (os, gfx, fs, render) are the
+ * stubs below.
+ *   - A load gives its memory back: the unpacked state (about 100 MB in the game) is freed before the loaded game goes
+ *     on, not at the next load.
+ *   - A refused load says why, changes nothing in the game and keeps no memory, whatever is damaged.
+ * After every step the process's own address space is what it was after the first save. Blocks over 128 KB are always
+ * unmapped by free (mallopt below), so a reader left behind would crash here.
+ * Each case is a process of its own: a load that crashes fails its case, and the others still run.
+ * Built -m32 and -m64 by tools/run_host_tests.sh, and -m64 with -fsanitize=alignment.
  *   ss_load_mem_test <scratch folder> */
+#define _GNU_SOURCE
+#include <malloc.h>
+#include <stdlib.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+/* savestate.c's allocations: the one of fail_malloc bytes, or the next calloc, fails once */
+static size_t fail_malloc;
+static int fail_calloc;
+static void *test_malloc(size_t n) { if (n && n == fail_malloc) { fail_malloc = 0; return NULL; } return malloc(n); }
+static void *test_calloc(size_t k, size_t n) { if (fail_calloc) { fail_calloc = 0; return NULL; } return calloc(k, n); }
+#define malloc test_malloc
+#define calloc test_calloc
 #include "../savestate.c"
+#undef malloc
+#undef calloc
 #include "../../platform/memstat.h"
 #include "ssbuf_block.inc"   /* the state streams (runtime/pmem.c) */
 
@@ -17,7 +36,18 @@ char albw_data[16];
 static uint32_t game_value;                /* the one saved range */
 static uint8_t heap[2][18u << 20], vram[1u << 20], arena[4096];
 static uint8_t os_tls[64];
-static int bad_renderer, converted;
+static int bad_renderer, bad_resize, converted;
+
+/* the main thread's stack: 12 MB with nothing mapped in the 64 MB below it */
+#define STACK_HOLE (64u << 20)
+#define STACK_SIZE (12u << 20)
+static uint8_t *stack_lo;
+void *pmem_stack_slot(int slot, void **lo, void **data) {
+    if (slot) return NULL;
+    if (lo) *lo = stack_lo;
+    if (data) *data = NULL;
+    return stack_lo + STACK_SIZE;
+}
 
 const char *albw_exe_path(void) { static char p[4096]; snprintf(p, sizeof p, "%s/exe", T); return p; }
 int albw_rom_usa(void) { return 0; }
@@ -34,7 +64,12 @@ size_t albw_os_ss_main_tls_size(void) { return sizeof os_tls; }
 void albw_os_ss_main_tls(void *p, size_t n, int restore) { if (restore) memcpy(os_tls, p, n); else memcpy(p, os_tls, n); }
 void albw_os_ss_thr_layout(uint32_t *a, uint32_t *b, uint32_t *c) { *a = *b = *c = 0; }
 void albw_os_ss_write(SsBuf *b) { ss_section(b, 1, os_tls, sizeof os_tls); }
-int albw_os_ss_check(SsBuf *b, char *why, size_t n) { size_t k; (void)why; (void)n; return ss_get_section(b, 1, &k) ? 0 : -1; }
+int albw_os_ss_check(SsBuf *b, char *why, size_t n) {
+    size_t k;
+    if (ss_get_section(b, 1, &k)) return 0;
+    snprintf(why, n, "damaged state (threads)");
+    return -1;
+}
 void albw_os_ss_load(SsBuf *b) { size_t k; memcpy(os_tls, ss_get_section(b, 1, &k), sizeof os_tls); }
 void albw_gfx_vram(uint8_t **p, size_t *n) { *p = vram; *n = sizeof vram; }
 void albw_gfx_ss_write(SsBuf *b) { (void)b; }
@@ -43,8 +78,9 @@ void albw_gfx_ss_load(SsBuf *b) { (void)b; }
 void albw_fs_ss_write(SsBuf *b) { (void)b; }
 int albw_fs_ss_check(SsBuf *b, char *why, size_t n) { (void)b; (void)why; (void)n; return 0; }
 void albw_fs_ss_load(SsBuf *b) { (void)b; }
-int albw_mem_ss_region(int i, uint8_t **p, uint32_t *n) { *p = heap[i]; *n = sizeof heap[i]; return 0; }
-int albw_mem_ss_resize(int i, uint32_t n) { (void)i; (void)n; return 0; }
+/* bad_resize: this run's memory is a page smaller than the state's and cannot grow */
+int albw_mem_ss_region(int i, uint8_t **p, uint32_t *n) { *p = heap[i]; *n = sizeof heap[i] - (bad_resize ? 4096 : 0); return 0; }
+int albw_mem_ss_resize(int i, uint32_t n) { (void)i; (void)n; return -1; }
 static size_t export8(void **out) { *out = calloc(1, 8); return 8; }
 size_t light_ss_export(void **out) { return export8(out); }
 int light_ss_check(const void *p, size_t n) { (void)p; (void)n; return 0; }
@@ -75,50 +111,140 @@ int albw_fs_romfs_read(uint64_t off, void *p, size_t n) { (void)off; (void)p; (v
 void runtime_fatal(const char *fmt, ...) { puts(fmt); exit(3); }
 
 /* ---- the steps. A load goes on from the saved step's frame: what must outlive it is static and volatile. */
-typedef struct { char op; int slot; const char *want; } Step;   /* s save, l load, o make it another build's, b / g bad / good renderer data */
-static const Step steps[] = {
-    {'s', 0, "Saved"}, {'l', 0, "Loaded state 1"}, {'l', 0, "Loaded state 1"},              /* a load straight after a load */
-    {'s', 1, "Saved"}, {'l', 1, "Loaded state 2"}, {'s', 1, "Saved"}, {'l', 0, "Loaded state 1"},   /* save straight after, slots */
-    {'l', 2, "Cannot load state 3: empty"}, {'l', 1, "Loaded state 2"},
-    {'b', 0, NULL}, {'l', 1, "Cannot load state 2: damaged state (renderer)"}, {'g', 0, NULL},      /* refused once unpacked */
-    {'l', 1, "Loaded state 2"}, {'o', 0, NULL}, {'l', 0, "Loaded state 1"}, {'s', 0, "Saved"}, {'l', 0, "Loaded state 1"},
+/* s save, S save with 6 MB of stack in use, l load, o make it another build's, b / g bad / good renderer data,
+ * r / R the memory cannot / can grow, m no memory for the next load's copy of the main thread's stack, c the next calloc
+ * fails, and what damages a state (damage()): L G C W P T O */
+typedef struct { char op; int slot; const char *want; } Step;
+typedef struct { const char *name; int converted; Step steps[24]; } Case;
+#define STACK_WHY "Cannot load state 2: damaged state (the main thread's stack)"
+/* state 1 loads, state 2 (its op: SAVE) is damaged and refused, state 1 loads again */
+#define REFUSED(SAVE, DAMAGE, WHY) {{'s', 0, "Saved"}, {'l', 0, "Loaded state 1"}, {SAVE, 1, "Saved"}, {DAMAGE, 1, NULL}, \
+                                    {'l', 1, WHY}, {'l', 0, "Loaded state 1"}}
+static const Case cases[] = {
+    {"loads give their memory back", 1, {
+        {'s', 0, "Saved"}, {'l', 0, "Loaded state 1"}, {'l', 0, "Loaded state 1"},              /* a load straight after a load */
+        {'s', 1, "Saved"}, {'l', 1, "Loaded state 2"}, {'s', 1, "Saved"}, {'l', 0, "Loaded state 1"},   /* save straight after, slots */
+        {'l', 2, "Cannot load state 3: empty"}, {'l', 1, "Loaded state 2"},
+        {'b', 0, NULL}, {'l', 1, "Cannot load state 2: damaged state (renderer)"}, {'g', 0, NULL},      /* refused once unpacked */
+        {'l', 1, "Loaded state 2"}, {'o', 0, NULL}, {'l', 0, "Loaded state 1"}, {'s', 0, "Saved"}, {'l', 0, "Loaded state 1"}}},
+    /* the main thread's part itself */
+    {"a stack 20 MB too long, over the sections after it", 0, REFUSED('s', 'L', STACK_WHY)},
+    {"a stack that starts below the main thread's", 0, REFUSED('s', 'G', STACK_WHY)},
+    {"a stack that ends short of its base", 0, REFUSED('s', 'C', STACK_WHY)},
+    {"a stack that starts above its base", 0, REFUSED('s', 'W', STACK_WHY)},
+    {"a stack pointer outside the saved stack", 0, REFUSED('s', 'P', STACK_WHY)},
+    /* a good stack of 6 MB, refused for what comes later: its copy is not kept */
+    {"damage right after the main thread's part", 0, REFUSED('S', 'T', "Cannot load state 2: damaged state (main thread)")},
+    {"damage in the last section", 0, REFUSED('S', 'O', "Cannot load state 2: damaged state (threads)")},
+    {"memory that cannot grow", 0, {
+        {'s', 0, "Saved"}, {'l', 0, "Loaded state 1"}, {'S', 1, "Saved"}, {'r', 0, NULL},
+        {'l', 1, "Cannot load state 2: memory resize failed"}, {'R', 0, NULL}, {'l', 0, "Loaded state 1"}}},
+    {"no memory for the main thread's stack", 0, {
+        {'s', 0, "Saved"}, {'l', 0, "Loaded state 1"}, {'S', 1, "Saved"}, {'m', 1, NULL},
+        {'l', 1, "Cannot load state 2: out of memory"}, {'l', 0, "Loaded state 1"}}},
+    {"no memory to convert another build's state", 1, {
+        {'s', 0, "Saved"}, {'o', 0, NULL}, {'c', 0, NULL}, {'l', 0, "Cannot load state 1: out of memory"}, {'l', 0, "Loaded state 1"}}},
 };
+static const Case *volatile cs;
 static volatile int at;
 static volatile long base_kb;
 static volatile uint32_t slot_value[SS_SLOTS];
 
 static long vm_kb(void) { MemStat m; return mem_stat(&m) ? -1 : m.vm_kb; }
 
+/* one value in every part of the made-up game that a state holds */
+static void set_game(uint32_t v) { game_value = v; heap[0][5] = heap[1][5] = vram[5] = arena[5] = os_tls[5] = (uint8_t)v; }
+static int game_is(uint32_t v) {
+    uint8_t c = (uint8_t)v;
+    return game_value == v && heap[0][5] == c && heap[1][5] == c && vram[5] == c && arena[5] == c && os_tls[5] == c;
+}
+
+static void quit(const char *why) { puts(why); fflush(stdout); _exit(2); }
+
 static void other_build(int slot) {   /* the file's build number changed (FileHdr) */
     char p[4096];
     FILE *f = albw_ss_slot_path(slot, p, sizeof p) ? NULL : fopen(p, "r+b");
-    if (!f || fseek(f, offsetof(FileHdr, build), SEEK_SET) || fputc('x', f) == EOF || fclose(f)) { puts("cannot edit the state"); exit(2); }
+    if (!f || fseek(f, offsetof(FileHdr, build), SEEK_SET) || fputc('x', f) == EOF || fclose(f)) quit("cannot edit the state");
 }
 
-static __attribute__((noinline)) void frames(void) {
+/* a state's bytes changed in one place and written back; returns the length of its main thread's stack ('m': only that) */
+static uint32_t damage(int slot, char op) {
+    enum { MORE = 20u << 20 };
+    char p[4096];
+    FileHdr h;
+    MainHdr m;
+    FILE *f = albw_ss_slot_path(slot, p, sizeof p) ? NULL : fopen(p, "rb");
+    if (!f || fread(&h, sizeof h, 1, f) != 1) quit("cannot read the state");
+    uLongf n = (uLongf)h.raw, zn = compressBound((uLong)h.raw + MORE);
+    uint8_t *z = malloc(zn), *b = malloc(n + MORE);
+    if (!z || !b || fread(z, 1, (size_t)h.packed, f) != h.packed || fclose(f) || uncompress(b, &n, z, (uLong)h.packed) != Z_OK)
+        quit("cannot unpack the state");
+    memcpy(&m, b + 4, sizeof m);
+    uint32_t len = m.len;
+    uint8_t *stack = b + 4 + sizeof m, *end = stack + m.len;   /* MTLS follows */
+    uintptr_t *ctx_sp = NULL;
+    for (size_t i = 0; i < sizeof m.ctx.r / sizeof *m.ctx.r; i++) if (m.ctx.r[i] == albw_ctx_sp(&m.ctx)) ctx_sp = &m.ctx.r[i];
+    switch (op) {
+    case 'L': m.len += MORE; break;                       /* the length alone */
+    case 'G':                                             /* longer at its low end, every field to match */
+        memmove(stack + MORE, stack, n - (size_t)(stack - b));
+        memset(stack, 0, MORE);
+        n += MORE; m.len += MORE; m.sp -= MORE; *ctx_sp -= MORE;
+        break;
+    case 'C': memmove(end - 64, end, n - (size_t)(end - b)); n -= 64; m.len -= 64; break;   /* its last 64 bytes gone */
+    case 'W': m.sp = m.base + 4096; *ctx_sp = m.sp + REDZONE; m.len = (uint32_t)(m.base - m.sp); break;   /* wraps */
+    case 'P': *ctx_sp -= 1u << 20; break;
+    case 'T': *end ^= 1; break;                           /* MTLS's tag */
+    case 'O': b[n - sizeof os_tls - 8] ^= 2; break;       /* the OS part's tag */
+    }
+    memcpy(b + 4, &m, sizeof m);
+    if (op != 'm') {
+        if (compress2(z, &zn, b, n, 1) != Z_OK) quit("cannot pack the state");
+        h.raw = n;
+        h.packed = zn;
+        if (!(f = fopen(p, "wb")) || fwrite(&h, sizeof h, 1, f) != 1 || fwrite(z, 1, zn, f) != zn || fclose(f)) quit("cannot write the state");
+    }
+    free(z);
+    free(b);
+    return len;
+}
+
+static __attribute__((noinline)) void run(int op, int slot) { albw_ss_request(op, slot); albw_ss_frame_point(); }
+static __attribute__((noinline)) void run_deep(int op, int slot) {
+    uint8_t deep[6u << 20];
+    __asm__ volatile("" : : "r"(deep) : "memory");   /* (the whole array stays) */
+    run(op, slot);
+    __asm__ volatile("" : : "r"(deep) : "memory");
+}
+
+static __attribute__((noinline)) int frames(void *arg) {
+    (void)arg;
     albw_ss_set_main_base((uintptr_t)__builtin_frame_address(0));
-    while (at < (int)(sizeof steps / sizeof steps[0])) {
-        const Step *s = &steps[at];
+    for (; cs->steps[at].op; at++) {
+        const Step *s = &cs->steps[at];
         if (s->op == 'b' || s->op == 'g') bad_renderer = s->op == 'b';
+        else if (s->op == 'r' || s->op == 'R') bad_resize = s->op == 'r';
         else if (s->op == 'o') other_build(s->slot);
+        else if (s->op == 'c') fail_calloc = 1;
+        else if (s->op == 'm') fail_malloc = damage(s->slot, 'm');
+        else if (!strchr("sSl", s->op)) damage(s->slot, s->op);
         else {
-            if (s->op == 's') slot_value[s->slot] = game_value = 1000 + (uint32_t)at;
-            else game_value = 7;
-            heap[1][5] = (uint8_t)game_value;
-            albw_ss_request(s->op == 's' ? SS_SAVE : SS_LOAD, s->slot);
-            albw_ss_frame_point();
-            s = &steps[at];   /* a load comes back here in the frame of the step that saved */
+            if (s->op != 'l') slot_value[s->slot] = 1000 + (uint32_t)at;
+            set_game(s->op == 'l' ? 7 : slot_value[s->slot]);
+            if (s->op == 'S') run_deep(SS_SAVE, s->slot);
+            else run(s->op == 'l' ? SS_LOAD : SS_SAVE, s->slot);
+            s = &cs->steps[at];   /* a load comes back here in the frame of the step that saved */
             int refused = !strncmp(s->want, "Cannot", 6);
             CHECK(!strncmp(albw_ss_note(), s->want, strlen(s->want)), "step %d: \"%s\", not \"%s\"", at, albw_ss_note(), s->want);
-            CHECK(game_value == (refused ? 7 : slot_value[s->slot]) && heap[1][5] == (uint8_t)game_value,
-                  "step %d: the game's memory is %u", at, game_value);
+            CHECK(game_is(refused ? 7 : slot_value[s->slot]), "step %d: the game's memory is %u", at, game_value);
             long vm = vm_kb();
             if (!at) base_kb = vm;   /* after a first save: its one-time allocations are made */
             CHECK(vm > 0 && vm - base_kb < 4096, "step %d (%c %d): %ld MB of address space more than after the first save",
                   at, s->op, s->slot + 1, (vm - base_kb) / 1024);
         }
-        at++;
     }
+    CHECK(converted == cs->converted, "%d states converted, not %d", converted, cs->converted);
+    return fails;
 }
 
 int main(int argc, char **argv) {
@@ -127,15 +253,33 @@ int main(int argc, char **argv) {
     T = argv[1];
     setenv("ALBW_STATE_DIR", T, 1);
     setenv("ALBW_SS_NO_ROMFS_REPAIR", "1", 1);   /* no mounted RomFS in albw_data */
+    mallopt(M_MMAP_THRESHOLD, 128 << 10);        /* fixed: glibc raises it after a large free, and keeps that block */
     snprintf(p, sizeof p, "%s.ssmap", albw_exe_path());
     FILE *f = fopen(p, "w");
     if (!f || fprintf(f, "albw_data %lx\n%lx %lx game\n", (unsigned long)(uintptr_t)albw_data,
                       (unsigned long)(uintptr_t)&game_value, (unsigned long)sizeof game_value) < 0 || fclose(f)) return 2;
     if (!(f = fopen(albw_exe_path(), "w")) || fclose(f)) return 2;
+    uint8_t *m = mmap(NULL, STACK_HOLE + STACK_SIZE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (m == MAP_FAILED || mprotect(m + STACK_HOLE, STACK_SIZE, PROT_READ | PROT_WRITE)) return 2;
+    stack_lo = m + STACK_HOLE;
     srand(1);
     for (size_t i = 0; i < sizeof heap[0]; i += 4096) heap[0][i] = (uint8_t)rand();
-    frames();
-    CHECK(converted == 1, "%d states converted, not 1", converted);
-    printf("ss_load_mem_test (%zu-bit): %s (%d failures)\n", sizeof(size_t) * 8, fails ? "FAILED" : "ok", fails);
-    return fails != 0;
+    int bad = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+        fflush(stdout);
+        pid_t pid = fork();
+        if (!pid) {
+            cs = &cases[i];
+            int r = albw_run_on_low_stack(frames, NULL, STACK_SIZE);
+            fflush(stdout);
+            _exit(r != 0);
+        }
+        int st = 0;
+        if (pid < 0 || waitpid(pid, &st, 0) != pid) return 2;
+        if (WIFSIGNALED(st)) printf("FAIL: crashed (signal %d)\n", WTERMSIG(st));
+        if (st) { printf("FAILED case: %s\n", cases[i].name); bad++; }
+    }
+    printf("ss_load_mem_test (%zu-bit): %s (%d of %zu cases failed)\n", sizeof(size_t) * 8, bad ? "FAILED" : "ok", bad,
+           sizeof cases / sizeof *cases);
+    return bad != 0;
 }
