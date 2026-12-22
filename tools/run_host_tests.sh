@@ -847,6 +847,10 @@ EOF
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror \
             native/sdk/render_early.c native/sdk/test/render_early_test.c -o "$TMP/render_early_test$m" || return 1
         "$TMP/render_early_test$m" || return 1
+        # right-eye pass wrapper of 0014C804 (sdk/right_eye.c; SPEC-low-end-rendering 4.1)
+        clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror \
+            native/sdk/right_eye.c native/sdk/test/right_eye_test.c -o "$TMP/right_eye_test$m" || return 1
+        "$TMP/right_eye_test$m" || return 1
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror \
             native/platform/test/pacing_test.c -o "$TMP/pacing_test$m" || return 1
         "$TMP/pacing_test$m" || return 1
@@ -1606,7 +1610,7 @@ suite_lms() {
 run_suite "check_arm_ptrs" suite_arm_ptrs
 run_suite "scripts_and_metadata" suite_scripts_and_metadata
 run_suite "render_standalone (spec_key, prog_cache, fogcmd, interp, fraglight_lut, render_shadow, interp_sandbox, texpack_async)" suite_render_standalone
-run_suite "platform_standalone (render_early, pacing, perfstats, update_ui, update_flow, update_install, rumble, readback)" suite_platform_standalone
+run_suite "platform_standalone (render_early, right_eye, pacing, perfstats, update_ui, update_flow, update_install, rumble, readback)" suite_platform_standalone
 run_suite "linux_launch (GL symbol export / LD_PRELOAD interposition #82, video driver retry #81, AppImage update)" suite_linux_launch
 run_suite "layout (layout.cfg, window geometry)" suite_layout
 run_suite "qt_c_compile (fe_gl, fe_plat, input_no_rumble)" suite_qt_c_compile

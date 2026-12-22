@@ -95,6 +95,7 @@
 #include "../runtime/runtime.h"
 #include "../include/gptr.h" /* ALBW_GP: game pointer words (x86-64 low-4GB build) */
 #include "gfx_early.h"       /* render-then-present helpers (sdk/render_early.c) */
+#include "gfx_right_eye.h"   /* the right-eye pass switch (sdk/right_eye.c) */
 
 #ifndef MAP_FIXED_NOREPLACE
 #define MAP_FIXED_NOREPLACE 0x100000
@@ -1944,6 +1945,39 @@ __attribute__((noinline)) void albw_gfx_mark_early_submission(uint32_t top_dbuf_
                 (double)r_max / 1e6, (unsigned long long)r_off,
                 (unsigned long long)r_n, (unsigned)top_dbuf_id, (unsigned)bot_dbuf_id);
     }
+}
+
+/* ================================================================== the right-eye pass (sdk/right_eye.c)
+ * Its switch and trace: here, out of struct G, because right_eye.o is saved in save states (as above). */
+int albw_gfx_right_eye_enabled(void) {
+    static int on = -1;                  /* ALBW_RIGHT_EYE (default 0) */
+    if (on < 0) {
+        const char *e = getenv("ALBW_RIGHT_EYE");
+        on = e && e[0] == '1' && e[1] == 0;
+    }
+    return on;
+}
+
+void albw_gfx_right_eye_trace(uint32_t self, int full) {
+    static int on = -1;                  /* ALBW_RIGHT_EYE_TRACE=1 */
+    static unsigned long runs, fulls;
+    if (on < 0) {
+        const char *e = getenv("ALBW_RIGHT_EYE_TRACE");
+        on = e && e[0] == '1' && e[1] == 0;
+        if (on) gfx_log("right-eye: trace on, ALBW_RIGHT_EYE=%d", albw_gfx_right_eye_enabled());
+    }
+    if (!on) return;
+    runs++;
+    fulls += full != 0;
+    /* the request queue 00231CE4 fills: a ring of 0x14-byte entries (+0xC stage, +0xD eye) */
+    const int32_t *q = (const int32_t *)(uintptr_t)(self + 0x1c4);   /* entries, capacity, first, count */
+    char list[96];
+    int len = 0;
+    for (int32_t i = 0; q[1] > 0 && i < q[3] && len < 72; i++) {
+        const uint8_t *r = (const uint8_t *)(uintptr_t)((uint32_t)q[0] + (uint32_t)((q[2] + i) % q[1]) * 0x14u);
+        len += snprintf(list + len, sizeof list - (size_t)len, " stage=%d eye=%d", r[0xc], r[0xd]);
+    }
+    if (len) gfx_log("right-eye: run %lu full=%d (%lu in full so far), captures waiting:%s", runs, full, fulls, list);
 }
 
 /* frame interpolation producer (gfx_early.h): host-side state only (this object is not saved) */
