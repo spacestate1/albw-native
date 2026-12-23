@@ -638,7 +638,7 @@ static __attribute__((noinline)) size_t qol_report_text(char *buf, size_t cap) {
     const float *p = route_player_pos();
     if (p) QOL_PUT("Link:      %.2f %.2f %.2f\n", p[0], p[1], p[2]);
     QOL_PUT("controllers: %d\n", in.controllers);
-    QOL_PUT("menu language: %s\n", menu_lang_key(menu_lang_get()));
+    QOL_PUT("menu language: %s (%s)\n", menu_lang_key(menu_lang_get()), menu_lang_setting() ? "set" : "auto");
     QOL_PUT("\nchanged settings (value, then the default):\n");
     int any = 0, keep_pad = g_bind_pad;
     for (int i = 0; i < MI_BIND_BASE + 2 * IN_ACTION_COUNT; i++) {
@@ -1280,6 +1280,8 @@ static __attribute__((noinline)) void plat_qol_slot_preview(const UiWorkspaceLay
  *   cvd off|protan|deutan|tritan   bright N   contrast N   (picture settings, not saved)
  *   input kb|pad|touch  hint style  activate      Enter on the row   close   close the menu
  *   lang CODE     the menu in another language (en, fr ... zh), not saved
+ *   section N     the section N, 1..6        down N    Down pressed N times      langmenu   the language picker
+ *   drawtime N    log the median time of N draws of the open menu
  *   key F6|F7|F8  press a key       shot NAME     the menu window as ALBW_SHOT_DIR/NAME.png (menu only)
  *   rescale N     Resolution N x at the next frame end (with "key F6" in the same step run: the save
  *                 and the change fall in one plat_end_frame, the save first)
@@ -1288,7 +1290,31 @@ static struct {
     char *text, *at;
     long wait;
     int done;
+    int measuring;   /* drawtime's own menu_draw calls run no steps */
 } g_qs;
+
+static int qol_cmp_u64(const void *a, const void *b) {
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return x < y ? -1 : x > y;
+}
+/* the open menu drawn n times, each until the GPU is done (no swap, no pacing): the median */
+static __attribute__((noinline)) void qol_script_drawtime(int n) {
+    static uint64_t ns[1000];
+    if (!g_menu_open || n < 1) return;
+    if (n > 1000) n = 1000;
+    int ww = g_menu_wl.m.fb_w, wh = g_menu_wl.m.fb_h;
+    g_qs.measuring = 1;
+    for (int i = 0; i < n; i++) {
+        uint64_t t = plat_ticks_ns();
+        menu_draw(ww, wh);
+        uint32_t pixel;
+        glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &pixel);   /* waits for the GPU */
+        ns[i] = plat_ticks_ns() - t;
+    }
+    g_qs.measuring = 0;
+    qsort(ns, (size_t)n, sizeof *ns, qol_cmp_u64);
+    fprintf(stderr, "qol script: drawtime %s: median %.3f ms of %d draws\n", menu_lang_key(menu_lang_get()), (double)ns[n / 2] / 1e6, n);
+}
 
 static __attribute__((noinline)) void qol_script_shot(const char *name, int fb_w, int fb_h) {
     const char *dir = getenv("ALBW_SHOT_DIR");
@@ -1327,7 +1353,7 @@ static __attribute__((noinline)) int qol_script_row(int mi) {
 
 /* runs steps until one waits; in_menu: called after menu_draw (fb_w x fb_h is the menu window) */
 static __attribute__((noinline)) void plat_qol_script(int in_menu, int fb_w, int fb_h) {
-    if (g_qs.done) return;
+    if (g_qs.done || g_qs.measuring) return;
     if (!g_qs.text) {
         const char *e = getenv("ALBW_QOL_SCRIPT");
         size_t len = e ? strlen(e) : 0;   /* (no strdup: the Windows loader does not provide it) */
@@ -1371,6 +1397,15 @@ static __attribute__((noinline)) void plat_qol_script(int in_menu, int fb_w, int
         } else if (!strcmp(step, "lang")) {
             for (int l = ML_EN; l < ML_COUNT; l++)
                 if (!strcmp(arg, menu_lang_key(l))) menu_lang_apply(l);
+        } else if (!strcmp(step, "section")) {
+            menu_switch(atoi(arg) - 1 - g_menu_cur);
+        } else if (!strcmp(step, "down")) {
+            for (int i = atoi(arg); i > 0; i--) menu_move(1);
+        } else if (!strcmp(step, "langmenu")) {
+            menu_lang_open(1);
+        } else if (!strcmp(step, "drawtime")) {
+            qol_script_drawtime(atoi(arg));
+            return;
         } else if (!strcmp(step, "cvd")) {
             for (int c = 0; c < LAYOUT_CVD_COUNT; c++)
                 if (!strcmp(arg, layout_cvd_key(c))) g_layout_cfg.cvd = c;

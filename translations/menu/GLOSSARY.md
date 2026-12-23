@@ -123,11 +123,11 @@ Key names stand here and nowhere else, in the form to use everywhere (capitals t
 | **Off** | Non `e` | Aus `EDPTZ` | No `e` | No `EDPT` | إيقاف `ED` | Não `e` | 关 `EDT` | as On |
 | **Auto** | Auto `EDZ` | Automatisch `EDTZ` | Auto `EDZ` | Auto `EZ` | تلقائي `EDPT` | Auto `EZ` | 自动 `EDPTZ` |  |
 | **Default** | Par défaut `EDPT` | Standard `EDTZ` | Predefinito `EPT` | Predeterminado `ET` | افتراضي `ED` | Padrão `EDPTZ` | 默认 `EDPTZ` | in "Default: %s" and as a value it stands for "the default value" (it, es: masculine, whatever the label) |
-| **None (save folder)** | Aucun `EDPTZ` | Keiner `o` | Nessuna `EZ` | Ninguna `EZ` | لا يوجد `o` | Nenhuma `o` | 无 `EDPTZ` | context "save folder": no folder to choose (Ordner, cartella, carpeta, pasta). Elsewhere the form that noun needs |
+| **None (save folder)** | Aucun `EDPTZ` | Keiner `o` | Nessuna `EZ` | Ninguno `EZ` | لا يوجد `o` | Nenhuma `o` | 无 `EDPTZ` | context "save folder": no folder to choose (Ordner, cartella, conjunto, pasta). Elsewhere the form that noun needs |
 | **Empty (slot)** | Vide `ED` | Leer `ED` | Vuoto `ED` | Vacía `ED` | فارغة `e` | Vazio `ED` | 空 `ED` | agrees with "slot": es, ar feminine |
-| **Low (vibration)** | Faible `ED` | Niedrig `EDPT` | Bassa `EDP` | Baja `EPT` | منخفض `EP` | Baixa `EPT` | 弱 `o` | context "vibration": agrees with it (fr, it, es, pt feminine) |
-| **Medium (vibration)** | Moyenne `ET` | Mittel `EDPT` | Media `EP` | Media `ET` | متوسط `EDP` | Média `ET` | 中 `o` |  |
-| **High (vibration)** | Forte `e` | Hoch `EDPT` | Alta `EDPT` | Alta `ET` | مرتفع `o` | Alta `EPT` | 强 `o` |  |
+| **Low (vibration)** | Faible `ED` | Niedrig `EDPT` | Bassa `EDP` | Baja `EPT` | منخفضة `EP` | Baixa `EPT` | 弱 `o` | context "vibration": agrees with it (fr, it, es, ar, pt feminine) |
+| **Medium (vibration)** | Moyenne `ET` | Mittel `EDPT` | Media `EP` | Media `ET` | متوسطة `EDP` | Média `ET` | 中 `o` |  |
+| **High (vibration)** | Forte `e` | Hoch `EDPT` | Alta `EDPT` | Alta `ET` | مرتفعة `o` | Alta `EPT` | 强 `o` |  |
 | **Unavailable** | Indisponible `e` | Nicht verfügbar `e` | Non disponibile `e` | No disponible `e` | غير متاح `e` | Indisponível `e` | 不可用 `e` |  |
 | **Unlimited** | Illimitée `ED` | Unbegrenzt `EDP` | Illimitata `e` | Ilimitada `e` | غير محدودة `e` | Ilimitada `e` | 无限制 `EDP` | only for the game speed: agrees with "speed" |
 | **Smooth (filter)** | Lisse `e` | Weich `o` | Morbido `e` | Suave `e` | ناعم `e` | Suave `e` | 平滑 `e` |  |

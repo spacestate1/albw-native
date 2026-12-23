@@ -45,7 +45,7 @@ enum {
     MI_CVD, MI_VOLUME, MI_AUDIO_DEV, MI_WALK_SPEED, MI_LED,
     MI_BG_PAUSE, MI_BG_MUTE, MI_BG_INPUT,
     MI_UPD_GET, MI_UPD_LATER, MI_UPD_SKIP, MI_PAD_LAYOUT, MI_TEXTURE_FOLDER,
-    MI_FRAME_RATE,
+    MI_FRAME_RATE, MI_MENU_LANG,
     MI_COUNT
 };
 
@@ -54,6 +54,15 @@ enum {
 static int g_search_on;
 static char g_search_q[64];
 static UiRect g_search_pill;   /* header pill, set by menu_draw (0 size: not drawn) */
+static UiHeaderLayout g_menu_header;   /* set by menu_draw */
+/* this menu's language: the button in the header and the picker it opens (menu_lang_open) */
+static int g_menu_lang_focus;  /* the button is selected, not a row (g_menu_sel stays a row) */
+static int g_lang_pick;        /* the picker is open */
+static int g_lang_sel;         /* its selected entry: 0 Auto, 1 .. 8 as LayoutConfig.menu_language */
+static int g_menu_lang_override = -1;  /* ALBW_MENU_LANGUAGE for this run, until the player picks one; -1: none */
+static int g_menu_lang_auto = ML_EN;   /* what Auto gives on this computer */
+static MENU_NOINLINE void menu_lang_choose(int setting);
+static MENU_NOINLINE void menu_lang_open(int from_button);
 static int g_menu_walk_pct;    /* slider mirror of input.cfg walk_speed */
 static int menu_find_item(int mi, int *sec, int *row);
 static MENU_NOINLINE void menu_search_open(int on);
@@ -774,12 +783,33 @@ static MENU_NOINLINE int menu_bind_conflict(int a, char *out, size_t n) {
     return hits;
 }
 
-static const char *const language_names[] = {
-    /* TR: the game's language is the system's */
-    N_(VALUE, "System"),
-    N_(VALUE, "English"), N_(VALUE, "French"), N_(VALUE, "German"), N_(VALUE, "Italian"), N_(VALUE, "Spanish"),
-    N_(VALUE, "Arabic"), N_(VALUE, "Portuguese"), N_(VALUE, "Chinese"),
-};
+/* menu_language as it counts for this run */
+static int menu_lang_setting(void) {
+    return g_menu_lang_override >= 0 ? g_menu_lang_override : g_layout_cfg.menu_language;
+}
+
+/* A language's own name, or its English one where the letters for it did not load */
+static const char *menu_lang_drawn_name(int lang) {
+    int atlas = lang == ML_ZH ? UI_ATLAS_ZH : lang == ML_AR ? UI_ATLAS_AR : UI_ATLAS_INTER;
+    return !ui_atlas_ready || ui_atlas_ready(atlas) ? menu_lang_shown_name(lang) : menu_lang_english_name(lang);
+}
+
+/* The row that changes the menu's language: its English name stays, in brackets, so that a player who cannot
+ * read the menu finds it: "Idioma del menú (Menu language)" */
+static MENU_NOINLINE const char *menu_lang_label(char *buf, size_t n) {
+    /* TR: the language of this menu's own texts, not of the game; the menu adds the English name in brackets */
+    const char *own = TR(LABEL, "Menu language");
+    if (strcmp(own, "Menu language")) snprintf(buf, n, "%s (Menu language)", own);
+    else snprintf(buf, n, "%s", own);
+    return buf;
+}
+/* An entry of the picker, and the Menu language row's value */
+static MENU_NOINLINE const char *menu_lang_entry_name(char *buf, size_t n, int setting) {
+    if (setting) return menu_lang_drawn_name(setting);
+    /* TR: this menu's language is chosen by itself; %s is the one it chose, by its own name, e.g. "English" */
+    ui_fmt(buf, n, TRF(VALUE, "Auto: %s"), menu_lang_drawn_name(g_menu_lang_auto));
+    return buf;
+}
 
 /* separate windows: which are shown (1 top, 2 bottom) */
 static int menu_windows_shown(void) {
@@ -807,7 +837,10 @@ static MENU_NOINLINE const char *menu_value_name(int i, int v) {
         NC_(VALUE, "show fps", "Title"),
     };
     switch (i) {
-    case MI_LANG: return TRV(language_names[(unsigned)v < sizeof language_names / sizeof *language_names ? v : 0]);
+    case MI_LANG:
+        /* TR: the game's language is the system's */
+        return v >= ML_EN && v < ML_COUNT ? menu_lang_drawn_name(v) : TR(VALUE, "System");
+    case MI_MENU_LANG: return v >= ML_EN && v < ML_COUNT ? menu_lang_drawn_name(v) : TRV(auto_nm[2]);
     case MI_RES: return "1x (400x240)";   /* the default; the row counts pixels */
     case MI_FRAME_RATE: return "60 Hz";   /* the default; the row says whether 120 Hz runs */
     case MI_FILTER:
@@ -890,6 +923,7 @@ static MENU_NOINLINE int menu_item_modified(int i, char *def_buf, size_t def_n) 
     int now, dv, percent = 0;   /* the value, the default */
     switch (i) {
     case MI_LANG: now = c->language, dv = def.language; break;
+    case MI_MENU_LANG: now = menu_lang_setting(), dv = def.menu_language; break;
     case MI_FULLSCREEN: now = menu_fullscreen(), dv = def.fullscreen; break;
     case MI_RES: now = render_get_scale(), dv = def.render_scale; break;
     case MI_WIDE: now = plat_widescreen_effective(), dv = def.widescreen; break;
@@ -986,6 +1020,7 @@ static MENU_NOINLINE int menu_reset_item(int i) {
     }
     switch (i) {
     case MI_LANG: menu_preview_language(def.language); return 1;
+    case MI_MENU_LANG: menu_lang_choose(def.menu_language); return 1;
     case MI_FULLSCREEN: plat_fullscreen_set(def.fullscreen); break;
     case MI_RES: plat_apply_render_scale(def.render_scale); g_layout_cfg.render_scale = render_get_scale(); plat_layout_changed(); break;
     case MI_WIDE: plat_widescreen_set(def.widescreen); break;
@@ -1056,6 +1091,9 @@ static MENU_NOINLINE const char *menu_help(int i) {
     case MI_SS_LOAD: return TR(HELP, "Restore the saved snapshot from the active slot (shortcut F7).");
     case MI_SET_SEL: return TR(HELP, "Select a speedrun or practice save-set folder from save-sets/.");
     case MI_SET_LOAD: return TR(HELP, "Back up current save files, apply the selected save set, and restart.");
+    case MI_MENU_LANG:
+        return TR(HELP, "Language of this menu. Auto: the game language if you chose one, else the language of your computer "
+                        "or phone. Changes at once.");
     case MI_LANG:
 #ifdef ALBW_ANDROID   /* no README or ~/.local on a phone: the app's own folder (android.c makes both). The whole
                        * path first: a portrait phone's detail card shows 2 or 3 lines (menu_help_fit_test) */
@@ -1268,6 +1306,14 @@ static MENU_NOINLINE void menu_describe_row(int i, char *lbl, size_t ln, char *v
         spec->kind = UI_ROW_CONFIRM;
         spec->armed = set_armed();
         break;
+    case MI_MENU_LANG: {
+        char name[UI_VALUE_BYTES];
+        char title[UI_VALUE_BYTES];
+        LBL(menu_lang_label(title, sizeof title));
+        VAL(menu_lang_entry_name(name, sizeof name, menu_lang_setting()));
+        spec->kind = UI_ROW_CYCLE;
+        break;
+    }
     case MI_LANG: {
         int lang = menu_game_language();
         const char *name = menu_value_name(i, lang);
@@ -1771,7 +1817,7 @@ static MENU_NOINLINE int menu_collect_section(int sec, int *out, int max_n) {
     switch (sec) {
     case UI_SEC_FILE:
         ADD(MI_RESUME); ADD(MI_SS_SLOT); ADD(MI_SS_SAVE); ADD(MI_SS_LOAD);
-        ADD(MI_SET_SEL); ADD(MI_SET_LOAD); ADD(MI_LANG); ADD(MI_RESET); ADD(MI_QUIT);
+        ADD(MI_SET_SEL); ADD(MI_SET_LOAD); ADD(MI_MENU_LANG); ADD(MI_LANG); ADD(MI_RESET); ADD(MI_QUIT);
         break;
     case UI_SEC_DISPLAY:
 #ifndef ALBW_ANDROID
@@ -1854,7 +1900,7 @@ static MENU_NOINLINE void menu_exec_confirm(int i) {
             break;
         }
         g_layout_cfg.language = next.language;
-        fprintf(stderr, "menu: restarting for language %s\n", language_names[next.language]);
+        fprintf(stderr, "menu: restarting for language %s\n", next.language ? menu_lang_key(next.language) : "system");
         plat_restart();
         break;
     }
@@ -2014,6 +2060,7 @@ static MENU_NOINLINE void menu_activate(int i, int dir) {
     case MI_SINGLE: plat_single_screen_set(!g_layout_cfg.single_screen); break;
     case MI_SS_START: g_layout_cfg.ss_start ^= 1; plat_layout_changed(); break;
     case MI_SS_ITEMS: g_layout_cfg.ss_items ^= 1; plat_layout_changed(); break;
+    case MI_MENU_LANG: menu_lang_open(0); break;
     case MI_LANG:
         menu_preview_language(layout_language_next(menu_game_language(), dir, albw_rom_usa()));   /* USA ROM: no DE / IT */
         break;
@@ -2210,11 +2257,28 @@ static MENU_NOINLINE void menu_sync_scroll(void) {
     g_menu_scroll_y = ui_workspace_ensure_visible(&g_menu_wl, g_menu_sel, g_menu_scroll_y);
 }
 
+/* Up and Down go in a circle: the language button, the first row .. the last row, the button. 1: the step began or ended at
+ * the button. Page keys (d of more than one) keep to the rows. */
+static MENU_NOINLINE int menu_lang_step(int d, int n) {
+    if (d != 1 && d != -1) return 0;
+    if (g_menu_lang_focus) {
+        if (n <= 0) return 1;
+        g_menu_lang_focus = 0;
+        g_menu_sel = d > 0 ? 0 : n - 1;
+        menu_sync_scroll();
+        return 1;
+    }
+    if (n > 0 && g_menu_sel + d >= 0 && g_menu_sel + d < n) return 0;
+    g_menu_lang_focus = 1;
+    return 1;
+}
+
 static MENU_NOINLINE void menu_move(int d) {
     int items[UI_MAX_VISIBLE_ROWS];
     int n = menu_collect_items(g_menu_cur, items, UI_MAX_VISIBLE_ROWS);
-    if (n <= 0) return;
     menu_disarm_confirm();
+    if (menu_lang_step(d, n)) return;
+    if (n <= 0) return;
     g_menu_sel = ((g_menu_sel + d) % n + n) % n;
     menu_sync_scroll();
 }
@@ -2222,6 +2286,7 @@ static MENU_NOINLINE void menu_move(int d) {
 static MENU_NOINLINE void menu_switch(int d) {
     if (g_search_on) menu_search_open(0);   /* a section tab / Tab / LB / RB leaves the search for that section */
     menu_disarm_confirm();
+    g_menu_lang_focus = 0;
     g_menu_wl_valid = 0;
     g_menu_cur = ((g_menu_cur + d) % UI_SEC_COUNT + UI_SEC_COUNT) % UI_SEC_COUNT;
     g_menu_sel = 0;
@@ -2274,9 +2339,188 @@ static int menu_hit_search_pill(float mx, float my) {
            my >= g_search_pill.y && my < g_search_pill.y + g_search_pill.h;
 }
 
-/* ------------------------------------------------------------------ Touch Bridge (used by vpad.c) */
 #ifdef ALBW_ANDROID
 static void vpad_menu_reset(void);
+#endif
+static int g_menu_stick_lock;   /* the left stick's axes that made their move: centred before the next */
+static int g_hover_lang;        /* the mouse is over the language button */
+
+/* The left stick's step: -1 or 1 once per push, else 0 */
+static MENU_NOINLINE int menu_stick_step(const SDL_Event *e, int *vertical) {
+    int ax = e->gaxis.axis, v = e->gaxis.value;
+    if (ax != SDL_GAMEPAD_AXIS_LEFTX && ax != SDL_GAMEPAD_AXIS_LEFTY) return 0;
+    int dir = v > IN_MENU_STICK ? 1 : v < -IN_MENU_STICK ? -1 : 0;
+    int bit = ax == SDL_GAMEPAD_AXIS_LEFTX ? 2 : 1;
+    if (!dir) { g_menu_stick_lock &= ~bit; return 0; }
+    if (!g_menu_open || (g_menu_stick_lock & bit)) return 0;
+    g_menu_stick_lock |= bit;
+    g_input_hint_kind = 1;
+    *vertical = ax == SDL_GAMEPAD_AXIS_LEFTY;
+    return dir;
+}
+
+/* ------------------------------------------------------------------ Language button and picker */
+static UiLangPicker g_lang_layout;          /* set by menu_lang_draw */
+static int g_lang_drawn;                    /* ... since the picker opened: before that nothing can be hit */
+static int g_lang_down;                     /* what the finger went down on */
+
+static int menu_hit_lang_button(float mx, float my) {
+    UiRect r = g_menu_header.lang_touch;
+    return g_menu_wl_valid && mx >= r.x && mx < r.x + r.w && my >= r.y && my < r.y + r.h;
+}
+
+/* from_button: the header's button has the focus afterwards, else the row it was opened from */
+static MENU_NOINLINE void menu_lang_open(int from_button) {
+    menu_disarm_confirm();
+    g_slider_drag_mi = -1;
+    g_scroll_drag = 0;
+    g_bind_wait = -1;   /* a finger can come while a binding waits for its key */
+    g_menu_lang_focus = from_button;
+    g_lang_pick = 1;
+    g_lang_sel = menu_lang_setting();
+    g_lang_drawn = 0;
+    g_lang_down = UI_LANG_HIT_NONE;
+#ifdef ALBW_ANDROID
+    vpad_menu_reset();   /* a finger already down does nothing until it is lifted */
+#endif
+}
+
+static MENU_NOINLINE void menu_lang_close(void) {
+    g_lang_pick = 0;
+#ifdef ALBW_ANDROID
+    vpad_menu_reset();
+#endif
+}
+
+static MENU_NOINLINE void menu_lang_accept(int entry) {
+    int focus = g_menu_lang_focus;
+    menu_lang_close();
+    if (g_search_on) menu_search_open(0);
+    g_menu_lang_focus = focus;
+    menu_lang_choose(entry);
+}
+
+static MENU_NOINLINE int menu_lang_hit(float mx, float my) {
+    return g_lang_drawn ? ui_lang_picker_hit(&g_lang_layout, mx, my) : UI_LANG_HIT_NONE;
+}
+
+static MENU_NOINLINE void menu_lang_click(float mx, float my) {
+    int hit = menu_lang_hit(mx, my);
+    if (hit >= 0) menu_lang_accept(hit);
+    else if (hit == UI_LANG_HIT_CLOSE) menu_lang_close();
+}
+
+static MENU_NOINLINE int menu_lang_key_event(const SDL_Event *e) {
+    SDL_Keycode k = e->key.key;
+    int enter = k == SDLK_RETURN || k == SDLK_KP_ENTER;
+    if (k == SDLK_F11 || (enter && (e->key.mod & SDL_KMOD_ALT))) return 0;   /* fullscreen, as in the menu */
+    g_input_hint_kind = 0;
+    if (k == SDLK_UP || k == SDLK_DOWN) g_lang_sel = ui_lang_picker_step(g_lang_layout.columns, g_lang_sel, 0, k == SDLK_UP ? -1 : 1);
+    else if (k == SDLK_LEFT || k == SDLK_RIGHT) g_lang_sel = ui_lang_picker_step(g_lang_layout.columns, g_lang_sel, k == SDLK_LEFT ? -1 : 1, 0);
+    else if (e->key.repeat) return 1;
+    else if (enter || k == SDLK_SPACE) menu_lang_accept(g_lang_sel);
+    else if (k == SDLK_ESCAPE || k == SDLK_AC_BACK) menu_lang_close();
+    return 1;
+}
+
+static MENU_NOINLINE void menu_lang_pad_event(const SDL_Event *e) {
+    int dx = 0, dy = 0;
+    g_input_hint_kind = 1;
+    switch (input_menu_button(e->gbutton.which, e->gbutton.button)) {
+    case SDL_GAMEPAD_BUTTON_DPAD_UP: dy = -1; break;
+    case SDL_GAMEPAD_BUTTON_DPAD_DOWN: dy = 1; break;
+    case SDL_GAMEPAD_BUTTON_DPAD_LEFT: dx = -1; break;
+    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: dx = 1; break;
+    case SDL_GAMEPAD_BUTTON_SOUTH: menu_lang_accept(g_lang_sel); return;
+    case SDL_GAMEPAD_BUTTON_EAST:
+    case SDL_GAMEPAD_BUTTON_START:
+    case SDL_GAMEPAD_BUTTON_BACK:
+    case SDL_GAMEPAD_BUTTON_LEFT_STICK: menu_lang_close(); return;
+    default: return;
+    }
+    g_lang_sel = ui_lang_picker_step(g_lang_layout.columns, g_lang_sel, dx, dy);
+}
+
+/* The open picker's events. 1: done; 0: the menu's as ever (the window, controllers that come and go, releases) */
+static MENU_NOINLINE int menu_lang_event(const SDL_Event *e) {
+    SDL_Window *mw = menu_window();
+    SDL_WindowID mwid = mw ? SDL_GetWindowID(mw) : 0;
+    float pd = SDL_GetWindowPixelDensity(mw);
+    switch (e->type) {
+    case SDL_EVENT_KEY_DOWN: return menu_lang_key_event(e);
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+        input_handle_event(e);   /* the active controller */
+        menu_lang_pad_event(e);
+        return 1;
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
+        int vertical = 0;
+        input_handle_event(e);
+        int dir = menu_stick_step(e, &vertical);
+        if (dir) g_lang_sel = ui_lang_picker_step(g_lang_layout.columns, g_lang_sel, vertical ? 0 : dir, vertical ? dir : 0);
+        return 1;
+    }
+    case SDL_EVENT_MOUSE_MOTION: {
+        int hit = mwid && e->motion.windowID != mwid ? UI_LANG_HIT_NONE : menu_lang_hit(e->motion.x * pd, e->motion.y * pd);
+        if (hit >= 0) g_lang_sel = hit;
+        return 1;
+    }
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        if (e->button.which != SDL_TOUCH_MOUSEID) g_input_hint_kind = 0;
+        if (e->button.button == SDL_BUTTON_LEFT && !(mwid && e->button.windowID != mwid))
+            menu_lang_click(e->button.x * pd, e->button.y * pd);
+        return 1;
+    case SDL_EVENT_MOUSE_WHEEL:
+    case SDL_EVENT_TEXT_INPUT: return 1;
+    default: return 0;
+    }
+}
+
+/* The header's button has the focus: accept opens the picker, what would act on a row does nothing. 1: done */
+static MENU_NOINLINE int menu_lang_focus_event(const SDL_Event *e) {
+    if (e->type == SDL_EVENT_KEY_DOWN) {
+        switch (e->key.key) {
+        case SDLK_RETURN: case SDLK_KP_ENTER:
+            if (e->key.mod & SDL_KMOD_ALT) return 0;   /* fullscreen */
+            break;
+        case SDLK_SPACE:
+            if (g_search_on) return 0;   /* it types */
+            break;
+        case SDLK_BACKSPACE: return !g_search_on;
+        case SDLK_LEFT: case SDLK_RIGHT: case SDLK_PAGEUP: case SDLK_PAGEDOWN: case SDLK_DELETE: case SDLK_P: case SDLK_T:
+        case SDLK_PLUS: case SDLK_EQUALS: case SDLK_KP_PLUS: case SDLK_MINUS: case SDLK_KP_MINUS: return 1;
+        default: return 0;
+        }
+        g_input_hint_kind = 0;
+        if (!e->key.repeat) menu_lang_open(1);
+        return 1;
+    }
+    if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+        switch (input_menu_button(e->gbutton.which, e->gbutton.button)) {
+        case SDL_GAMEPAD_BUTTON_SOUTH: g_input_hint_kind = 1; menu_lang_open(1); return 1;
+        case SDL_GAMEPAD_BUTTON_DPAD_LEFT: case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: case SDL_GAMEPAD_BUTTON_WEST:
+        case SDL_GAMEPAD_BUTTON_NORTH: case SDL_GAMEPAD_BUTTON_RIGHT_STICK: return 1;
+        default: return 0;
+        }
+    }
+    if (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX) {
+        int vertical;
+        menu_stick_step(e, &vertical);
+        return 1;
+    }
+    return 0;
+}
+
+/* a left click on the button, in a search too */
+static MENU_NOINLINE int menu_lang_button_event(const SDL_Event *e, SDL_WindowID mwid, float pd) {
+    if (e->type != SDL_EVENT_MOUSE_BUTTON_DOWN || e->button.button != SDL_BUTTON_LEFT) return 0;
+    if ((mwid && e->button.windowID != mwid) || !menu_hit_lang_button(e->button.x * pd, e->button.y * pd)) return 0;
+    if (e->button.which != SDL_TOUCH_MOUSEID) g_input_hint_kind = 0;
+    menu_lang_open(1);
+    return 1;
+}
+
+/* ------------------------------------------------------------------ Touch Bridge (used by vpad.c) */
+#ifdef ALBW_ANDROID
 static int vpad_menu_event(const SDL_Event *e);
 static MENU_NOINLINE UiHitResult menu_touch_hit_norm(float nx, float ny, int *out_item) {
     UiHitResult r = { UI_HIT_NONE, -1, 0.0f };
@@ -2284,6 +2528,11 @@ static MENU_NOINLINE UiHitResult menu_touch_hit_norm(float nx, float ny, int *ou
     if (!g_menu_wl_valid) return r;
     float mx = nx * (float)g_menu_wl.m.fb_w;
     float my = ny * (float)g_menu_wl.m.fb_h;
+    if (g_lang_pick) {
+        g_lang_down = menu_lang_hit(mx, my);
+        if (g_lang_down >= 0) g_lang_sel = g_lang_down;
+        return r;
+    }
     r = ui_workspace_hit(&g_menu_wl, mx, my);
     if (g_search_on && r.kind == UI_HIT_ROW_SLIDER) r.kind = UI_HIT_ROW;   /* search results jump, never drag */
     if (out_item && r.index >= 0) {
@@ -2312,7 +2561,7 @@ static MENU_NOINLINE void menu_touch_slider_norm(int row_idx, float nx) {
 }
 
 static MENU_NOINLINE void menu_touch_scroll_px(float dy_norm) {
-    if (!g_menu_wl_valid) return;
+    if (!g_menu_wl_valid || g_lang_pick) return;
     g_menu_scroll_y += dy_norm * (float)g_menu_wl.m.fb_h;
     if (g_menu_scroll_y < 0.0f) g_menu_scroll_y = 0.0f;
     if (g_menu_scroll_y > g_menu_wl.max_scroll_y) g_menu_scroll_y = g_menu_wl.max_scroll_y;
@@ -2322,6 +2571,14 @@ static MENU_NOINLINE void menu_touch_click_norm(float nx, float ny, int is_secon
     if (!g_menu_wl_valid) return;
     float mx = nx * (float)g_menu_wl.m.fb_w;
     float my = ny * (float)g_menu_wl.m.fb_h;
+    if (g_lang_pick) {   /* only where the finger went down */
+        if (menu_lang_hit(mx, my) == g_lang_down) menu_lang_click(mx, my);
+        return;
+    }
+    if (menu_hit_lang_button(mx, my)) {
+        menu_lang_open(1);
+        return;
+    }
     if (menu_hit_search_pill(mx, my)) {
         if (g_search_on) menu_search_open(0);
         else menu_search_pad();
@@ -2334,6 +2591,7 @@ static MENU_NOINLINE void menu_touch_click_norm(float nx, float ny, int is_secon
         menu_search_jump(items[hr.index]);
         return;
     }
+    if (hr.index >= 0) g_menu_lang_focus = 0;   /* a row */
     switch (hr.kind) {
     case UI_HIT_OUTSIDE:
     case UI_HIT_CLOSE: menu_disarm_confirm(); g_zoom_preview_active = 0; g_menu_open = 0; break;
@@ -2381,6 +2639,7 @@ static MENU_NOINLINE void menu_search_open(int on) {
     g_search_on = on;
     g_search_q[0] = 0;
     g_menu_sel = 0;
+    g_menu_lang_focus = 0;
     g_menu_scroll_y = 0.0f;
     g_menu_ensured_sec = -1;
     g_confirm_mi = -1;
@@ -2465,6 +2724,7 @@ static MENU_NOINLINE int menu_search_event(const SDL_Event *e, const int *items,
         }
         g_search_q[len] = 0;
         g_menu_sel = 0;
+        g_menu_lang_focus = 0;
         g_menu_scroll_y = 0.0f;
         g_menu_ensured_sec = -1;
         return 1;
@@ -2550,7 +2810,6 @@ static MENU_NOINLINE int menu_closed_event(const SDL_Event *e) {
     return 1;
 }
 
-static int g_menu_stick_lock;   /* the left stick's axes that made their move: centred before the next */
 static MENU_NOINLINE void menu_event(const SDL_Event *e) {
 #ifdef ALBW_ANDROID
     vpad_follow(e);   /* a finger the game still holds */
@@ -2563,6 +2822,7 @@ static MENU_NOINLINE void menu_event(const SDL_Event *e) {
     }
     if (vpad_menu_event(e)) { g_input_hint_kind = 2; return; }
     if (e->type == SDL_EVENT_KEY_DOWN && e->key.key == SDLK_AC_BACK) {
+        if (g_lang_pick) { menu_lang_close(); return; }
         if (g_confirm_mi >= 0) { menu_disarm_confirm(); return; }
         g_zoom_preview_active = 0;
         g_menu_open = 0;
@@ -2583,6 +2843,7 @@ static MENU_NOINLINE void menu_event(const SDL_Event *e) {
         plat_rumble_focus_sync();
     }
     plat_qol_event(e);   /* background mute while the menu is open too */
+    if (g_lang_pick && menu_lang_event(e)) return;
 
     if (g_bind_wait >= 0) {
         if (e->type == SDL_EVENT_QUIT || e->type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
@@ -2662,6 +2923,8 @@ static MENU_NOINLINE void menu_event(const SDL_Event *e) {
     SDL_Window *mw = menu_window();
     SDL_WindowID mwid = mw ? SDL_GetWindowID(mw) : 0;
     float pd = SDL_GetWindowPixelDensity(mw);
+    if (menu_lang_button_event(e, mwid, pd)) return;
+    if (g_menu_lang_focus && menu_lang_focus_event(e)) return;
     if (g_search_on && menu_search_event(e, items, n)) return;
 
     switch (e->type) {
@@ -2788,17 +3051,9 @@ static MENU_NOINLINE void menu_event(const SDL_Event *e) {
         }
         return;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
-        int ax = e->gaxis.axis, v = e->gaxis.value;
-        if (ax == SDL_GAMEPAD_AXIS_LEFTX || ax == SDL_GAMEPAD_AXIS_LEFTY) {
-            int dir = (v > IN_MENU_STICK) ? 1 : (v < -IN_MENU_STICK ? -1 : 0);
-            int bit = (ax == SDL_GAMEPAD_AXIS_LEFTX ? 2 : 1);
-            if (!dir) { g_menu_stick_lock &= ~bit; return; }
-            if (!g_menu_open || (g_menu_stick_lock & bit)) return;
-            g_menu_stick_lock |= bit;
-            g_input_hint_kind = 1;
-            if (ax == SDL_GAMEPAD_AXIS_LEFTY) menu_move(dir);
-            else menu_adjust(dir);
-        }
+        int vertical = 0, dir = menu_stick_step(e, &vertical);
+        if (dir && vertical) menu_move(dir);
+        else if (dir) menu_adjust(dir);
         return;
     }
     case SDL_EVENT_MOUSE_MOTION:
@@ -2830,8 +3085,11 @@ static MENU_NOINLINE void menu_event(const SDL_Event *e) {
             UiHitResult hr = ui_workspace_hit(&g_menu_wl, mx, my);
             g_hover_sec = (hr.kind == UI_HIT_SECTION) ? hr.index : -1;
             g_hover_row = (hr.index >= 0 && hr.kind >= UI_HIT_ROW && hr.kind <= UI_HIT_ROW_CANCEL) ? hr.index : -1;
-            if (g_hover_row >= 0 && g_hover_row < n)
+            g_hover_lang = menu_hit_lang_button(mx, my);
+            if (g_hover_row >= 0 && g_hover_row < n) {
                 g_menu_sel = g_hover_row; /* highlight matches hover cleanly, NEVER switches tabs! */
+                g_menu_lang_focus = 0;
+            }
         }
         return;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
@@ -2845,6 +3103,7 @@ static MENU_NOINLINE void menu_event(const SDL_Event *e) {
                 return;
             }
             UiHitResult hr = ui_workspace_hit(&g_menu_wl, mx, my);
+            if (hr.index >= 0) g_menu_lang_focus = 0;   /* a row */
             switch (hr.kind) {
             case UI_HIT_OUTSIDE:
             case UI_HIT_CLOSE:
@@ -2940,6 +3199,51 @@ static MENU_NOINLINE void menu_lang_apply(int lang) {
 }
 /* ALBW_MENU_LANG_BLOCK_END */
 
+/* The computer's languages, the preferred one first; returns how many */
+static MENU_NOINLINE int menu_lang_system_tags(char tags[][MENU_LANG_TAG_BYTES], int max) {
+#if defined(ALBW_WINDOWS) || defined(ALBW_ANDROID)
+    int count = 0, n = 0;
+    SDL_Locale **list = SDL_GetPreferredLocales(&count);
+    for (int i = 0; list && i < count && n < max; i++) {
+        const char *country = list[i]->country;
+        snprintf(tags[n++], MENU_LANG_TAG_BYTES, "%s%s%s", list[i]->language, country ? "_" : "", country ? country : "");
+    }
+    SDL_free(list);
+    return n;
+#else   /* not SDL's list: it skips LC_ALL */
+    return menu_lang_linux_list(getenv("LANGUAGE"), getenv("LC_ALL"), getenv("LC_MESSAGES"), getenv("LANG"), tags, max);
+#endif
+}
+
+/* The language of this menu by its setting; g_menu_lang_auto is worked out again too */
+static MENU_NOINLINE int menu_lang_from_setting(void) {
+    enum { MAX_TAGS = 16 };
+    char tags[MAX_TAGS][MENU_LANG_TAG_BYTES];
+    const char *list[MAX_TAGS], *why = "", *forced = cfg_language_forced() ? getenv("ALBW_LANGUAGE") : NULL;
+    int n = menu_lang_system_tags(tags, MAX_TAGS);
+    for (int i = 0; i < n; i++) list[i] = tags[i];
+    g_menu_lang_auto = menu_lang_resolve(0, forced, g_layout_cfg.language, list, n, &why);
+    int lang = menu_lang_resolve(menu_lang_setting(), forced, g_layout_cfg.language, list, n, &why);
+    fprintf(stderr, "menu: language %s (%s)\n", menu_lang_key(lang), why);
+    return lang;
+}
+
+/* plat_init, before there is a window: the setting, or ALBW_MENU_LANGUAGE for this run */
+static MENU_NOINLINE void menu_lang_start(void) {
+    const char *env = getenv("ALBW_MENU_LANGUAGE");
+    g_menu_lang_override = env ? layout_menu_language_from_name(env) : -1;
+    menu_lang_set(menu_lang_from_setting());
+}
+
+/* The player's choice: at once, and saved */
+static MENU_NOINLINE void menu_lang_choose(int setting) {
+    g_menu_lang_override = -1;
+    g_layout_cfg.menu_language = (short)setting;
+    menu_lang_apply(menu_lang_from_setting());
+    if (layout_save(&g_layout_cfg, NULL))
+        menu_set_note("%s", TR(NOTE, "The menu language could not be saved. It lasts until you close the game."));
+}
+
 /* ------------------------------------------------------------------ Workspace Rendering */
 /* PR #152 D1: the controller legends name the buttons that really confirm, cancel, reset and do the
  * alternate action (input_menu_labels: the effective mapping, as the active controller prints them), so a
@@ -2971,6 +3275,79 @@ static MENU_NOINLINE const char *menu_pad_legend(char *buf, size_t n, int which)
         break;
     }
     return buf;
+}
+
+/* A globe: a ring, a narrow oval in it, two lines. Drawn, not a letter: Inter has none */
+static MENU_NOINLINE void menu_draw_globe(UiRect r, UiCol c) {
+    float line = uid_maxf(1.0f, r.w * 0.08f), cx = r.x + r.w * 0.5f, cy = r.y + r.h * 0.5f, rad = r.w * 0.5f;
+    ui_circle_ring(cx, cy, rad, line, c);
+    ui_round_rect_outline((UiRect){ cx - rad * 0.5f, r.y, rad, r.h }, rad * 0.5f, line, c);
+    ui_rect((UiRect){ r.x + line, cy - line * 0.5f, r.w - line * 2.0f, line }, c);
+    ui_rect((UiRect){ cx - line * 0.5f, r.y + line, line, r.h - line * 2.0f }, c);
+}
+
+/* The look of what is selected: an outline and a bar at the left */
+static MENU_NOINLINE void menu_draw_selected(UiRect r, float dp) {
+    ui_round_rect_outline(r, 8.0f * dp, 1.4f * dp, UI_COL_GOLD);
+    ui_round_rect((UiRect){ r.x + 2.5f * dp, r.y + 6.0f * dp, 3.0f * dp, r.h - 12.0f * dp }, 1.5f * dp, UI_COL_GOLD);
+}
+
+static MENU_NOINLINE void menu_draw_lang_button(float dp) {
+    const UiHeaderLayout *h = &g_menu_header;
+    UiCol ink = g_menu_lang_focus || g_hover_lang ? UI_COL_INK : UI_COL_INK_MUTED;
+    ui_round_rect(h->lang, 8.0f * dp, UI_COL_SURFACE_ALT);
+    if (g_menu_lang_focus) menu_draw_selected(h->lang, dp);
+    else ui_round_rect_outline(h->lang, 8.0f * dp, 1.0f * dp, g_hover_lang ? UI_COL_BORDER_HI : UI_COL_BORDER);
+    if (h->arrow.w > 0.0f) ui_text_sign(h->arrow, 0.0f, h->name_px, UI_COL_INK_MUTED, "\xe2\x86\x91");
+    menu_draw_globe(h->globe, ink);
+    ui_text_sign(h->name, 0.0f, h->name_px, ink, menu_lang_drawn_name(menu_lang_get()));
+}
+
+/* The picker over the dimmed menu: the same in every language, Arabic too */
+static MENU_NOINLINE void menu_lang_draw(const UiMetrics *m) {
+    char buf[UI_VALUE_BYTES];
+    const char *name[UI_LANG_ENTRIES];
+    float names_em = 0.0f, dp = m->scale;
+    for (int i = 0; i < UI_LANG_ENTRIES; i++) {
+        name[i] = menu_lang_entry_name(buf, sizeof buf, i);
+        if (i) names_em = uid_maxf(names_em, ui_text_width(name[i], 1.0f));
+    }
+    UiLangPicker *p = &g_lang_layout;
+    ui_lang_picker_compute(p, m, names_em, ui_text_width(name[0], 1.0f), g_input_hint_kind != 2);
+    g_lang_drawn = 1;
+
+    ui_rect((UiRect){ 0.0f, 0.0f, (float)m->fb_w, (float)m->fb_h }, UI_COL_BACKDROP);
+    ui_round_rect(p->panel, 12.0f * dp, UI_COL_PANEL);
+    ui_round_rect_outline(p->panel, 12.0f * dp, 1.2f * dp, UI_COL_BORDER_HI);
+    menu_draw_globe(p->globe, UI_COL_INK);
+    ui_round_rect(p->close_btn, 8.0f * dp, UI_COL_SURFACE_ALT);
+    ui_round_rect_outline(p->close_btn, 8.0f * dp, 1.0f * dp, UI_COL_BORDER);
+    ui_text_sign(p->close_btn, 2.0f * dp, p->text_px, UI_COL_INK_MUTED, "X");
+    ui_rect(p->line, UI_COL_BORDER);
+
+    int rtl = ui_text_rtl();
+    for (int i = 0; i < UI_LANG_ENTRIES; i++) {
+        UiRect r = p->entry[i], tick = { r.x + p->pad, r.y, p->tick_w, r.h };
+        int sel = i == g_lang_sel;
+        if (sel) {
+            ui_round_rect(r, 8.0f * dp, UI_COL_SURFACE_ALT);
+            menu_draw_selected(r, dp);
+        }
+        if (i == menu_lang_setting()) ui_text_sign(tick, 0.0f, p->text_px, UI_COL_GOLD, "\xe2\x9c\x93");
+        UiRect box = { tick.x + tick.w, r.y, r.x + r.w - p->pad - tick.x - tick.w, r.h };
+        /* Auto's text is the menu's own and keeps its direction, a name has its own; both begin at the left */
+        ui_text_set_rtl(rtl && i == 0);
+        ui_text_centered_y(box, rtl && i == 0 ? 1 : -1, 0.0f, p->text_px, sel ? UI_COL_INK : UI_COL_INK_MUTED, name[i]);
+        ui_text_set_rtl(rtl);
+    }
+
+    if (p->hint.h > 0.0f) {   /* the two buttons, with signs instead of words */
+        InputMenuLabels L = { "Enter", "Esc", "", "" };
+        if (g_input_hint_kind == 1) input_menu_labels(input_active_pad(NULL, 0), &L);
+        char hint[UI_LEGEND_BYTES];
+        ui_fmt(hint, sizeof hint, "%s \xe2\x9c\x93      %s X", L.confirm, L.cancel);
+        ui_text_sign(p->hint, 0.0f, uid_maxf(12.0f * dp, 12.0f), UI_COL_INK_MUTED, hint);
+    }
 }
 
 static MENU_NOINLINE void menu_draw(int ww, int wh) {
@@ -3029,39 +3406,39 @@ static MENU_NOINLINE void menu_draw(int ww, int wh) {
     ui_round_rect(g_menu_wl.outer, 14.0f * dp, UI_COL_PANEL);
     ui_round_rect_outline(g_menu_wl.outer, 14.0f * dp, 1.2f * dp, UI_COL_BORDER_HI);
 
-    /* Header: Title + active section + Search pill + Close pill */
+    /* Header: title, section, search pill, language button, X (ui_header_compute) */
     {
-        float title_w = ui_text_width("ALBW Workspace", title_px), tw = title_w + 18.0f * dp;
-        UiRect title = g_menu_wl.header;   /* a box of its own size: it stays at the left in every language */
-        title.w = uid_minf(title.w, title_w + 8.0f * dp + 1.0f);
-        ui_text_clipped_left(title, 4.0f * dp, title_px, UI_COL_INK, "ALBW Workspace");
-        UiRect stag = { g_menu_wl.header.x + tw, g_menu_wl.header.y + 8.0f * dp, 120.0f * dp, 24.0f * dp };
-        /* search pill, left of the close pill: "Search  /" or the query being typed */
+        /* the search pill: "Search  /" or the query being typed */
         char sq[UI_LABEL_BYTES];
         if (g_search_on && g_search_q[0]) ui_fmt(sq, sizeof sq, "%s_", g_search_q);
         else if (g_search_on) ui_fmt(sq, sizeof sq, "%s _", TR(BUTTON, "Type to search"));
         /* TR: button that starts a search in this menu; / is its key */
         else ui_fmt(sq, sizeof sq, "%s", TR(BUTTON, "Search  /"));
-        float pw = ui_text_width(sq, sub_px) + 24.0f * dp;
-        if (g_search_on && pw < 180.0f * dp) pw = 180.0f * dp;
-        UiRect pill = { g_menu_wl.close_btn.x - 10.0f * dp - pw, g_menu_wl.close_btn.y, pw, g_menu_wl.close_btn.h };
-        int tag_fits = stag.x + stag.w < pill.x - 10.0f * dp;
-        if (!tag_fits && !g_search_on && stag.x + stag.w < g_menu_wl.close_btn.x - 10.0f * dp)
-            pill.w = 0.0f;   /* narrow: the section tag wins; / and Ctrl+F still search */
-        if (pill.x < g_menu_wl.header.x + tw) pill.w = 0.0f;
-        if (pill.w > 0.0f) {
-            ui_round_rect(pill, 8.0f * dp, g_search_on ? UI_COL_GOLD_SOFT : UI_COL_SURFACE_ALT);
-            ui_round_rect_outline(pill, 8.0f * dp, 1.0f * dp, g_search_on ? UI_COL_GOLD : UI_COL_BORDER);
-            if (g_search_on && g_search_q[0]) ui_text_sign(pill, 12.0f * dp, sub_px, UI_COL_GOLD, sq);   /* typed text: its own direction */
-            else ui_text_centered_y(pill, 0, 12.0f * dp, sub_px, g_search_on ? UI_COL_GOLD : UI_COL_INK_MUTED, sq);
+        UiHeaderSpec spec = {
+            .title_w = ui_text_width("ALBW Workspace", title_px),
+            .search_em = ui_text_width(sq, 1.0f),
+            .name_em = ui_text_width(menu_lang_drawn_name(menu_lang_get()), 1.0f),
+            .text_px = sub_px,
+            .searching = g_search_on,
+            .cue = g_input_hint_kind != 2,
+        };
+        UiHeaderLayout *h = &g_menu_header;
+        ui_header_compute(h, &g_menu_wl, &spec);
+        g_search_pill = h->search;
+        if (h->title.w > 0.0f) ui_text_clipped_left(h->title, 4.0f * dp, title_px, UI_COL_INK, "ALBW Workspace");
+        if (h->search.w > 0.0f) {
+            ui_round_rect(h->search, 8.0f * dp, g_search_on ? UI_COL_GOLD_SOFT : UI_COL_SURFACE_ALT);
+            ui_round_rect_outline(h->search, 8.0f * dp, 1.0f * dp, g_search_on ? UI_COL_GOLD : UI_COL_BORDER);
+            if (g_search_on && g_search_q[0]) ui_text_sign(h->search, 12.0f * dp, h->search_px, UI_COL_GOLD, sq);   /* typed text: its own direction */
+            else ui_text_centered_y(h->search, 0, 8.0f * dp, h->search_px, g_search_on ? UI_COL_GOLD : UI_COL_INK_MUTED, sq);
         }
-        g_search_pill = pill;
-        if (stag.x + stag.w < (pill.w > 0.0f ? pill.x : g_menu_wl.close_btn.x) - 10.0f * dp) {
-            ui_round_rect(stag, 6.0f * dp, UI_COL_GOLD_SOFT);
-            ui_text_centered_y(stag, 0, 6.0f * dp, sub_px, UI_COL_GOLD,
+        if (h->tag.w > 0.0f) {
+            ui_round_rect(h->tag, 6.0f * dp, UI_COL_GOLD_SOFT);
+            ui_text_centered_y(h->tag, 0, 6.0f * dp, sub_px, UI_COL_GOLD,
                                /* TR: in place of the section's name while a search is on */
                                g_search_on ? TR(TAB, "Search") : TRV(UI_SEC_NAMES[g_menu_cur]));
         }
+        menu_draw_lang_button(dp);
     }
     ui_round_rect(g_menu_wl.close_btn, 8.0f * dp, UI_COL_SURFACE_ALT);
     ui_round_rect_outline(g_menu_wl.close_btn, 8.0f * dp, 1.0f * dp, UI_COL_BORDER);
@@ -3099,7 +3476,7 @@ static MENU_NOINLINE void menu_draw(int ww, int wh) {
         const UiRowLayout *rl = &g_menu_wl.rows[i];
         if (!rl->active) continue;
         int mi = items[i];
-        int sel = (i == g_menu_sel);
+        int sel = (i == g_menu_sel && !g_menu_lang_focus);
         int hov = (i == g_hover_row);
         int conflict = (mi >= MI_BIND_BASE && mi < MI_BIND_BASE + IN_ACTION_COUNT) ? menu_bind_conflict(mi - MI_BIND_BASE, NULL, 0) : 0;
 
@@ -3121,8 +3498,13 @@ static MENU_NOINLINE void menu_draw(int ww, int wh) {
         if (!rtl) lx += dot;
         UiRect lrect = { lx, rl->label.y, uid_maxf(12.0f, rl->label.x + rl->label.w - (rtl ? dot : 0.0f) - lx), rl->label.h };
         UiCol lcol = !rl->spec.enabled ? UI_COL_INK_DIM : (conflict ? UI_COL_CRIMSON : (sel ? UI_COL_INK : UI_COL_INK_MUTED));
-        ui_text_clipped_left(lrect, 2.0f * dp, body_px, lcol, lbls[i]);
-        if (mi == MI_BIND_RESET && rl->spec.armed && ui_text_width(lbls[i], body_px) > lrect.w - 4.0f * dp)
+        float label_px = ui_label_px(&m, lbls[i], lrect.w - 4.0f * dp);
+        if (mi == MI_MENU_LANG) {   /* smaller, not cut: the English name is at its end */
+            const char *const label = lbls[i];
+            ui_fit_line(&label, 1, label_px, 8.0f, lrect.w - 4.0f * dp, &label_px);
+        }
+        ui_text_clipped_left(lrect, 2.0f * dp, label_px, lcol, lbls[i]);
+        if (mi == MI_BIND_RESET && rl->spec.armed && ui_text_width(lbls[i], label_px) > lrect.w - 4.0f * dp)
             reset_clipped = lbls[i];   /* its scope ("... for all controllers?") would be cut off: the footer says it */
 
         /* Right-hand row controls */
@@ -3180,7 +3562,12 @@ static MENU_NOINLINE void menu_draw(int ww, int wh) {
                              UI_COL_INK;
                 ui_round_rect(rl->value_pill, 6.0f * dp, pbg);
                 if (active_bind) ui_round_rect_outline(rl->value_pill, 6.0f * dp, 1.0f * dp, UI_COL_GOLD);
-                ui_text_clipped_left(rl->value_pill, 8.0f * dp, ui_value_px(&m, vals[i], rl->value_pill.w - 16.0f * dp), vcol, vals[i]);
+                float room = rl->value_pill.w - 16.0f * dp, value_px = ui_value_px(&m, vals[i], room);
+                if (mi == MI_MENU_LANG) {   /* a language's name is not cut */
+                    const char *const v = vals[i];
+                    ui_fit_line(&v, 1, value_px, 8.0f, room, &value_px);
+                }
+                ui_text_clipped_left(rl->value_pill, 8.0f * dp, value_px, vcol, vals[i]);
             }
         }
     }
@@ -3194,6 +3581,7 @@ static MENU_NOINLINE void menu_draw(int ww, int wh) {
 
     /* Right-hand Inspector: Sol Live Preview + Detail/Conflict Card */
     int sel_mi = (g_menu_sel >= 0 && g_menu_sel < n) ? items[g_menu_sel] : MI_RESUME;
+    if (g_menu_lang_focus) sel_mi = MI_MENU_LANG;   /* the button: its row's title and help */
     int slot_row = sel_mi == MI_SS_SLOT ? 0 : sel_mi == MI_SS_SAVE ? 1 : sel_mi == MI_SS_LOAD ? 2 : -1;
     g_slot_preview_shown = slot_row >= 0 && (g_menu_cur == UI_SEC_FILE || g_search_on) && g_menu_wl.preview_card.w > 0.0f;
     plat_qol_slot_preview(&g_menu_wl, g_ss_slot, g_slot_preview_shown ? slot_row : -1);   /* -1: hidden */
@@ -3226,9 +3614,12 @@ static MENU_NOINLINE void menu_draw(int ww, int wh) {
                        ? menu_bind_conflict(sel_mi - MI_BIND_BASE, conf_txt, sizeof conf_txt) : 0;
 
         UiDetailLayout d;
-        ui_detail_compute(&d, &g_menu_wl, has_conf, mod && def_txt[0], g_menu_note_live[0] != 0);
+        int note_lines = !g_menu_note_live[0] ? 0 : ui_text_width(g_menu_note_live, sub_px) > dc.w - 20.0f * dp ? 2 : 1;
+        ui_detail_compute(&d, &g_menu_wl, has_conf, mod && def_txt[0], note_lines);
+        char lang_title[UI_VALUE_BYTES];
         if (d.title.w > 0.0f)
             ui_text_clipped_left(d.title, 0.0f, uid_maxf(ui_text_dp(14.0f) * dp, ui_text_dp(14.0f)), UI_COL_INK,
+                                 g_menu_lang_focus ? menu_lang_label(lang_title, sizeof lang_title) :
                                  (g_menu_sel >= 0 && g_menu_sel < n) ? lbls[g_menu_sel] : "");
         if (d.pill.w > 0.0f) {
             char msg[UI_NOTE_BYTES];
@@ -3238,7 +3629,8 @@ static MENU_NOINLINE void menu_draw(int ww, int wh) {
             ui_text_clipped_left(d.pill, d.tall ? 6.0f * dp : 0.0f, sub_px, has_conf ? UI_COL_CRIMSON : UI_COL_VIOLET,
                                  has_conf ? msg : def_txt);
         }
-        if (d.note.w > 0.0f) ui_text_clipped_left(d.note, 0.0f, sub_px, UI_COL_GOLD, g_menu_note_live);
+        if (d.note.w > 0.0f && d.note_lines == 2) ui_draw_wrapped_text(d.note, sub_px, UI_COL_GOLD, g_menu_note_live, 2.0f * dp);
+        else if (d.note.w > 0.0f) ui_text_clipped_left(d.note, 0.0f, sub_px, UI_COL_GOLD, g_menu_note_live);
 
         const char *htxt = menu_help(sel_mi);
         if (htxt && d.help.w > 0.0f) ui_draw_wrapped_text(d.help, sub_px, UI_COL_INK_MUTED, htxt, 3.0f * dp);
@@ -3274,7 +3666,8 @@ static MENU_NOINLINE void menu_draw(int ww, int wh) {
                                          /* TR: keys and what they do; Tab is a key */
                                          TR(LEGEND, "Up/Down Select   |   Left/Right Adjust   |   Tab Sections   |   "
                                                     "Enter Activate   |   Backspace Reset   |   Esc Close");
-            if (g_menu_wl.m.bp == UI_BP_COMPACT) {
+            if (g_menu_wl.m.bp == UI_BP_COMPACT || (g_menu_lang_focus && g_input_hint_kind != 2)) {
+                /* also the language button's: the short one names only what works there */
                 legend = g_input_hint_kind == 1 ? menu_pad_legend(padleg, sizeof padleg, LEG_COMPACT) :
                          g_input_hint_kind == 2 ? /* TR: X is the button at the top right */
                                                   TR(LEGEND, "Tap Section / Item   |   Swipe List   |   X Close") :
@@ -3289,6 +3682,7 @@ static MENU_NOINLINE void menu_draw(int ww, int wh) {
         }
     }
 
+    if (g_lang_pick) menu_lang_draw(&m);
     ui_end();
     plat_qol_menu_drawn(g_menu_wl.m.fb_w, g_menu_wl.m.fb_h);   /* ALBW_QOL_SCRIPT (debug) */
 }
@@ -3301,6 +3695,7 @@ static MENU_NOINLINE void menu_run_begin(void) {
 #endif
     g_menu_stick_lock &= input_menu_stick();   /* a stick let go in the game; one held through the zoom preview made its move */
     g_menu_opened_ns = plat_ticks_ns();
+    g_menu_lang_focus = g_lang_pick = g_hover_lang = 0;
     interp_note_cfg_event(INTERP_CFG_PAUSE);   /* paused: a retained frame is not interpolated across the menu */
 }
 

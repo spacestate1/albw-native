@@ -204,6 +204,43 @@ static void test_values(void) {
     ROW(MI_ABOUT_BUILD, "Built", NULL);
 }
 
+/* the two language rows: names as their readers write them, English ones in the bug report or without the letters */
+static int no_letters(int atlas) { return atlas == UI_ATLAS_INTER; }
+static void test_languages(void) {
+    reset();
+    g_menu_lang_override = -1, g_menu_lang_auto = ML_EN;
+    ROW(MI_MENU_LANG, "Menu language", "Auto: English");
+    PILL(MI_MENU_LANG, "");
+    g_menu_lang_auto = ML_ZH;
+    ROW(MI_MENU_LANG, NULL, "Auto: 简体中文");
+    g_layout_cfg.menu_language = ML_FR;
+    ROW(MI_MENU_LANG, NULL, "Français");
+    PILL(MI_MENU_LANG, "Default: Auto");
+    g_menu_lang_override = ML_AR;   /* ALBW_MENU_LANGUAGE */
+    ROW(MI_MENU_LANG, NULL, "العربية");
+    g_menu_lang_override = 0;
+    ROW(MI_MENU_LANG, NULL, "Auto: 简体中文");
+    ui_atlas_ready = no_letters;
+    ROW(MI_MENU_LANG, NULL, "Auto: Chinese");
+    ui_atlas_ready = NULL;
+    menu_lang_set(ML_FR);   /* the English name stays in brackets */
+    ROW(MI_MENU_LANG, "Langue du menu (Menu language)", NULL);
+    menu_lang_set(ML_EN);
+    menu_lang_force_english(1);
+    ROW(MI_MENU_LANG, NULL, "Auto: Chinese");
+    menu_lang_force_english(0);
+    g_menu_lang_override = -1, g_menu_lang_auto = ML_EN;
+    g_layout_cfg.menu_language = 0;
+
+    ROW(MI_LANG, "Game language", "System");
+    g_layout_cfg.language = ML_DE;
+    ROW(MI_LANG, NULL, "Deutsch");
+    PILL(MI_LANG, "Default: System");
+    g_layout_cfg.language = ML_ZH;
+    ROW(MI_LANG, NULL, "简体中文");
+    g_layout_cfg.language = 0;
+}
+
 static void test_controls(void) {
     reset();
     ROW(MI_BIND_BASE + IN_WALK, "Walk", "key 25");
@@ -380,6 +417,7 @@ int main(void) {
 #endif
     unsetenv("ALBW_NO_UPDATE_CHECK");
     test_values();
+    test_languages();
     test_controls();
     test_search();
     test_toasts();

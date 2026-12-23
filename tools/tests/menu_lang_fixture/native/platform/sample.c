@@ -51,6 +51,7 @@ static void sample_actions(int on, const char *err) {
     ui_fmt(g_legend, sizeof g_legend, TRFV(sent[0]), on);
     ui_text(0, 0, 0, 0, sdl_name() ? sdl_name() : TR(VALUE, "Controller"));
     ui_text(0, 0, 0, 0, note[0]);
+    ui_text(0, 0, 0, 0, TR(LABEL, "Menu language"));
     ui_text(0, 0, 0, 0, what);
     ui_text(0, 0, 0, 0, TRV(layout_preset_name(on)));
     fprintf(stderr, "sample: %s, %d of them\n", layout_preset_name(on), (int)(sizeof sent / sizeof *sent));

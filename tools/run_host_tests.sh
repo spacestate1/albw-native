@@ -1156,6 +1156,9 @@ suite_layout() {
     # marked), then the lookup on its fixture's table
     python3 tools/tests/gen_menu_lang_test.py || return 1
     python3 tools/gen_menu_lang.py check || return 1
+    for lang in fr de it es ar pt zh; do
+        [[ -f translations/menu/$lang.po ]] || { echo "translations/menu/$lang.po is missing" >&2; return 1; }
+    done
     for m in "${ARCHES[@]}"; do
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -Inative/platform \
             -DMENU_LANG_DATA='"../../tools/tests/menu_lang_fixture/native/platform/menu_lang_data.h"' \
@@ -1245,6 +1248,8 @@ suite_layout() {
             -e '/^static void bind_wait_begin(int a) {/,/^}/p' \
             -e '/ALBW_MENU_EVENT_BLOCK_BEGIN/,/ALBW_MENU_EVENT_BLOCK_END/p' native/platform/menu.c > "$TMP/menu_event_block.inc" || return 1
         grep -q '^static void menu_run(void)' "$TMP/menu_event_block.inc" || return 1
+        sed -n -e '/^static MENU_NOINLINE int menu_lang_step(int d, int n) {/,/^}/p' \
+            -e '/^static MENU_NOINLINE void menu_move(int d) {/,/^}/p' native/platform/menu.c > "$TMP/menu_move_block.inc" || return 1
         sed -n '/ALBW_BG_PAUSE_BLOCK_BEGIN/,/ALBW_BG_PAUSE_BLOCK_END/p' native/platform/qol_plat.c > "$TMP/bg_pause_block.inc" || return 1
         grep -q ' void qol_bg_pause_wait(void) {' "$TMP/bg_pause_block.inc" || return 1
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -fno-strict-aliasing -Inative/platform -I"$TMP" \
@@ -1310,6 +1315,12 @@ suite_layout() {
             native/platform/layout.c native/platform/ui_layout.c native/platform/test/ui_layout_test.c "$TMP/ui_line$m.o" \
             -lm -o "$TMP/ui_layout_test$m" || return 1
         "$TMP/ui_layout_test$m" || return 1
+        # every label and value of the Esc menu in every language, in its row
+        python3 tools/gen_menu_lang.py extract | sed -nE '/^(label|value)/{s/\|/\\004/;s/^(label|value)[a-z, ]*( c-format)?: (".*")  \[.*$/{ "\1", \3 },/p}' \
+            > "$TMP/menu_fit_texts.inc" || return 1
+        clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -Wno-unused-function -fno-strict-aliasing -Inative/platform -I"$TMP" \
+            native/platform/test/menu_fit_test.c "$TMP/ui_line$m.o" -lm -o "$TMP/menu_fit_test$m" || return 1
+        "$TMP/menu_fit_test$m" || return 1
         # PR #152 review round 2 F2: the Android Portuguese / Chinese help line shows its folder in the Esc menu's
         # detail card on phone screens (the real font advances and wrap: ui_text_wrap)
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -fno-strict-aliasing -Inative/platform \

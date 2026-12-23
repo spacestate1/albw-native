@@ -13,6 +13,7 @@ REQUIRED = [
     ("UI_SEC_FILE", "MI_RESUME", "desktop android"),
     ("UI_SEC_FILE", "MI_SS_SAVE", "desktop android"),
     ("UI_SEC_FILE", "MI_SS_LOAD", "desktop android"),
+    ("UI_SEC_FILE", "MI_MENU_LANG", "desktop android"),   # the way back to a language the player can read
     ("UI_SEC_FILE", "MI_LANG", "desktop android"),
     ("UI_SEC_FILE", "MI_RESET", "desktop android"),
     ("UI_SEC_FILE", "MI_QUIT", "desktop android"),

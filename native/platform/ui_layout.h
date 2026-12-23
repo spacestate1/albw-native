@@ -49,6 +49,7 @@ typedef struct {
     UiBreakpoint bp;
     int has_touch;
     float tab_label_em;   /* the widest section name at 1 px, set by the caller of ui_workspace_compute; 0: not known */
+    float touch_px;       /* a finger's size: the least height of the header's buttons; 0 without touch */
 } UiMetrics;
 
 #define UI_WRAP_MAX_LINES 16
@@ -298,6 +299,10 @@ float ui_text_u16_width(const uint16_t *v, int n, float px);   /* glyphs of ui_t
 float ui_text_dp(float dp);   /* the size of a text of dp in the menu's language: small Chinese and Arabic text is larger */
 /* the size of a row's value s in `room`: 13 dp, in Chinese 14 where it fits (the 100% beside a slider does not) */
 float ui_value_px(const UiMetrics *m, const char *s, float room);
+/* the size of a row's label. A translation longer than the English gets smaller before it is cut, down to
+ * UI_TRANSLATED_MIN_DP, a value too; English keeps its size. */
+#define UI_TRANSLATED_MIN_DP 10.5f
+float ui_label_px(const UiMetrics *m, const char *s, float room);
 /* Lines of at most max_w: broken at spaces, in Chinese also between characters, except beside marks that may not start
  * or end a line */
 void ui_text_wrap(const char *s, float px, float max_w, UiWrapLines *out);
@@ -351,9 +356,11 @@ typedef struct {
     UiRect pill;    /* the conflict line, else the "Default" one */
     UiRect note;    /* the last action's result */
     UiRect help;    /* wrapped */
+    int    note_lines;   /* 1, or 2 for a long note in a card with the room */
     int    tall;    /* room for the title; the pill has a background and the note stands beside it */
 } UiDetailLayout;
-/* Which of them the row has: a key conflict, a value that is not the default, a note. A short card shows one of the
+/* Which of them the row has: a key conflict, a value that is not the default,
+ * a note (its lines: 1, or 2 if it is wider than the card). A short card shows one of the
  * conflict and the note, and no "Default" pill. */
 void ui_detail_compute(UiDetailLayout *d, const UiWorkspaceLayout *wl, int conflict, int modified, int note);
 
@@ -380,6 +387,42 @@ typedef struct {
 } UiSlotBox;
 float ui_slot_px(UiBoxId id, const UiMetrics *m, UiRect in);
 void ui_slot_box(UiSlotBox *out, UiBoxId id, const UiMetrics *m, UiRect in, float text_w);   /* text_w: at ui_slot_px */
+
+/* The menu's header (menu_draw), filled from the right: X, the language button, the search pill, then the title and the
+ * section's tag from the left. What has no room is left out: the tag first, then the title, the pill, the arrow. The
+ * language's name is never cut: it gets smaller. The same in every language, Arabic too. */
+typedef struct {
+    float title_w;    /* the title's width */
+    float search_em;  /* the search pill's text at 1 px */
+    float name_em;    /* the language's own name at 1 px */
+    float text_px;    /* the pill's and the name's size where a finger does not ask for more */
+    int searching;    /* a query is typed: the pill is wide and stays */
+    int cue;          /* the arrow: Up leads to the button (not after a touch) */
+} UiHeaderSpec;
+typedef struct {
+    UiRect title, tag, search;   /* w 0: left out */
+    UiRect lang;                 /* the button as drawn */
+    UiRect lang_touch;           /* where a click or a finger reaches it */
+    UiRect arrow, globe, name;   /* in the button; arrow.w 0: left out */
+    float name_px, search_px;
+} UiHeaderLayout;
+void ui_header_compute(UiHeaderLayout *h, const UiWorkspaceLayout *wl, const UiHeaderSpec *spec);
+
+/* The language picker over the menu: Auto and the eight languages, in one column or (Auto across) two. */
+enum { UI_LANG_ENTRIES = 9 };
+typedef struct {
+    UiRect panel, globe, close_btn;
+    UiRect entry[UI_LANG_ENTRIES];
+    UiRect line;       /* under Auto */
+    UiRect hint;       /* the two buttons' line; h 0: left out */
+    float text_px, tick_w, pad;
+    int columns;
+} UiLangPicker;
+/* names_em: the widest entry but Auto at 1 px; auto_em: Auto's; hint: the bottom line is wanted */
+void ui_lang_picker_compute(UiLangPicker *p, const UiMetrics *m, float names_em, float auto_em, int hint);
+enum { UI_LANG_HIT_CLOSE = -1, UI_LANG_HIT_NONE = -2 };
+int  ui_lang_picker_hit(const UiLangPicker *p, float mx, float my);   /* an entry, or UI_LANG_HIT_*: X and outside close */
+int  ui_lang_picker_step(int columns, int sel, int dx, int dy);       /* the entry an arrow leads to */
 
 UiHitResult ui_workspace_hit(const UiWorkspaceLayout *wl, float mx, float my);
 

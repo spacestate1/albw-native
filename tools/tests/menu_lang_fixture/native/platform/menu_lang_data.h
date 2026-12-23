@@ -2,7 +2,7 @@
  * edit. Offsets, not pointers, so that nothing is relocated at load; 0 = not translated. */
 #include <stdint.h>
 
-#define MENU_LANG_TEXTS 19
+#define MENU_LANG_TEXTS 20
 
 static const char menu_lang_keys[] =   /* sorted by strcmp */
     "Brightness of the picture (50% to 150%).\0"
@@ -14,6 +14,7 @@ static const char menu_lang_keys[] =   /* sorted by strcmp */
     "Enter Name\0"
     "File\0"
     "Lost on \"Reset\": are you sure?\0"
+    "Menu language\0"
     "No sets in %s\0"
     "Off\0"
     "Picture\0"
@@ -26,8 +27,8 @@ static const char menu_lang_keys[] =   /* sorted by strcmp */
     "show fps\004Title\0"
     "";
 static const uint32_t menu_lang_key_at[MENU_LANG_TEXTS + 1] = {
-    0, 41, 57, 68, 124, 179, 187, 198, 203, 234, 248, 252, 260, 273, 289, 300,
-    308, 324, 340, 355
+    0, 41, 57, 68, 124, 179, 187, 198, 203, 234, 248, 262, 266, 274, 287, 303,
+    314, 322, 338, 354, 369
 };
 
 static const char menu_lang_text[] =
@@ -42,6 +43,7 @@ static const char menu_lang_text[] =
     "Entrer le nom\0"
     "Jeu\0"
     "Perdu avec «\302\240Reset\302\240»\302\240: êtes-vous sûr\302\240?\0"
+    "Langue du menu\0"
     "Aucun jeu dans %s\0"
     "Non\0"
     "Image\0"
@@ -62,6 +64,7 @@ static const char menu_lang_text[] =
     "Inserisci il nome\0"
     "Gioco\0"
     "Perso con \"Reset\": vuoi continuare?\0"
+    "Lingua del menu\0"
     "Nessun set in %s\0"
     "No\0"
     "Immagine\0"
@@ -74,9 +77,9 @@ static const char menu_lang_text[] =
     "Titolo\0"
     "";
 static const uint32_t menu_lang_text_at[ML_COUNT][MENU_LANG_TEXTS + 1] = {
-    [ML_FR] = {1, 46, 78, 86, 153, 219, 230, 244, 248, 295, 313, 317, 323, 341, 366, 372,
-        387, 411, 418, 0},
-    [ML_IT] = {424, 469, 493, 504, 557, 610, 618, 636, 642, 678, 695, 698, 707, 726, 743, 752,
-        760, 778, 783, 0},
+    [ML_FR] = {1, 46, 78, 86, 153, 219, 230, 244, 248, 295, 310, 328, 332, 338, 356, 381,
+        387, 402, 426, 433, 0},
+    [ML_IT] = {439, 484, 508, 519, 572, 625, 633, 651, 657, 693, 709, 726, 729, 738, 757, 774,
+        783, 791, 809, 814, 0},
     [ML_AUTO] = {0},
 };
