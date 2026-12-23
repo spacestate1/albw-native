@@ -35,7 +35,7 @@ SAVED_BY_CALLS = {'b', 'si', 'di', 'bp', 'r12', 'r13', 'r14', 'r15'}   # (x86-64
 NO_RESULT = re.compile(r'(cmp|test|push|bt)[bwlq]?|nop[wlq]?|u?comis[sd]|ptest|int3|[lms]fence|endbr(32|64)|prefetch\w*|f\w+')
 IMPLICIT = {'cltd': 'd', 'cqto': 'd', 'cwtd': 'd', 'cwtl': 'a', 'cbtw': 'a', 'cltq': 'a', 'fnstsw': 'a', 'fstsw': 'a'}
 MUL_DIV = re.compile(r'i?(mul|div)[bwlq]?')
-NEVER_RETURN = {'__stack_chk_fail', 'abort', '__cxa_throw', '__cxa_rethrow', '__cxa_pure_virtual', '_Unwind_Resume', 'exit'}
+NEVER_RETURN = {'<__stack_chk_fail>', '<abort>', '<__cxa_throw>', '<__cxa_rethrow>', '<__cxa_pure_virtual>', '<_Unwind_Resume>', '<exit>'}
 
 
 def operands(arg):
@@ -75,9 +75,11 @@ def moved(op, src, src_kinds, width, old):
     value = immediate(src)
     if width == 1:
         return byte_written(old, value in (0, 1) or bool(src_kinds and src_kinds <= TRUTH))
+    if width < 4:
+        return ANY
     if value is not None:
         return frozenset([CLEAN]) if value in (0, 1) else ANY
-    return src_kinds if src_kinds is not None and width >= 4 else ANY
+    return src_kinds if src_kinds is not None else ANY
 
 
 def logic(op, src, src_reg, src_kinds, width, reg, old):
@@ -121,7 +123,9 @@ def step(op, arg, regs):
     if op.startswith('rep') or '%es:' in arg or '%ds:' in arg:   # string instructions
         return {r: k for r, k in regs.items() if r not in ('a', 'c', 'si', 'di')}
     if re.match(r'xchg|cmpxchg|xadd', op):
-        written = {r[0] for r in map(register, ops) if r} | ({'a'} if op.startswith('cmpxchg') else set())
+        written = {r[0] for r in map(register, ops) if r} | {HIGH_BYTES.get(o[1:]) for o in ops}
+        if op.startswith('cmpxchg'):
+            written.add('a')
         return {r: k for r, k in regs.items() if r not in written}
     if not ops:
         return {}
@@ -209,7 +213,7 @@ def returns_dirty_bool(ins):
     return bool(kinds) and DIRTY in kinds and kinds <= {CLEAN, DIRTY, CALL}
 
 
-RELOCATION = re.compile(r'^\s+[0-9a-f]+:\s+R_(?:386|X86_64)_\w+\s+([^\s+]+)')
+RELOCATION = re.compile(r'^\s+[0-9a-f]+:\s+R_(?:386|X86_64)_\w+\s+(\S+?)(?:[-+]0x[0-9a-f]+)?$')
 
 
 def functions(disassembly, symbols):
@@ -229,7 +233,7 @@ def functions(disassembly, symbols):
         if m:
             if out and out[-1][1] and out[-1][1][-1][0].startswith(('call', 'j')):
                 op, _, address = out[-1][1][-1]
-                out[-1][1][-1] = (op, m.group(1), address)
+                out[-1][1][-1] = (op, '<' + m.group(1) + '>', address)   # (< >: never read as a number)
             continue
         m = re.match(r'^Disassembly of section (.+):$', line)
         if m:

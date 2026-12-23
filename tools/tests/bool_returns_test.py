@@ -27,6 +27,10 @@ BOOL = {   # these need the adapter
     'a stack check that fails': 'cmpl $0, 4(%esp); sete %al; jne 1f; ret; 1: call __stack_chk_fail; movl 4(%esp), %eax; ret',
     'a loop': 'movl 4(%esp), %ecx; 1: decl %ecx; jne 1b; cmpl $3, %edx; sete %al; ret',
 }
+BOOL_64 = {
+    'a stack check that fails': 'cmpl $0, %edi; sete %al; jne 1f; ret; 1: call __stack_chk_fail@PLT; movl 4(%rsp), %eax; ret',
+    'a flipped call': 'call other@PLT; xorb $1, %al; ret',
+}
 NOT_BOOL = {   # an adapter would be wrong, or is not needed
     'three-way compare (00429F14)': 'cmpl %ecx, %edx; setne %al; jge 1f; movl $-1, %eax; 1: ret',
     'cleared first': 'xorl %eax, %eax; cmpl %ecx, %edx; sete %al; ret',
@@ -44,6 +48,8 @@ NOT_BOOL = {   # an adapter would be wrong, or is not needed
     'bits shifted in': 'cmpl %ecx, %edx; sete %al; shrdl $31, %edx, %eax; ret',
     'only 16 bits cleared': 'movl 4(%esp), %eax; andw $1, %ax; ret',
     'a counter read': 'cmpl %ecx, %edx; sete %al; rdtsc; ret',
+    'a bool, or 16 bits written': 'cmpl %ecx, %edx; sete %al; je 1f; movl 4(%esp), %eax; movw $1, %ax; 1: ret',
+    'a bool, or its second byte exchanged': 'xorl %eax, %eax; cmpl %ecx, %edx; sete %al; je 1f; xchgb %cl, %ah; 1: ret',
     'a jump table': 'sete %al; jmp *%ecx',
 }
 
@@ -57,18 +63,21 @@ def functions_of(obj):
 
 
 class Kinds(unittest.TestCase):
-    def verdicts(self, cases):
+    def verdicts(self, cases, target='i686-linux-gnu'):
         with tempfile.TemporaryDirectory() as tmp:
             src = os.path.join(tmp, 'a.s')
             with open(src, 'w') as f:
                 for n, code in enumerate(cases.values()):
                     f.write(f'.section .text.f{n},"ax",@progbits\n.globl f{n}\nf{n}:\n' + code.replace(';', '\n') + '\n')
-            run('clang', '--target=i686-linux-gnu', '-c', src, '-o', src + '.o')
+            run('clang', '--target=' + target, '-c', src, '-o', src + '.o')
             found = {name: bool_returns.returns_dirty_bool(ins) for names, ins in functions_of(src + '.o') for name in names}
         return {case: found[f'f{n}'] for n, case in enumerate(cases)}
 
     def test_bools(self):
         self.assertEqual(self.verdicts(BOOL), dict.fromkeys(BOOL, True))
+
+    def test_bools_64(self):
+        self.assertEqual(self.verdicts(BOOL_64, 'x86_64-linux-gnu'), dict.fromkeys(BOOL_64, True))
 
     def test_others(self):
         self.assertEqual(self.verdicts(NOT_BOOL), dict.fromkeys(NOT_BOOL, False))

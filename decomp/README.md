@@ -150,6 +150,11 @@ source, because the code alone does not tell: `001118B8`, `0013FE38`, `001AB9C8`
 `0053FEF0` (an `s8`, sign-extended). Adapters are for decomp functions only: a native `func_<ADDR>`
 returns `int` (`tools/tests/bool_returns_test.py` checks it).
 
+Nine matched functions that return a `u8`, `s8`, `s16` or `u16` are listed by hand too, because
+`boolret.py` reads the declared type only for objects named `func_<ADDR>` and only at the start of a
+line: `0010C3C8`, `0011E6EC`, `00171744`, `002AB1CC`, `00523934`, `00523B24`, `00523C78`, `00524708`
+and `0053F7B0`.
+
 `boolret.txt` also lists two matched C++ `bool` functions whose adapters the i386 link did not
 generate by itself before that: `0058A8F0` and its twin `0052F7F4` (the same code, reading `+0x48C` instead of
 `+0x410`). On their `m10 < 0` path the i386 code returns `setae %al` with a game pointer in the
