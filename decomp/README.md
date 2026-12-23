@@ -142,8 +142,13 @@ the game's `data_` typeinfo objects. Of the other four, `001683EC` and `004788FC
 spelling, `00261694` moves the game's guard and buffer into a function-local static, and
 `002D455C` narrows a word argument to `s8`.
 
-`boolret.txt` also lists two matched C++ `bool` functions whose adapters the i386 link does not
-generate by itself: `0058A8F0` and its twin `0052F7F4` (the same code, reading `+0x48C` instead of
+`tools/bool_returns.py` (GitHub #151) finds the `bool` functions whose paths return the result in
+different forms, which the older check in `boolret.py` rejects; the 97 it added are in `boolret.txt`
+too, so that every compiler's build has them. `002A22CC` was added by hand: it puts its result
+together in `%ah`.
+
+`boolret.txt` also lists two matched C++ `bool` functions whose adapters the i386 link did not
+generate by itself before that: `0058A8F0` and its twin `0052F7F4` (the same code, reading `+0x48C` instead of
 `+0x410`). On their `m10 < 0` path the i386 code returns `setae %al` with a game pointer in the
 upper bits of `%eax`, and their last path ends `andl $0x1, %eax`, which the machine-code check does
 not accept. The ARM returns 0 or 1. The Ghidra texts and `native/compilefix` rewrites that call

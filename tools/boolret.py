@@ -13,6 +13,7 @@ copy of the object) and a weak adapter func_X (call, movzbl %al, %eax) takes its
 external references (converted callers, vtables) go through the adapter, the object's own C++
 callers keep using the local symbol.  Native strong definitions still win over the adapter."""
 import re, subprocess, sys, os, collections
+import bool_returns
 
 game_o, objs_txt, out_list, out_s, native_defs = sys.argv[1:6]
 # x86-64 (tools/link64.sh: ALBW_ARCH=x86_64): same %al-only convention; the adapter differs
@@ -20,6 +21,7 @@ X64 = os.environ.get('ALBW_ARCH') == 'x86_64'
 SP = '%rsp' if X64 else '%esp'
 dis = subprocess.run(['llvm-objdump', '-d', '--no-show-raw-insn', game_o],
                      capture_output=True, text=True, check=True).stdout
+syms = subprocess.run(['llvm-objdump', '--syms', game_o], capture_output=True, text=True, check=True).stdout
 funcs = collections.OrderedDict(); cur = None
 for line in dis.splitlines():
     m = re.match(r'^[0-9a-f]+ <(.+)>:$', line)
@@ -136,6 +138,10 @@ def func_name(label):
     return 'func_' + m.group(1).upper() if m else None
 
 cands = {func_name(f) for f, ins in funcs.items() if func_name(f) and byte_return(ins)}
+# + the ones whose paths return the bool in different forms, which the check above rejects (GitHub #151: the animation
+# finished test 00583B1C and its copies `setae %al` on one path, `andl $1, %eax` on another)
+cands |= {f for names, ins in bool_returns.functions(dis, syms) if bool_returns.returns_dirty_bool(ins)
+          for f in names if re.fullmatch(r'func_[0-9A-F]{8}', f)}
 EXT = {f: 'movzbl %al, %eax' for f in cands}
 # + the adapters of the tested build (decomp/boolret.txt, tools/export_snapshot.py): the machine-code
 # check above depends on the compiler's code (clang 20 on Ubuntu found 9 others and missed 10 of
