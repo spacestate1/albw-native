@@ -3,12 +3,17 @@
 returns_dirty_bool() follows the values in the registers along every path of a function. A value is a set of the kinds it
 can have, one per path:
     CLEAN   the whole register is 0 or 1
-    DIRTY   the low byte is 0 or 1, the bits above it are not known
+    DIRTY   the low byte is 0 or 1, the bits above it are not known to be 0
     CALL    the result of a call, passed on as it came
     WIDE0   not a truth value, but the bits above the low byte are 0 (movzbl)
     OTHER   anything else
-A function that can return DIRTY and otherwise anything but OTHER returns a bool: a caller that reads the whole %eax can
-take false for true. An int function never leaves DIRTY in %eax, so its result is not changed by a zero-extending adapter."""
+A function that can return DIRTY and otherwise only CLEAN or CALL returns a bool: a caller that reads the whole %eax can
+take false for true. An int function never leaves DIRTY in %eax, so its result is not changed by a zero-extending adapter.
+With WIDE0 the byte can be more than 0 or 1, and maybe signed: such a function is not decided here, but listed by hand in
+decomp/boolret.txt after a look at its source.
+
+An instruction this file does not know makes every register OTHER. A setcc after that gives DIRTY even where the bits above
+were 0; the adapter then changes nothing."""
 import re
 
 CLEAN, DIRTY, CALL, WIDE0, OTHER = 'clean', 'dirty', 'call', 'wide0', 'other'
@@ -27,10 +32,10 @@ for _n in range(8, 16):
 HIGH_BYTES = {'ah': 'a', 'bh': 'b', 'ch': 'c', 'dh': 'd'}
 SAVED_BY_CALLS = {'b', 'si', 'di', 'bp', 'r12', 'r13', 'r14', 'r15'}   # (x86-64 may lose si / di: they only get OTHER sooner)
 
-NO_RESULT = ('cmp', 'test', 'push', 'nop', 'bt', 'ucomis', 'comis', 'ptest', 'fuc', 'fuco', 'fco', 'fst', 'fld', 'int3',
-             'cld', 'std', 'fxch', 'fnstcw', 'fldcw', 'prefetch', 'endbr')
-IMPLICIT = {'cltd': 'd', 'cdq': 'd', 'cqto': 'd', 'cwtl': 'a', 'cwtd': 'd', 'cbtw': 'a', 'cltq': 'a', 'fnstsw': 'a'}
-WIDE_MULDIV = re.compile(r'(mul|imul|div|idiv)[lqwb]?$')
+NO_RESULT = re.compile(r'(cmp|test|push|bt)[bwlq]?|nop[wlq]?|u?comis[sd]|ptest|int3|[lms]fence|endbr(32|64)|prefetch\w*|f\w+')
+IMPLICIT = {'cltd': 'd', 'cqto': 'd', 'cwtd': 'd', 'cwtl': 'a', 'cbtw': 'a', 'cltq': 'a', 'fnstsw': 'a', 'fstsw': 'a'}
+MUL_DIV = re.compile(r'i?(mul|div)[bwlq]?')
+NEVER_RETURN = {'__stack_chk_fail', 'abort', '__cxa_throw', '__cxa_rethrow', '__cxa_pure_virtual', '_Unwind_Resume', 'exit'}
 
 
 def operands(arg):
@@ -83,6 +88,8 @@ def logic(op, src, src_reg, src_kinds, width, reg, old):
             return byte_written(old, src_truth or old <= TRUTH)
         flipped_call = op == 'xor' and value == 1 and old == {CALL}   # `return !f();`, f a bool
         return byte_written(old, flipped_call or (src_truth and old <= TRUTH))
+    if width < 4:
+        return ANY
     if op == 'and' and value == 1:
         return frozenset([CLEAN])
     if value is not None:
@@ -100,21 +107,24 @@ def step(op, arg, regs):
         new = {r: k for r, k in regs.items() if r in SAVED_BY_CALLS}
         new['a'] = frozenset([CALL])
         return new
-    if op.startswith('rep'):
-        return {r: k for r, k in regs.items() if r not in ('a', 'c', 'si', 'di')}
     if op in IMPLICIT:
         new[IMPLICIT[op]] = ANY
         return new
-    if op.startswith(NO_RESULT):
+    if NO_RESULT.fullmatch(op):
         return new
     ops = operands(arg)
-    if WIDE_MULDIV.match(op) and len(ops) == 1:
+    if MUL_DIV.fullmatch(op) and len(ops) == 1:
         new['a'] = new['d'] = ANY
         return new
-    if op.startswith(('xchg', 'cmpxchg', 'xadd', 'cpuid')):
-        return {}
-    if not ops:
+    if op == 'lock' or (op.startswith('rep') and not ops):   # a prefix on a line of its own
         return new
+    if op.startswith('rep') or '%es:' in arg or '%ds:' in arg:   # string instructions
+        return {r: k for r, k in regs.items() if r not in ('a', 'c', 'si', 'di')}
+    if re.match(r'xchg|cmpxchg|xadd', op):
+        written = {r[0] for r in map(register, ops) if r} | ({'a'} if op.startswith('cmpxchg') else set())
+        return {r: k for r, k in regs.items() if r not in written}
+    if not ops:
+        return {}
     dst = register(ops[-1])
     if dst is None:
         if ops[-1][1:] in HIGH_BYTES:
@@ -136,7 +146,7 @@ def step(op, arg, regs):
         new[reg] = moved(op, src, src_kinds, width, get(reg))
     elif logic_op and len(ops) == 2:
         new[reg] = logic(logic_op.group(1), src, src_reg and src_reg[0], src_kinds, width, reg, get(reg))
-    elif op.startswith('shr') and immediate(src) == 31 and width == 4:
+    elif op in ('shr', 'shrl') and len(ops) == 2 and immediate(src) == 31 and width == 4:
         new[reg] = frozenset([CLEAN])
     else:
         new[reg] = byte_written(get(reg), False) if width == 1 else ANY
@@ -148,30 +158,41 @@ def joined(a, b):
     return {r: a[r] | b[r] for r in a.keys() & b.keys()}
 
 
+def next_instructions(ins, at, i):
+    """the indexes that can run after ins[i], or None when that cannot be told"""
+    op, arg, _ = ins[i]
+    if op.startswith(('ret', 'ud2', 'hlt')) or (op.startswith('call') and arg in NEVER_RETURN):
+        return []
+    if not op.startswith('j'):
+        return [i + 1]
+    if arg.startswith('*'):
+        return None
+    m = re.match(r'(?:0x)?([0-9a-f]+)\b', arg)
+    target = at.get(int(m.group(1), 16)) if m else None   # None: a tail call, that function's own result
+    return ([] if target is None else [target]) + ([] if op.startswith('jmp') else [i + 1])
+
+
+def reads_own_address(ins, at, i):
+    """`call next; popl %ebx`, which position-independent code uses to find its data: no function is called"""
+    op, arg, _ = ins[i]
+    m = re.match(r'(?:0x)?([0-9a-f]+)\b', arg)
+    return op.startswith('call') and bool(m) and at.get(int(m.group(1), 16)) == i + 1
+
+
 def returned_kinds(ins):
     """the kinds of %eax over every return of a function, or None when a jump cannot be followed.
-    ins: [(mnemonic, operands, address)] in the order of the code"""
+    ins: [(mnemonic, operands, address)] in the order of the code, as functions() gives them"""
     at = {address: i for i, (_, _, address) in enumerate(ins)}
-    known, todo, result = {0: {}}, [0], set()
+    known, todo = {0: {}}, [0]
     while todo:
         i = todo.pop()
         op, arg, _ = ins[i]
-        after, following = known[i], []
-        if op.startswith('ret'):
-            if arg:
-                return None   # pops its own arguments (a struct result): an adapter would unbalance the stack
-            result |= after.get('a', ANY)
-        elif op.startswith('j'):
-            if arg.startswith('*'):
-                return None
-            target = at.get(int(re.match(r'(?:0x)?([0-9a-f]+)', arg).group(1), 16))
-            if target is not None:   # else a tail call: that function's own result
-                following.append(target)
-            if not op.startswith('jmp'):
-                following.append(i + 1)
-        elif not op.startswith(('ud2', 'hlt')):
+        following = next_instructions(ins, at, i)
+        if following is None or (op.startswith('ret') and arg):
+            return None   # (ret with a number pops the arguments, a struct result: an adapter would unbalance the stack)
+        after = known[i]
+        if not op.startswith(('j', 'ret')) and not reads_own_address(ins, at, i):
             after = step(op, arg, after)
-            following.append(i + 1)
         for n in following:
             if n >= len(ins):
                 continue
@@ -179,30 +200,45 @@ def returned_kinds(ins):
             if n not in known or state != known[n]:
                 known[n] = state
                 todo.append(n)
-    return result
+    returns = [known[i].get('a', ANY) for i in known if ins[i][0].startswith('ret')]
+    return frozenset().union(*returns)
 
 
 def returns_dirty_bool(ins):
     kinds = returned_kinds(ins) if ins else None
-    return bool(kinds) and DIRTY in kinds and OTHER not in kinds
+    return bool(kinds) and DIRTY in kinds and kinds <= {CLEAN, DIRTY, CALL}
+
+
+RELOCATION = re.compile(r'^\s+[0-9a-f]+:\s+R_(?:386|X86_64)_\w+\s+([^\s+]+)')
 
 
 def functions(disassembly, symbols):
-    """[(names, instructions)] of an object. disassembly: llvm-objdump -d --no-show-raw-insn; symbols: llvm-objdump --syms.
-    A function has every name at its address: a matched C++ source has its own name there besides func_<ADDR>."""
+    """[(names, instructions)] of an object file. disassembly: llvm-objdump -dr --no-show-raw-insn (with the relocations: a
+    call or jump to another function has that name as its operand, not a made-up address); symbols: llvm-objdump --syms.
+    A function has every global name at its address: a matched C++ source has its own name there besides func_<ADDR>. A
+    private function has none: Ghidra texts hold private copies of other functions under the same func_<ADDR>."""
     names, section, out = {}, None, []
+    sections = re.findall(r'^Disassembly of section (.+):$', disassembly, re.M)
+    repeated = {s for s in sections if sections.count(s) > 1} if len(set(sections)) < len(sections) else set()
     for line in symbols.splitlines():
-        m = re.match(r'^([0-9a-f]+) .{7} (\S+)\s+[0-9a-f]+ (?:\.hidden )?(\S+)$', line)
+        m = re.match(r'^([0-9a-f]+) [^l].{6} (\S+)\s+[0-9a-f]+ (?:\.hidden )?(\S+)$', line)
         if m:
             names.setdefault((m.group(2), int(m.group(1), 16)), set()).add(m.group(3))
     for line in disassembly.splitlines():
+        m = RELOCATION.match(line)
+        if m:
+            if out and out[-1][1] and out[-1][1][-1][0].startswith(('call', 'j')):
+                op, _, address = out[-1][1][-1]
+                out[-1][1][-1] = (op, m.group(1), address)
+            continue
         m = re.match(r'^Disassembly of section (.+):$', line)
         if m:
             section = m.group(1)
             continue
         m = re.match(r'^([0-9a-f]+) <(.+)>:$', line)
-        if m:
-            out.append((names.get((section, int(m.group(1), 16)), set()) | {m.group(2)}, []))
+        if m:   # two sections of one name: which of them a symbol is in cannot be told, only the label counts
+            own = set() if section in repeated else names.get((section, int(m.group(1), 16)))
+            out.append((own if own else {m.group(2)} if section in repeated else set(), []))
             continue
         m = re.match(r'^\s+([0-9a-f]+):\s+(\S+)\s*(.*)$', line)
         if m and out:

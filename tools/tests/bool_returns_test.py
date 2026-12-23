@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """tools/bool_returns.py: which functions leave junk above a bool in %al (GitHub #151), on hand-written i386 code and on the
 decomp's own animation-finished test, run with and without the adapter tools/boolret.py makes. Needs clang and llvm-objdump."""
+import glob
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -21,6 +23,8 @@ BOOL = {   # these need the adapter
                                              'andb %dl, %al; ret',
     'a flipped call (0053F72C)': 'call other; xorb $1, %al; ret',
     'or a call\'s result': 'cmpl $0, 4(%esp); je 1f; movb $1, %al; ret; 1: call other; ret',
+    'position-independent code': 'cmpl $0, 4(%esp); sete %al; call 1f; 1: popl %ebx; ret',
+    'a stack check that fails': 'cmpl $0, 4(%esp); sete %al; jne 1f; ret; 1: call __stack_chk_fail; movl 4(%esp), %eax; ret',
     'a loop': 'movl 4(%esp), %ecx; 1: decl %ecx; jne 1b; cmpl $3, %edx; sete %al; ret',
 }
 NOT_BOOL = {   # an adapter would be wrong, or is not needed
@@ -33,6 +37,13 @@ NOT_BOOL = {   # an adapter would be wrong, or is not needed
     'an int flipped': 'call other; xorl $1, %eax; ret',
     'overwritten after': 'sete %al; movl 8(%esp), %eax; ret',
     'pops its arguments': 'cmpl %ecx, %edx; sete %al; ret $4',
+    'a signed byte (0053FEF0)': 'movb $1, %al; cmpl $0, 4(%esp); je 1f; movzbl 8(%esp), %eax; 1: ret',
+    'a bit set': 'cmpl %ecx, %edx; sete %al; btsl $4, %eax; ret',
+    'compare and exchange': 'cmpl %ecx, %edx; sete %al; lock cmpxchgl %ecx, (%edx); ret',
+    'a lock taken (00100174)': 'xorl %ecx, %ecx; xorl %eax, %eax; lock; cmpxchgl %esi, (%edx); sete %cl; movl %ecx, %eax; ret',
+    'bits shifted in': 'cmpl %ecx, %edx; sete %al; shrdl $31, %edx, %eax; ret',
+    'only 16 bits cleared': 'movl 4(%esp), %eax; andw $1, %ax; ret',
+    'a counter read': 'cmpl %ecx, %edx; sete %al; rdtsc; ret',
     'a jump table': 'sete %al; jmp *%ecx',
 }
 
@@ -42,7 +53,7 @@ def run(*args, **kw):
 
 
 def functions_of(obj):
-    return bool_returns.functions(run('llvm-objdump', '-d', '--no-show-raw-insn', obj), run('llvm-objdump', '--syms', obj))
+    return bool_returns.functions(run('llvm-objdump', '-dr', '--no-show-raw-insn', obj), run('llvm-objdump', '--syms', obj))
 
 
 class Kinds(unittest.TestCase):
@@ -61,6 +72,43 @@ class Kinds(unittest.TestCase):
 
     def test_others(self):
         self.assertEqual(self.verdicts(NOT_BOOL), dict.fromkeys(NOT_BOOL, False))
+
+
+class Compiled(unittest.TestCase):
+    """what clang makes of C, on both targets of tools/boolret.py"""
+    SOURCE = '''
+    typedef struct { char off; float now, end, speed; } A;
+    _Bool other(A *);
+    _Bool finished(A *a) { if (a->off) return 0; if (a->speed >= 0) return a->now == a->end; return a->now <= 0; }
+    int compared(A *a) { return a->now < a->end ? -1 : a->now > a->end; }
+    int truth(A *a) { return a->now == a->end; }
+    A *pointer(A *a) { return a->off ? a : 0; }
+    int called(A *a) { return other(a); }
+    '''
+
+    def test_both_targets(self):
+        for target in ('i686-linux-gnu', 'x86_64-linux-gnu'):
+            with self.subTest(target), tempfile.TemporaryDirectory() as tmp:
+                obj = os.path.join(tmp, 'a.o')
+                run('clang', '--target=' + target, '-O2', '-msse2', '-mfpmath=sse', '-xc', '-', '-c', '-o', obj, input=self.SOURCE)
+                found = {n for names, ins in functions_of(obj) if bool_returns.returns_dirty_bool(ins) for n in names}
+                self.assertEqual(found & {'finished', 'compared', 'truth', 'pointer', 'called'}, {'finished'})
+
+
+class Native(unittest.TestCase):
+    def test_native_functions_return_int(self):
+        """tools/boolret.py makes adapters for decomp functions only. A native func_<ADDR> returns int, so that the compiler
+        extends its result for the callers that read all of %eax (0037EB40, 0052EB98 ...)"""
+        small = r'bool|_Bool|undefined[12]|byte|uchar|ushort|[us]8|[us]16|u?int8_t|u?int16_t|(?:(?:un)?signed )?(?:char|short)'
+        definition = re.compile(r'^(?:__attribute__\(\([^\n]*?\)\)\s*)?(?:extern "C" )?(?:' + small +
+                                r')\s+(func_[0-9A-F]{8})\s*\([^;{]*\)\s*\{', re.M)
+        found = []
+        for path in glob.glob(os.path.join(ROOT, 'native', '**', '*.c*'), recursive=True):
+            where = os.path.relpath(path, ROOT)
+            if where.endswith(('.c', '.cpp')) and not re.search(r'[/\\](test|tests|tools|alt)[/\\]', where):
+                with open(path, encoding='utf-8', errors='replace') as f:
+                    found += [f'{where}: {name}' for name in definition.findall(f.read())]
+        self.assertEqual(found, [])
 
 
 CALLER = '''

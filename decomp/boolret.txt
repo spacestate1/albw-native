@@ -73,6 +73,7 @@ func_00192F70 movzbl %al, %eax
 func_00194650 movzbl %al, %eax
 func_00194A5C movzbl %al, %eax
 func_00194A94 movzbl %al, %eax
+func_00196540 movzbl %al, %eax
 func_00197C08 movzbl %al, %eax
 func_0019A364 movzbl %al, %eax
 func_0019BBC8 movzbl %al, %eax
@@ -82,13 +83,13 @@ func_001A0834 movzbl %al, %eax
 func_001A3344 movzbl %al, %eax
 func_001A9610 movzbl %al, %eax
 func_001A991C movzbl %al, %eax
+func_001AB9C8 movzbl %al, %eax
 func_001AE8FC movzbl %al, %eax
 func_001B09B4 movzbl %al, %eax
 func_001B6AFC movzbl %al, %eax
 func_001B6CE4 movzbl %al, %eax
 func_001B6D50 movzbl %al, %eax
 func_001B6F0C movzbl %al, %eax
-func_001B9C94 movzbl %al, %eax
 func_001C0BD4 movzbl %al, %eax
 func_001C5470 movzbl %al, %eax
 func_001C8FF8 movzbl %al, %eax
@@ -135,7 +136,6 @@ func_001E6AF8 movzbl %al, %eax
 func_001E6DA4 movzbl %al, %eax
 func_001E6EC8 movzbl %al, %eax
 func_001E7798 movzbl %al, %eax
-func_002015EC movzbl %al, %eax
 func_00207CA8 movzbl %al, %eax
 func_00211574 movzbl %al, %eax
 func_00215F70 movzbl %al, %eax
@@ -145,7 +145,7 @@ func_0021B638 movzbl %al, %eax
 func_0021F088 movzbl %al, %eax
 func_0021FD20 movzbl %al, %eax
 func_0022FA24 movzbl %al, %eax
-func_00233450 movzbl %al, %eax
+func_00235D50 movzbl %al, %eax
 func_00239E38 movzbl %al, %eax
 func_0023A204 movzbl %al, %eax
 func_00243D64 movzbl %al, %eax
@@ -187,6 +187,7 @@ func_0026FB60 movzbl %al, %eax
 func_00273ABC movzbl %al, %eax
 func_00276D80 movzbl %al, %eax
 func_00279BDC movzbl %al, %eax
+func_0027B58C movzbl %al, %eax
 func_0027BA50 movzbl %al, %eax
 func_0027F434 movzbl %al, %eax
 func_00281798 movzbl %al, %eax
@@ -314,15 +315,16 @@ func_003746A4 movzbl %al, %eax
 func_003758F4 movzbl %al, %eax
 func_0037C06C movzbl %al, %eax
 func_0037C550 movzbl %al, %eax
+func_0037E6F0 movzbl %al, %eax
 func_0037F0A8 movzbl %al, %eax
 func_003813A4 movzbl %al, %eax
 func_003840A0 movzbl %al, %eax
 func_00387140 movzbl %al, %eax
+func_003891E0 movzbl %al, %eax
 func_00389570 movzbl %al, %eax
 func_00389790 movsbl %al, %eax
 func_003897C8 movzbl %al, %eax
 func_0038C0F4 movzbl %al, %eax
-func_0038C284 movzbl %al, %eax
 func_00392DBC movzbl %al, %eax
 func_00396978 movzbl %al, %eax
 func_0039699C movzbl %al, %eax
@@ -400,7 +402,6 @@ func_0040D014 movzbl %al, %eax
 func_0040D01C movzbl %al, %eax
 func_0040D9EC movzbl %al, %eax
 func_0040DA2C movzbl %al, %eax
-func_0040DA3C movzbl %al, %eax
 func_0040E800 movzbl %al, %eax
 func_0040EF3C movzbl %al, %eax
 func_0041043C movzbl %al, %eax
@@ -475,7 +476,6 @@ func_004D5EE8 movzbl %al, %eax
 func_004D8490 movzbl %al, %eax
 func_004DB210 movzbl %al, %eax
 func_004DD20C movzbl %al, %eax
-func_004DE8E0 movzbl %al, %eax
 func_004E4E1C movzbl %al, %eax
 func_004E54D4 movzbl %al, %eax
 func_004E55F8 movzbl %al, %eax
@@ -486,6 +486,7 @@ func_004EE86C movzbl %al, %eax
 func_004F01F4 movzbl %al, %eax
 func_004F0460 movzbl %al, %eax
 func_004F31F8 movzbl %al, %eax
+func_004F327C movzbl %al, %eax
 func_004F7640 movzbl %al, %eax
 func_004F7BB8 movzbl %al, %eax
 func_004F7D10 movzbl %al, %eax
@@ -494,6 +495,7 @@ func_004F8254 movzbl %al, %eax
 func_004F8DF4 movzbl %al, %eax
 func_004F9408 movzbl %al, %eax
 func_004FB220 movzbl %al, %eax
+func_005027FC movzbl %al, %eax
 func_0050BE3C movzbl %al, %eax
 func_0050BE40 movzbl %al, %eax
 func_0050E868 movzbl %al, %eax
@@ -626,9 +628,10 @@ func_0053F938 movzbl %al, %eax
 func_0053F958 movzbl %al, %eax
 func_0053F98C movswl %ax, %eax
 func_0053F9C8 movzbl %al, %eax
+func_0053FADC movzbl %al, %eax
 func_0053FC7C movzbl %al, %eax
 func_0053FD00 movzbl %al, %eax
-func_0053FEF0 movzbl %al, %eax
+func_0053FEF0 movsbl %al, %eax
 func_0053FF0C movzbl %al, %eax
 func_0054012C movzbl %al, %eax
 func_005401C8 movzbl %al, %eax
@@ -932,6 +935,7 @@ func_0057CB44 movzbl %al, %eax
 func_0057CB54 movzwl %ax, %eax
 func_0057CB90 movzbl %al, %eax
 func_0057CBF0 movzbl %al, %eax
+func_0057D224 movzbl %al, %eax
 func_0057D244 movzbl %al, %eax
 func_0057D630 movzbl %al, %eax
 func_0057D86C movzbl %al, %eax
@@ -1031,7 +1035,6 @@ func_0058E244 movzbl %al, %eax
 func_0058E258 movzbl %al, %eax
 func_0058E2D0 movzbl %al, %eax
 func_0058E368 movzbl %al, %eax
-func_0058F108 movzbl %al, %eax
 func_0058F528 movzbl %al, %eax
 func_0058F5A4 movzbl %al, %eax
 func_0058F734 movzbl %al, %eax

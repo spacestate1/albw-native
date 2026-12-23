@@ -143,9 +143,12 @@ spelling, `00261694` moves the game's guard and buffer into a function-local sta
 `002D455C` narrows a word argument to `s8`.
 
 `tools/bool_returns.py` (GitHub #151) finds the `bool` functions whose paths return the result in
-different forms, which the older check in `boolret.py` rejects; the 97 it added are in `boolret.txt`
-too, so that every compiler's build has them. `002A22CC` was added by hand: it puts its result
-together in `%ah`.
+different forms, which the older check in `boolret.py` rejects. Those it finds are in `boolret.txt`
+too, so that every compiler's build has them. Thirteen more were added by hand after a look at their
+source, because the code alone does not tell: `001118B8`, `0013FE38`, `001AB9C8`, `001C0BD4`,
+`001DD48C`, `0027B58C`, `002A22CC`, `0037C06C`, `003891E0`, `004F327C`, `005027FC`, `0057D224` and
+`0053FEF0` (an `s8`, sign-extended). Adapters are for decomp functions only: a native `func_<ADDR>`
+returns `int` (`tools/tests/bool_returns_test.py` checks it).
 
 `boolret.txt` also lists two matched C++ `bool` functions whose adapters the i386 link did not
 generate by itself before that: `0058A8F0` and its twin `0052F7F4` (the same code, reading `+0x48C` instead of
