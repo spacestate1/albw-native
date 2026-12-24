@@ -135,6 +135,7 @@ int main(void) {   /* an animation that runs backwards and has not reached its s
 '''
 
 
+@unittest.skipIf(os.environ.get('ALBW_HOST_TESTS_NO_32BIT') == '1', 'links and runs an i386 program')
 class Adapter(unittest.TestCase):
     """the decomp's 0058A880 as the build compiles it, called the way the Ghidra callers do: all of %eax"""
 
