@@ -144,7 +144,7 @@ spelling, `00261694` moves the game's guard and buffer into a function-local sta
 
 `tools/bool_returns.py` (GitHub #151) finds the functions whose paths return a `bool` result in
 different forms, which the older check in `boolret.py` rejects. Those it finds are in `boolret.txt`
-too, so that every compiler's build has them. It sees only the i386 code: 19 of the 88 it added return
+too, so that every compiler's build has them. It sees only machine code: 19 of the 88 it added return
 nothing in the game and only leave such a value in `%eax`, which no caller uses. Thirteen more were
 added by hand after a look at their source, because the code alone does not tell: `001118B8`,
 `0013FE38`, `001AB9C8`, `001C0BD4`, `001DD48C`, `0027B58C`, `002A22CC`, `0037C06C`, `003891E0` (it
