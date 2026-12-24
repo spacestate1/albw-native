@@ -33,6 +33,7 @@ ALLOWED = {
     'names': ['ALBW Workspace', 'GitHub', 'VSync', 'ABC', 'عربي'],
     'keys and buttons, as input.cfg, SDL and the controller write them': ['A', 'B', 'X', 'Y', 'L', 'R', 'ZL', 'ZR', 'Start', 'Select', 'Xbox',
                                                                           'Nintendo'],
+    'the language picker\'s two buttons: key names and signs instead of words': ['Enter', 'Esc', '%s \u2713      %s X'],
     'numbers and units': ['60 Hz', '120 Hz', '24 h', '%dx (%dp)', '1x (400x240)', '%d Hz'],
     'version of a build without one': ['dev'],
     'the months of the compiler\'s __DATE__ (ui_build_date)': ['JanFebMarAprMayJunJulAugSepOctNovDec'],

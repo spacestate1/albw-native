@@ -1002,6 +1002,93 @@ static void test_detail_card(void) {
     CHECK(tall > 100 && small > 100);
 }
 
+static const char *const OWN_NAMES[] = { "English", "Français", "Deutsch", "Italiano", "Español", "العربية",
+                                         "Português (Brasil)", "简体中文" };
+static int rects_apart(UiRect a, UiRect b) {
+    return a.w <= 0.0f || b.w <= 0.0f || a.x + a.w <= b.x + 0.01f || b.x + b.w <= a.x + 0.01f || a.y + a.h <= b.y + 0.01f ||
+           b.y + b.h <= a.y + 0.01f;
+}
+static int rect_hit(UiRect r, float x, float y) { return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h; }
+
+/* The header: the language button is there in every window, with the whole name, clear of X and of what else has room */
+static void test_header(void) {
+    int full = 0, no_tag = 0, no_title = 0;
+    for (size_t k = 0; k < sizeof WINDOWS / sizeof *WINDOWS; k++)
+        for (int scale = 80; scale <= 150; scale += 10)
+            for (int lang = 0; lang < 8; lang++)
+                for (int how = 0; how < 4; how++) {
+                    window_layout(k, scale);
+                    float dp = g_wl.m.scale;
+                    UiHeaderSpec sp = { ui_text_width("ALBW Workspace", fmaxf(18.0f * dp, 18.0f)), ui_text_width("Search  /", 1.0f),
+                                        ui_text_width(OWN_NAMES[lang], 1.0f), fmaxf(13.0f * dp, 13.0f), how & 1, how >> 1 };
+                    UiHeaderLayout h;
+                    ui_header_compute(&h, &g_wl, &sp);
+                    const UiRect part[] = { h.title, h.tag, h.search, h.lang, g_wl.close_btn };
+                    for (int i = 0; i < 5; i++) {
+                        if (part[i].w > 0.0f) CHECK(rect_inside(part[i], g_wl.header));
+                        for (int j = 0; j < i; j++) CHECK(rects_apart(part[i], part[j]));
+                    }
+                    CHECK(h.lang.w > 0.0f && h.globe.w > 0.0f);
+                    CHECK(rect_inside(h.globe, h.lang) && rect_inside(h.name, h.lang) && rects_apart(h.globe, h.name));
+                    CHECK(h.arrow.w <= 0.0f || (rect_inside(h.arrow, h.lang) && rects_apart(h.arrow, h.globe)));
+                    CHECK(sp.name_em * h.name_px <= h.name.w);   /* the whole name */
+                    /* its touch area holds it, and takes nothing from X, the tabs or the pill */
+                    CHECK(rect_inside(h.lang, h.lang_touch) && rects_apart(h.lang_touch, g_wl.close_btn));
+                    CHECK(rects_apart(h.lang_touch, h.search));
+                    for (int s = 0; s < UI_SEC_COUNT; s++) CHECK(rects_apart(h.lang_touch, g_wl.section_tab[s]));
+                    CHECK(rect_hit(h.lang_touch, h.lang.x + h.lang.w * 0.5f, h.lang.y + h.lang.h * 0.5f));
+                    CHECK(h.tag.w <= 0.0f || h.title.w > 0.0f);     /* the tag goes first */
+                    if (h.title.w <= 0.0f) no_title++;
+                    else if (h.tag.w <= 0.0f) no_tag++;
+                    else full++;
+                    if (WINDOWS[k].touch && scale == 100) {         /* the phones: a finger's size, a readable name, the search */
+                        CHECK(h.lang.h >= g_wl.m.touch_px && g_wl.close_btn.h >= g_wl.m.touch_px && g_wl.close_btn.w >= g_wl.m.touch_px);
+                        CHECK(h.name_px >= 11.0f * WINDOWS[k].ds - 0.01f);
+                        CHECK(h.search.w > 0.0f || (sp.cue && !sp.searching));   /* the arrow (no touch) stays before the pill */
+                    }
+                }
+    CHECK(full > 100 && no_tag > 0 && no_title > 100);
+}
+
+/* The picker: X, nine entries and the buttons' line inside it and apart, text that fits, hit where they are drawn */
+static void test_lang_picker(void) {
+    float names = 0.0f;
+    for (int i = 0; i < 8; i++) names = fmaxf(names, ui_text_width(OWN_NAMES[i], 1.0f));
+    float autos = ui_text_width("Automatique : Português (Brasil)", 1.0f);
+    int seen[3] = { 0 };
+    for (size_t k = 0; k < sizeof WINDOWS / sizeof *WINDOWS; k++)
+        for (int scale = 80; scale <= 150; scale += 10)
+            for (int hint = 0; hint < 2; hint++) {
+                window_layout(k, scale);
+                UiLangPicker p;
+                ui_lang_picker_compute(&p, &g_wl.m, names, autos, hint);
+                UiRect window = { 0, 0, (float)WINDOWS[k].w, (float)WINDOWS[k].h };
+                CHECK(rect_inside(p.panel, window) && (p.columns == 1 || p.columns == 2));
+                seen[p.columns]++;
+                CHECK(rect_inside(p.close_btn, p.panel) && rect_inside(p.globe, p.panel) && rects_apart(p.close_btn, p.globe));
+                CHECK(hint || p.hint.h <= 0.0f);
+                if (p.hint.h > 0.0f) CHECK(rect_inside(p.hint, p.panel));
+                for (int i = 0; i < UI_LANG_ENTRIES; i++) {
+                    CHECK(rect_inside(p.entry[i], p.panel) && rects_apart(p.entry[i], p.close_btn) && rects_apart(p.entry[i], p.hint));
+                    for (int j = 0; j < i; j++) CHECK(rects_apart(p.entry[i], p.entry[j]));
+                    CHECK(p.tick_w + (i ? names : autos) * p.text_px <= p.entry[i].w - p.pad);
+                    CHECK(p.text_px <= p.entry[i].h);
+                    CHECK(ui_lang_picker_hit(&p, p.entry[i].x + p.entry[i].w * 0.5f, p.entry[i].y + p.entry[i].h * 0.5f) == i);
+                    if (WINDOWS[k].touch && scale == 100) CHECK(p.entry[i].h >= g_wl.m.touch_px);
+                }
+                CHECK(p.text_px >= 11.0f);
+                if (WINDOWS[k].touch && scale == 100) CHECK(p.text_px >= 11.0f * WINDOWS[k].ds - 0.01f);
+                CHECK(ui_lang_picker_hit(&p, p.close_btn.x + 1.0f, p.close_btn.y + 1.0f) == UI_LANG_HIT_CLOSE);
+                CHECK(ui_lang_picker_hit(&p, p.panel.x - 1.0f, p.panel.y + 5.0f) == UI_LANG_HIT_CLOSE);
+                CHECK(ui_lang_picker_hit(&p, p.panel.x + 1.0f, p.panel.y + 1.0f) == UI_LANG_HIT_NONE);
+            }
+    CHECK(seen[1] > 0 && seen[2] > 0);
+    /* the arrows: round the end; sideways only between two columns, never from Auto or to the outside */
+    CHECK(ui_lang_picker_step(1, 8, 0, 1) == 0 && ui_lang_picker_step(1, 0, 0, -1) == 8 && ui_lang_picker_step(1, 3, 1, 0) == 3);
+    CHECK(ui_lang_picker_step(2, 1, 1, 0) == 5 && ui_lang_picker_step(2, 5, -1, 0) == 1 && ui_lang_picker_step(2, 4, 1, 0) == 8);
+    CHECK(ui_lang_picker_step(2, 0, 1, 0) == 0 && ui_lang_picker_step(2, 1, -1, 0) == 1 && ui_lang_picker_step(2, 8, 1, 0) == 8);
+}
+
 /* The other boxes (ui_slot_box): the text's room lies in the box and the box in its place, for a short text and one that
  * is far too long; a text that is no wider than the room of the box it asked for has that room */
 static void test_slot_boxes(void) {
@@ -1110,6 +1197,8 @@ int main(void) {
     test_name_entry_latin_no_pad_matches_master();
     test_name_entry_legend_split_balanced();
     test_detail_card();
+    test_header();
+    test_lang_picker();
     test_slot_boxes();
     test_state_texts();
     test_build_date();

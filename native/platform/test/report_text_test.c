@@ -44,6 +44,8 @@ static void menu_describe_row(int i, char *lbl, size_t ln, char *val, size_t vn,
     else ui_fmt(val, vn, TRF(VALUE, "Slot %d"), i);
 }
 
+static int lang_setting;
+static int menu_lang_setting(void) { return lang_setting; }
 #include "report_block.inc"
 
 static int failures;
@@ -59,13 +61,14 @@ int main(void) {
     unsetenv("ALBW_GIT_REV");
     (void)win;
     qol_report_text(en, sizeof en);
-    has(en, "\nmenu language: en\n");
+    has(en, "\nmenu language: en (auto)\n");
     has(en, "\n  Save state (F6): Slot 0 (Default: Off)\n  Display: Save\n  controller Display: Slot 10\n");
 
     menu_lang_set(ML_FR);
+    lang_setting = ML_FR;
     if (!strcmp(TR(VALUE, "Off"), "Off")) { fprintf(stderr, "report_text_test: no French table\n"); return 1; }
     size_t n = qol_report_text(fr, sizeof fr);
-    has(fr, "\nmenu language: fr\n");
+    has(fr, "\nmenu language: fr (set)\n");
     const char *a = strstr(en, "\nchanged settings"), *b = strstr(fr, "\nchanged settings");
     if (!a || !b || strcmp(a, b)) { fprintf(stderr, "report_text_test: the rows are not English:\n%s\n", fr); failures++; }
     for (size_t i = 0; i < n; i++)

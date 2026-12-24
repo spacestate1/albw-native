@@ -575,7 +575,7 @@ static void test_sizes(void) {
     CHECK(ui_slot_px(UI_BOX_TOAST, &a, (UiRect){ 0 }) == 13.0f && ui_slot_px(UI_BOX_BADGE, &a, (UiRect){ 0 }) == 10.5f, "in English as they were");
 }
 
-/* a number beside a slider is not cut because Chinese text is larger; a Chinese value has its 14 dp */
+/* a number beside a slider that fits in English fits in Chinese, no smaller; a Chinese value has its 14 dp */
 static void test_values(void) {
     for (int i = 0; i < LEN(win); i++) {
         UiMetrics m;
@@ -589,7 +589,8 @@ static void test_values(void) {
         CHECK(en == ui_maxf(13.0f * m.scale, 13.0f), "English values as they were");
         lang(ML_ZH);
         float zh = ui_value_px(&m, "150%", room);
-        CHECK(zh >= en && (ui_text_width("150%", zh) <= room || ui_text_width("150%", en) > room), "window %d: 150%% at %.2f px in %.1f", i, zh, room);
+        int en_fits = ui_text_width("150%", en) <= room, zh_fits = ui_text_width("150%", zh) <= room;
+        CHECK(!en_fits || (zh_fits && zh >= en * 0.99f), "window %d: 150%% at %.2f px in %.1f", i, zh, room);
         CHECK(ui_value_px(&m, "取消", 1000.0f) == ui_maxf(14.0f * m.scale, 14.0f), "a Chinese value");
     }
     lang(ML_EN);

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Rev 3 (2026-12-22): the review by another model family is answered (section 14). Admitted by the owner during the feature freeze on 2026-12-22. PR 1 is in review, its two reviews answered (14.2, 14.3); PR 2 is built on it** |
+| Status | **Rev 4 (2026-12-23): PR 1 (#198) and PR 2 (#200) are merged; PR 3, the languages, is ready for review (14.7). Admitted by the owner during the feature freeze on 2026-12-22** |
 | Base | branch `menu-event-order`, on `origin/master` @ `6408ed38` |
 | Asked for by | GitHub issue #193 (a Chinese-speaking player) and the project owner: the Esc menu in all in-game languages, easy to change for someone who cannot read an English menu |
 | Related | [SPEC-player-names-i18n.md](SPEC-player-names-i18n.md), [UI-BASELINE.md](../testing/UI-BASELINE.md), [AGENTS.md](../../AGENTS.md) sections 1, 2, 6, 10; for translators: [GLOSSARY.md](../../translations/menu/GLOSSARY.md), [STYLE-GUIDE.md](../../translations/menu/STYLE-GUIDE.md) |
@@ -638,8 +638,8 @@ so no relocations at load). One text per line, so that a diff can be read. About
 | Slot | Where | When too long |
 |---|---|---|
 | `TAB` | section names | common size down to 11 px |
-| `LABEL` | row label; the detail card's title | cut |
-| `VALUE` | value pill | cut |
+| `LABEL` | row label; the detail card's title | a translation: smaller, down to 10.5 dp, then cut; English: cut |
+| `VALUE` | value pill | the same |
 | `PILL` | "Default: %s", conflict line | cut |
 | `HELP` | detail card, wrapped | cut at the card's end |
 | `NOTE` | result of an action | two lines in the inspector card, where the "Default" pill gives way while a note shows; one line in the compact card and the footer, as today |
@@ -1120,3 +1120,24 @@ accepted, each shown by a failing test first.
 | F4 an Arabic text is cut too early, because a longer start can be narrower | the next four letters are tried too | 5.3, 8 |
 | F5 a name wrapped over three lines or more has its signs the wrong way round on the lines between | the lines know that they begin inside a name | 5.4, 8 |
 | F6 `menu_text_test` fails where `char` is unsigned, and its Chinese samples have characters without a glyph | ASCII words are asked for as such, the suite runs it with `-funsigned-char` too; every Chinese sample is checked for its glyphs first | 8 |
+
+### 14.7 PR 3
+
+Author family: Claude (Anthropic). Not yet reviewed by another model family, and no native speaker has read a translation.
+
+**Translations (6.6).** Made by Claude Opus 5.6, 488 texts in each language. A second pass, by the same model without the first
+one's context, read all of them against the English, the glossary and the style guide:
+
+| Language | Texts corrected | Examples |
+|---|---|---|
+| French | 16 | "progress lost" now says unsaved progress; the prompts tell a key from a button |
+| German | 12 | the same; "Reset game" no longer reads like a new game |
+| Italian | 10 | "Annulla" for "Unskip" |
+| Spanish | 17 | "VSync" as its row is named; "Reset game" |
+| Arabic | 11 | the vibration values agree with their label |
+| Portuguese | 16 | "VSync"; "Reset game" |
+| Chinese | 10 | "VSync"; full-width brackets |
+
+**Changes to this SPEC:** the row "Menu language" and its card also say "(Menu language)" in English, in every language, so
+that it can be found by someone who cannot read the menu (owner, 2026-12-23). A translated label or value gets smaller, down
+to 10.5 dp, before it is cut. `menu_fit_test.c` checks every label and value in every language at five window sizes.

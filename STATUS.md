@@ -54,7 +54,9 @@ Only these are accepted until 1.0:
 - performance work for low-end devices;
 - work already in flight: player names in the supported languages
   ([SPEC-player-names-i18n](docs/specs/SPEC-player-names-i18n.md); Arabic is in, PRs #182 and #183), the route gate,
-  and the experimental ARM64 Linux build (PR #188, non-blocking).
+  the experimental ARM64 Linux build (PR #188, non-blocking), and the Esc menu in the supported languages
+  ([SPEC-menu-language](docs/specs/SPEC-menu-language.md); admitted by the owner on 2026-12-22, #193; no new game
+  language).
 
 New languages beyond those already supported are out of scope until after 1.0.
 
@@ -67,6 +69,7 @@ crashes and for lost saves.
 
 | SPEC | Disposition |
 |---|---|
+| [SPEC-menu-language](docs/specs/SPEC-menu-language.md) | Admitted during the freeze by the owner. The menu is in eight languages; the globe on the title screen is still to do; does not block 1.0. Text outside the game window: parked until after 1.0 |
 | [SPEC-release-flow](docs/specs/SPEC-release-flow.md) | Implemented (PR #111, #128) for the AppImage and the Windows zip. Planned for 1.0: the armv7 APK built by `tools/release.sh` with its checksum in `SHA256SUMS`, and an armv7 device row in the release checklist |
 | [SPEC-update-flow](docs/specs/SPEC-update-flow.md) | Implemented (PR #115, v0.6.1): Windows zip and Linux AppImage |
 | [SPEC-perf-metrics](docs/specs/SPEC-perf-metrics.md) | Phase 1a implemented (PR #114). Phase 2 (latency) dropped. Phase 3 (GPU timers) and Phase 4 (benchmark) kept, to measure the area-transition stutter (#117); not started |

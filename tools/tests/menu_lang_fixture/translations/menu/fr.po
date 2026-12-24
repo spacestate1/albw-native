@@ -112,3 +112,8 @@ msgstr "Image"
 #: native/platform/sample.c
 msgid "Controller"
 msgstr "Manette"
+
+#. label
+#: native/platform/sample.c
+msgid "Menu language"
+msgstr "Langue du menu"

@@ -23,6 +23,7 @@ static inline float ui_clampf(float v, float lo, float hi) {
     return v < lo ? lo : (v > hi ? hi : v);
 }
 static inline int ui_maxi(int a, int b) { return a > b ? a : b; }
+static inline int ui_mini(int a, int b) { return a < b ? a : b; }
 
 static int ui_in_rect(UiRect r, float x, float y) {
     return r.w > 0.0f && r.h > 0.0f &&
@@ -675,7 +676,14 @@ float ui_text_dp(float dp) {
 
 UI_NOINLINE float ui_value_px(const UiMetrics *m, const char *s, float room) {
     float px = ui_maxf(ui_text_dp(13.0f) * m->scale, ui_text_dp(13.0f)), fit;
-    ui_fit_line(&s, 1, px, ui_maxf(13.0f * m->scale, 13.0f), room, &fit);
+    float low = menu_lang_get() == ML_EN ? 13.0f : UI_TRANSLATED_MIN_DP;
+    ui_fit_line(&s, 1, px, ui_maxf(low * m->scale, low), room, &fit);
+    return fit;
+}
+
+UI_NOINLINE float ui_label_px(const UiMetrics *m, const char *s, float room) {
+    float fit = m->body_px, low = UI_TRANSLATED_MIN_DP;
+    if (menu_lang_get() != ML_EN) ui_fit_line(&s, 1, m->body_px, ui_maxf(low * m->scale, low), room, &fit);
     return fit;
 }
 
@@ -716,6 +724,10 @@ UI_NOINLINE void ui_compute_metrics(UiMetrics *m, int fb_w, int fb_h,
     m->dp_w = (float)m->fb_w / s;
     m->dp_h = (float)m->fb_h / s;
     m->body_px = ui_maxf(ui_text_dp(14.0f) * s, ui_text_dp(14.0f));
+
+    /* the uncapped scale: the menu's own is capped at 1.2 where the window has few pixels per dp */
+    if (has_touch)
+        m->touch_px = ui_minf(48.0f * ui_maxf(pixel_density, display_scale), 0.12f * (float)ui_mini(m->fb_w, m->fb_h));
 
     m->safe_l = safe_l > 0 ? (float)safe_l : 0.0f;
     m->safe_t = safe_t > 0 ? (float)safe_t : 0.0f;
@@ -764,6 +776,7 @@ UI_NOINLINE void ui_workspace_compute(UiWorkspaceLayout *wl, const UiMetrics *m,
     float avail_h = ui_maxf(uy1 - uy0, 100.0f);
 
     float max_w = m->bp == UI_BP_DESKTOP ? 1080.0f * dp : (m->bp == UI_BP_HANDHELD ? 940.0f * dp : 560.0f * dp);
+    if (m->bp == UI_BP_COMPACT) max_w = ui_maxf(max_w, 5.5f * m->touch_px);   /* X, the language and the search in finger size */
     float max_h = m->bp == UI_BP_DESKTOP ? 670.0f * dp : (m->bp == UI_BP_HANDHELD ? 620.0f * dp : avail_h);
     float ow = ui_minf(avail_w, max_w);
     float oh = ui_minf(avail_h, max_h);
@@ -771,11 +784,13 @@ UI_NOINLINE void ui_workspace_compute(UiWorkspaceLayout *wl, const UiMetrics *m,
 
     float opad = (short_vp ? 6.0f : (m->bp == UI_BP_COMPACT ? 10.0f : 16.0f)) * dp;
     float header_h = (short_vp ? 26.0f : (m->bp == UI_BP_COMPACT ? 42.0f : 44.0f)) * dp;
+    header_h = ui_maxf(header_h, m->touch_px);
     float footer_h = (short_vp ? 22.0f : (m->bp == UI_BP_COMPACT ? 34.0f : 36.0f)) * dp;
     float gap = (short_vp ? 4.0f : (m->bp == UI_BP_COMPACT ? 8.0f : 12.0f)) * dp;
 
     wl->header = (UiRect){ wl->outer.x + opad, wl->outer.y + opad * 0.75f, ow - opad * 2.0f, header_h };
     float close_sz = (short_vp ? 22.0f : ((m->has_touch || m->bp == UI_BP_COMPACT) ? 36.0f : 30.0f)) * dp;
+    close_sz = ui_maxf(close_sz, m->touch_px);
     wl->close_btn = (UiRect){
         wl->header.x + wl->header.w - close_sz,
         wl->header.y + (header_h - close_sz) * 0.5f,
@@ -1154,9 +1169,11 @@ UI_NOINLINE void ui_detail_compute(UiDetailLayout *d, const UiWorkspaceLayout *w
             d->pill = (UiRect){ x, y, w, 22.0f * dp };
             y += 26.0f * dp;
         }
-        if (note) {
-            d->note = (UiRect){ x, y, w, 20.0f * dp };
-            y += 22.0f * dp;
+        if (note) {   /* two lines where the card has the room */
+            d->note_lines = note > 1 && dc.h >= 120.0f * dp ? 2 : 1;
+            float h = d->note_lines == 2 ? 2.0f * (ui_maxf(ui_text_dp(12.0f) * dp, ui_text_dp(12.0f)) * ui_font_line_height_em() + 2.0f * dp) : 20.0f * dp;
+            d->note = (UiRect){ x, y, w, h };
+            y += h + 2.0f * dp;
         }
     } else if (conflict || note) {
         UiRect line = { x, y, w, 18.0f * dp };
@@ -1245,6 +1262,130 @@ UI_NOINLINE void ui_slot_box(UiSlotBox *out, UiBoxId id, const UiMetrics *m, UiR
         out->box = out->text = in;
         break;
     }
+}
+
+/* The language button's parts at this text size: [arrow] globe name */
+typedef struct { float arrow, globe, name, gap, pad, w; } UiLangButton;
+static UiLangButton ui_lang_button(const UiHeaderSpec *sp, float px, int cue) {
+    UiLangButton b = { cue ? px * 0.8f : 0.0f, px * 1.25f, sp->name_em * px * 1.02f + 1.0f, px * 0.45f, px * 0.6f, 0.0f };
+    b.w = b.pad * 2.0f + b.globe + b.gap + b.name + (cue ? b.arrow + b.gap : 0.0f);
+    return b;
+}
+
+static float ui_header_search_w(const UiHeaderSpec *sp, float px, float dp) {
+    float w = sp->search_em * px + ui_maxf(24.0f * dp, px * 1.2f);
+    return sp->searching ? ui_maxf(w, 180.0f * dp) : w;
+}
+
+UI_NOINLINE void ui_header_compute(UiHeaderLayout *h, const UiWorkspaceLayout *wl, const UiHeaderSpec *sp) {
+    memset(h, 0, sizeof *h);
+    float dp = wl->m.scale, gap = 8.0f * dp, touch = wl->m.touch_px;
+    UiRect hd = wl->header, x = wl->close_btn;
+    float room = x.x - gap - hd.x;   /* left of X */
+
+    /* the name: 0.30 of a finger, less where the pill has no room otherwise */
+    float px = ui_maxf(sp->text_px, 0.30f * touch), low = ui_maxf(sp->text_px, 0.24f * touch);
+    int cue = sp->cue, search = 1;
+    while (px > low && ui_lang_button(sp, px, cue).w + gap + ui_header_search_w(sp, px, dp) > room)
+        px = ui_maxf(px - 0.5f, low);
+    UiLangButton b = ui_lang_button(sp, px, cue);
+    float sw = ui_header_search_w(sp, px, dp);
+    if (sp->searching) {
+        if (b.w + gap + sw > room && cue) b = ui_lang_button(sp, px, cue = 0);
+        sw = ui_minf(sw, room - b.w - gap);   /* what is left */
+        search = sw >= px * 4.0f;
+    } else search = b.w + gap + sw <= room;
+    if (b.w > room && cue) b = ui_lang_button(sp, px, cue = 0);
+    if (b.w > room) b = ui_lang_button(sp, px *= room / b.w, 0);
+
+    h->name_px = h->search_px = px;
+    h->lang = (UiRect){ x.x - gap - b.w, x.y, b.w, x.h };
+    float at = h->lang.x + b.pad;
+    if (cue) {
+        h->arrow = (UiRect){ at, x.y, b.arrow, x.h };
+        at += b.arrow + b.gap;
+    }
+    h->globe = (UiRect){ at, x.y + (x.h - b.globe) * 0.5f, b.globe, b.globe };
+    h->name = (UiRect){ at + b.globe + b.gap, x.y, b.name, x.h };
+
+    float tabs_y = wl->rail.w > 0.0f ? wl->rail.y : (wl->tabs_bar.w > 0.0f ? wl->tabs_bar.y : wl->body.y);
+    h->lang_touch = (UiRect){ h->lang.x - gap * 0.5f, wl->outer.y, b.w + gap, ui_maxf(tabs_y - wl->outer.y, x.h) };
+
+    float right = h->lang.x - gap;
+    if (search) {
+        h->search = (UiRect){ right - sw, x.y, sw, x.h };
+        right = h->search.x - gap;
+    }
+    if (hd.x + sp->title_w + 8.0f * dp > right) return;
+    h->title = (UiRect){ hd.x, hd.y, sp->title_w + 8.0f * dp + 1.0f, hd.h };
+    UiRect tag = { hd.x + sp->title_w + 18.0f * dp, hd.y + (hd.h - 24.0f * dp) * 0.5f, 120.0f * dp, 24.0f * dp };
+    if (tag.x + tag.w <= right) h->tag = tag;
+}
+
+/* The picker's lines: the title, then the entries, Auto on a line of its own in two columns */
+static int ui_lang_picker_lines(int columns) { return columns == 1 ? 1 + UI_LANG_ENTRIES : 2 + (UI_LANG_ENTRIES - 1) / 2; }
+
+UI_NOINLINE void ui_lang_picker_compute(UiLangPicker *p, const UiMetrics *m, float names_em, float auto_em, int hint) {
+    memset(p, 0, sizeof *p);
+    float dp = m->scale, edge = 8.0f * dp, gap = 4.0f * dp, pad = 10.0f * dp;
+    float room_h = (float)m->fb_h - m->safe_t - m->safe_b - edge * 2.0f;
+    float room_w = ui_minf((float)m->fb_w - m->safe_l - m->safe_r, (float)m->fb_w * 0.9f);
+    float line_h = ui_maxf((m->has_touch ? 46.0f : 38.0f) * dp, m->touch_px), hint_h = 26.0f * dp;
+    #define PICKER_H(cols) (pad * 2.0f + (float)ui_lang_picker_lines(cols) * (line_h + gap) - gap)
+
+    p->columns = PICKER_H(1) <= room_h ? 1 : 2;
+    if (PICKER_H(p->columns) > room_h)   /* two columns are too high too: every line lower */
+        line_h = ui_maxf((room_h - pad * 2.0f + gap) / (float)ui_lang_picker_lines(p->columns) - gap, 8.0f);
+    float h = PICKER_H(p->columns);
+    if (hint && h + hint_h + gap <= room_h) h += hint_h + gap;
+    else hint_h = 0.0f;
+    #undef PICKER_H
+
+    /* one text size for all: the widest entry decides */
+    float px = ui_maxf(ui_text_dp(14.0f) * ui_maxf(dp, 1.0f), 0.36f * m->touch_px), cols = (float)p->columns;
+    float in_w = room_w - pad * 2.0f;
+    #define ENTRY_W(em) ((em) * px * 1.02f + px * 1.6f + pad * 2.0f + 1.0f)
+    while (px > 11.0f && (ENTRY_W(auto_em) > in_w || ENTRY_W(names_em) > (in_w - gap * (cols - 1.0f)) / cols || px > line_h * 0.72f))
+        px = ui_maxf(px - 0.5f, 11.0f);
+    float need = ui_maxf(ENTRY_W(auto_em), ENTRY_W(names_em) * cols + gap * (cols - 1.0f)) + pad * 2.0f;
+    #undef ENTRY_W
+    float w = ui_minf(ui_maxf(need, 360.0f * dp), room_w);
+    p->text_px = px;
+    p->tick_w = px * 1.6f;
+    p->pad = pad;
+
+    p->panel = (UiRect){ m->safe_l + ((float)m->fb_w - m->safe_l - m->safe_r - w) * 0.5f,
+                         m->safe_t + edge + (room_h - h) * 0.5f, w, h };
+    float x = p->panel.x + pad, y = p->panel.y + pad;
+    in_w = w - pad * 2.0f;
+    float globe = ui_minf(line_h * 0.6f, px * 1.6f);
+    p->globe = (UiRect){ x + pad, y + (line_h - globe) * 0.5f, globe, globe };
+    p->close_btn = (UiRect){ x + in_w - line_h, y, line_h, line_h };
+    y += line_h + gap;
+    p->entry[0] = (UiRect){ x, y, in_w, line_h };
+    p->line = (UiRect){ x, y + line_h + gap * 0.5f - 0.5f, in_w, 1.0f };
+    y += line_h + gap;
+    int down = (UI_LANG_ENTRIES - 1) / p->columns;
+    float ew = (in_w - gap * (cols - 1.0f)) / cols;
+    for (int i = 0; i < UI_LANG_ENTRIES - 1; i++)
+        p->entry[i + 1] = (UiRect){ x + (float)(i / down) * (ew + gap), y + (float)(i % down) * (line_h + gap), ew, line_h };
+    if (hint_h > 0.0f) p->hint = (UiRect){ x, p->panel.y + h - pad - hint_h, in_w, hint_h };
+}
+
+int ui_lang_picker_hit(const UiLangPicker *p, float mx, float my) {
+    if (!ui_in_rect(p->panel, mx, my) || ui_in_rect(p->close_btn, mx, my)) return UI_LANG_HIT_CLOSE;
+    for (int i = 0; i < UI_LANG_ENTRIES; i++)
+        if (ui_in_rect(p->entry[i], mx, my)) return i;
+    return UI_LANG_HIT_NONE;
+}
+
+int ui_lang_picker_step(int columns, int sel, int dx, int dy) {
+    if (dy) return (sel + dy + UI_LANG_ENTRIES) % UI_LANG_ENTRIES;
+    if (columns < 2 || sel == 0) return sel;
+    int down = (UI_LANG_ENTRIES - 1) / 2, right = sel > down;
+    if (dx > 0 && !right) return sel + down;
+    if (dx < 0 && right) return sel - down;
+    return sel;
 }
 
 UI_NOINLINE UiHitResult ui_workspace_hit(const UiWorkspaceLayout *wl, float mx, float my) {

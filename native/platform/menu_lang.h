@@ -42,6 +42,20 @@ const char *albw_trf(const char *en) __attribute__((format_arg(1)));    /* the s
 void menu_lang_set(int lang);            /* ML_EN .. ML_ZH; anything else: English */
 int  menu_lang_get(void);
 const char *menu_lang_key(int lang);     /* "fr": the language as logs, reports and layout.cfg name it */
+const char *menu_lang_own_name(int lang);     /* "Français": the language as its readers write it */
+const char *menu_lang_english_name(int lang); /* "French" */
+const char *menu_lang_shown_name(int lang);   /* the own name; the English one while English is forced (the bug report) */
+
+/* Which language the menu starts in (SPEC 3.2). */
+int  menu_lang_from_tag(const char *tag);     /* "pt-BR", "zh_Hans_CN", "fr_FR.UTF-8": ML_*; 0 = none of the menu's */
+/* The computer's languages from the environment, the preferred one first; returns how many. */
+enum { MENU_LANG_TAG_BYTES = 24 };
+int  menu_lang_linux_list(const char *language, const char *lc_all, const char *lc_messages, const char *lang,
+                          char out[][MENU_LANG_TAG_BYTES], int max);
+/* setting: layout.cfg's menu_language. game_language: LayoutConfig.language. *why: what decided it, for the log. */
+int  menu_lang_resolve(int setting, const char *albw_language, int game_language,
+                       const char *const *system_tags, int n, const char **why);
+
 int  menu_lang_force_english(int on);    /* every lookup gives English (the bug report); returns the state before */
 
 /* snprintf for a text that is shown: a character that the end of the buffer cuts through is left out whole */

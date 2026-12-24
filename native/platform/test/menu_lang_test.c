@@ -82,6 +82,85 @@ static void force_english(void) {
     menu_lang_set(ML_EN);
 }
 
+static void names(void) {
+    is("own name", menu_lang_own_name(ML_ZH), "简体中文");
+    is("own name, Arabic", menu_lang_own_name(ML_AR), "العربية");
+    is("no language's own name", menu_lang_own_name(ML_COUNT), "English");
+    is("shown name", menu_lang_shown_name(ML_ZH), "简体中文");
+    menu_lang_force_english(1);
+    is("shown name in the bug report", menu_lang_shown_name(ML_ZH), "Chinese");
+    menu_lang_force_english(0);
+}
+
+static void tags(void) {
+    static const struct { const char *tag; int lang; } t[] = {
+        {"en", ML_EN}, {"en_US.UTF-8", ML_EN}, {"EN-gb", ML_EN}, {"fr_FR.UTF-8", ML_FR}, {"de_DE@euro", ML_DE}, {"it", ML_IT},
+        {"es-419", ML_ES}, {"ar_EG", ML_AR}, {"pt-BR", ML_PT}, {"pt_PT", ML_PT},
+        {"zh", ML_ZH}, {"zh_CN", ML_ZH}, {"zh_SG", ML_ZH}, {"zh_MY", ML_ZH}, {"zh_Hans_CN", ML_ZH}, {"zh_Hans_HK", ML_ZH},
+        {"zh_TW", 0}, {"zh_HK", 0}, {"zh_MO", 0}, {"zh-Hant", 0}, {"zh-hant-CN", 0}, {"zh_TW.UTF-8", 0},
+        {"ja_JP", 0}, {"C", 0}, {"POSIX", 0}, {"", 0}, {"fro", 0}, {"english", 0},
+    };
+    for (size_t i = 0; i < sizeof t / sizeof *t; i++) num(t[i].tag, menu_lang_from_tag(t[i].tag), t[i].lang);
+    num("no tag", menu_lang_from_tag(NULL), 0);
+}
+
+static void linux_list(const char *language, const char *lc_all, const char *lc_messages, const char *lang, const char *want) {
+    char out[4][MENU_LANG_TAG_BYTES], got[128] = "";
+    int n = menu_lang_linux_list(language, lc_all, lc_messages, lang, out, 4);
+    for (int i = 0; i < n; i++) {
+        if (i) strcat(got, " ");
+        strcat(got, out[i]);
+    }
+    is("the environment's languages", got, want);
+}
+
+static void environment(void) {
+    linux_list(NULL, "C", NULL, "es_ES.UTF-8", "es_ES.UTF-8");
+    linux_list("fr:en", NULL, NULL, "de_DE", "fr en de_DE");
+    linux_list(NULL, "C.UTF-8", NULL, NULL, "");
+    linux_list("fr", NULL, NULL, "C", "");
+    linux_list("", "", "it_IT", "de_DE", "it_IT");
+    linux_list("::fr:", "POSIX", "", "de_DE", "fr de_DE");
+    linux_list("a:b:c:d:e", NULL, NULL, "de_DE", "a b c d");
+    linux_list(NULL, NULL, NULL, NULL, "");
+}
+
+static void start(int setting, const char *forced, int game, const char *tag1, const char *tag2, const char *tag3, int want) {
+    const char *const list[] = {tag1, tag2, tag3};
+    const char *why = NULL;
+    char what[120];
+    int n = tag1 ? tag2 ? tag3 ? 3 : 2 : 1 : 0;
+    snprintf(what, sizeof what, "setting %d, ALBW_LANGUAGE %s, game %d, system %s", setting, forced ? forced : "-", game,
+             tag1 ? tag1 : "-");
+    num(what, menu_lang_resolve(setting, forced, game, list, n, &why), want);
+    num("a reason for the log", why != NULL, 1);
+}
+
+/* SPEC-menu-language 3.2 */
+static void starts_in(void) {
+    start(ML_AUTO, NULL, 0, "de_DE", NULL, NULL, ML_DE);
+    start(ML_AUTO, NULL, 0, "zh_CN", "en_US", NULL, ML_ZH);
+    start(ML_AUTO, NULL, 0, "zh_TW", "ja_JP", "fr_FR", ML_FR);
+    start(ML_AUTO, NULL, 0, "zh_TW", NULL, NULL, ML_EN);
+    start(ML_AUTO, NULL, 0, "zh_Hans_HK", NULL, NULL, ML_ZH);
+    start(ML_AUTO, NULL, 0, "ja_JP", NULL, NULL, ML_EN);
+    start(ML_AUTO, NULL, 0, NULL, NULL, NULL, ML_EN);
+    start(ML_AUTO, NULL, 0, "pt_PT", NULL, NULL, ML_PT);
+    start(ML_AUTO, NULL, ML_IT, "de_DE", NULL, NULL, ML_IT);
+    start(ML_AUTO, NULL, ML_EN, "zh_CN", NULL, NULL, ML_EN);
+    start(ML_AUTO, NULL, ML_ZH, "en_US", NULL, NULL, ML_ZH);
+    start(ML_AUTO, NULL, ML_DE, "en_US", NULL, NULL, ML_DE);
+    start(ML_AUTO, "ar", ML_FR, "de_DE", NULL, NULL, ML_AR);
+    start(ML_AUTO, "9", 0, "de_DE", NULL, NULL, ML_PT);
+    start(ML_AUTO, "6", 0, "de_DE", NULL, NULL, ML_ZH);
+    start(ML_AUTO, "11", 0, "de_DE", NULL, NULL, ML_DE);
+    start(ML_AUTO, "Chinese", 0, "de_DE", NULL, NULL, ML_ZH);
+    start(ML_AUTO, "ru", ML_FR, "de_DE", NULL, NULL, ML_FR);
+    start(ML_AUTO, "xx", 0, "de_DE", NULL, NULL, ML_DE);
+    start(ML_EN, "ar", ML_FR, "zh_CN", NULL, NULL, ML_EN);
+    start(ML_ZH, NULL, 0, "en_US", NULL, NULL, ML_ZH);
+}
+
 /* s cut to n bytes, then trimmed */
 static void trim(const char *s, size_t n, const char *want) {
     char b[64], what[80];
@@ -128,6 +207,10 @@ static void cut_text(void) {
 int main(void) {
     lookup();
     force_english();
+    names();
+    tags();
+    environment();
+    starts_in();
     cut_text();
     if (failures) {
         fprintf(stderr, "menu_lang_test: %d failed\n", failures);

@@ -112,7 +112,8 @@ static void plat_qol_event(const SDL_Event *e) {
     if (e->type == SDL_EVENT_WINDOW_FOCUS_GAINED) g_qol.focused = 1;
     qol_events++;
 }
-static void plat_fullscreen_toggle(int sc) { (void)sc; }
+static int fullscreens;
+static void plat_fullscreen_toggle(int sc) { (void)sc; fullscreens++; }
 static void plat_window_geom_event(int id) { (void)id; geom_events++; }
 static void plat_check_display_vsync(void) {}
 static void plat_rumble_focus_sync(void) { focus_events++; }
@@ -184,6 +185,13 @@ static uint64_t g_menu_opened_ns;
 static char g_search_q[64];
 static UiWorkspaceLayout g_menu_wl;
 static UiRect g_search_pill;
+static UiHeaderLayout g_menu_header;
+static UiLangPicker g_lang_layout;
+static int g_menu_lang_focus, g_lang_pick, g_lang_sel, g_lang_drawn;
+static int menu_rows = 1;             /* how many rows a section has, all of them menu_row */
+static int lang_setting, chosen, choices, lang_columns = 1;   /* the menu's language, and what the picker chose */
+static int menu_lang_setting(void) { return lang_setting; }
+static void menu_lang_choose(int setting) { chosen = lang_setting = setting, choices++; }
 static int menu_row, saves, found, moves, slides, binds;
 static int line, fails;
 static void menu_disarm_confirm(void) { g_confirm_mi = -1; }
@@ -196,20 +204,36 @@ static void menu_draw(int ww, int wh) {
     g_menu_wl.rows[0].row = (UiRect){20, 40, 60, 20};
     if (menu_row == MI_ZOOM) g_menu_wl.rows[0].slider_track = (UiRect){50, 40, 30, 20};
     g_menu_wl_valid = 1;
+    g_menu_header.lang_touch = (UiRect){70, 12, 10, 8};
+    if (!g_lang_pick) return;
+    /* the picker: X at the top right, its entries 5 pixels high from 28 on (two columns: 1 .. 4 and 5 .. 8 side by side) */
+    g_lang_layout = (UiLangPicker){.panel = {20, 20, 60, 56}, .close_btn = {74, 20, 6, 6}, .columns = lang_columns};
+    for (int i = 0; i < UI_LANG_ENTRIES; i++) g_lang_layout.entry[i] = (UiRect){22, 28.0f + 5.0f * (float)i, 50, 5};
+    g_lang_drawn = 1;
 }
 static uint32_t input_active_pad(char *name, size_t n) { (void)name, (void)n; return 0; }
-static int menu_collect_items(int sec, int *out, int max_n) { (void)sec, (void)max_n; out[0] = menu_row; return g_search_on && !strcmp(g_search_q, "-") ? 0 : 1; }
+static int menu_collect_items(int sec, int *out, int max_n) {
+    (void)sec, (void)max_n;
+    for (int i = 0; i < menu_rows; i++) out[i] = menu_row;
+    return g_search_on && !strcmp(g_search_q, "-") ? 0 : menu_rows;
+}
 static int menu_find_item(int mi, int *sec, int *row) { (void)mi; *sec = *row = 0; found++; return 1; }
 static void bind_wait_begin(int a);
+static void menu_lang_open(int from_button);
 static void menu_enter_zoom_preview(void) { g_zoom_preview_active = 1, g_menu_open = 0; }
 static void menu_activate(int mi, int dir) {
     (void)dir;
     if (mi == MI_SS_SAVE) saves++, g_menu_open = 0;
     if (mi == MI_ZOOM_PREVIEW) menu_enter_zoom_preview();
     if (mi == MI_BIND_BASE) bind_wait_begin(0);
+    if (mi == MI_LANG) menu_lang_open(0);   /* (the Menu language row) */
 }
 static void menu_accept(int mi, int dir) { menu_activate(mi, dir); }
-static void menu_move(int d) { (void)d; moves++; }
+static void menu_sync_scroll(void) {}
+#define menu_move real_menu_move
+#include "menu_move_block.inc"
+#undef menu_move
+static void menu_move(int d) { moves++, real_menu_move(d); }
 static int zoom = 50;
 static int *slider_ptr(int i, int *lo, int *hi, int *step) { *lo = 0, *hi = 100, *step = 1; return i == MI_ZOOM ? &zoom : NULL; }
 static void menu_slider_set(int i, int v) { (void)i; zoom = v, slides++; }
@@ -507,6 +531,159 @@ static void test_bind_wait_ends(void) {
     bind_target(0);
 }
 
+#define LANG_ENTRY_Y(i) (28.0f + 5.0f * (float)(i) + 2.0f)
+#define BUTTON_CLICK CLICK(75, 15)
+/* after the events: the picker open or closed, the button or a row selected, how often a language was chosen and which */
+static void lang_after(int open, int focus, int n, int which) {
+    if (g_lang_pick != open || g_menu_lang_focus != focus || choices != n || (n && chosen != which)) {
+        fprintf(stderr, "name_event_test.c:%d: picker %d (want %d), button focus %d (want %d), %d choice(s) (want %d), the last %d (want %d)\n",
+                line, g_lang_pick, open, g_menu_lang_focus, focus, choices, n, chosen, which);
+        fails++;
+    }
+    choices = lang_setting = 0;
+}
+#define LANG(events, open, focus, n, which) do { MENU(events, 0, 0, ""); lang_after(open, focus, n, which); } while (0)
+
+/* The language button in the header and its picker */
+static void test_lang_picker(void) {
+    const SDL_Event alt_enter = {.type = SDL_EVENT_KEY_DOWN, .key = {.key = SDLK_RETURN, .mod = SDL_KMOD_ALT}};
+    const SDL_Event held_enter = {.type = SDL_EVENT_KEY_DOWN, .key = {.key = SDLK_RETURN, .repeat = true}};
+    menu_row = MI_SS_SAVE, g_menu_cur = 0, menu_rows = 3;
+
+    /* the circle: the button, the rows, the button */
+    LANG(EVENTS(KEY(UP)), 0, 1, 0, 0);
+    LANG(EVENTS(KEY(UP), KEY(DOWN)), 0, 0, 0, 0);
+    CHECK(g_menu_sel == 0);
+    LANG(EVENTS(KEY(UP), KEY(UP)), 0, 0, 0, 0);
+    CHECK(g_menu_sel == 2);
+    LANG(EVENTS(KEY(DOWN), KEY(DOWN)), 0, 0, 0, 0);
+    CHECK(g_menu_sel == 2);
+    LANG(EVENTS(KEY(DOWN), KEY(DOWN), KEY(DOWN)), 0, 1, 0, 0);
+    LANG(EVENTS(PAD(DPAD_UP)), 0, 1, 0, 0);
+    LANG(EVENTS(STICK(0), STICK(-30000), STICK(0)), 0, 1, 0, 0);
+    /* page keys keep to the rows */
+    LANG(EVENTS(KEY(PAGEUP)), 0, 0, 0, 0);
+    /* a section change selects its first row: from anywhere the button is one Up away */
+    LANG(EVENTS(KEY(DOWN), KEY(TAB), KEY(UP)), 0, 1, 0, 0);
+    LANG(EVENTS(KEY(DOWN), PAD(RIGHT_SHOULDER), PAD(DPAD_UP)), 0, 1, 0, 0);
+    LANG(EVENTS(KEY(UP), KEY(TAB)), 0, 0, 0, 0);
+
+    /* on the button nothing but accept acts (the row under it would save a state) */
+    LANG(EVENTS(KEY(UP), KEY(LEFT), KEY(RIGHT), KEY(BACKSPACE), KEY(DELETE), KEY(T), KEY(P), KEY(PLUS), KEY(MINUS), KEY(PAGEDOWN),
+                PAD(DPAD_LEFT), PAD(DPAD_RIGHT), PAD(WEST), PAD(NORTH), PAD(RIGHT_STICK), held_enter), 0, 1, 0, 0);
+    LANG(EVENTS(KEY(UP), KEY(RETURN)), 1, 1, 0, 0);
+    LANG(EVENTS(KEY(UP), KEY(SPACE)), 1, 1, 0, 0);
+    LANG(EVENTS(KEY(UP), PAD(SOUTH)), 1, 1, 0, 0);
+
+    /* chosen by keys, controller and mouse; the menu stays open, the button has the focus again */
+    LANG(EVENTS(KEY(UP), KEY(RETURN), NEXT_FRAME, KEY(DOWN), KEY(RETURN)), 0, 1, 1, 1);
+    LANG(EVENTS(KEY(UP), KEY(RETURN), NEXT_FRAME, KEY(UP), KEY(SPACE)), 0, 1, 1, 8);
+    LANG(EVENTS(PAD(DPAD_UP), PAD(SOUTH), NEXT_FRAME, PAD(DPAD_DOWN), PAD(DPAD_DOWN), PAD(SOUTH)), 0, 1, 1, 2);
+    LANG(EVENTS(PAD(DPAD_UP), PAD(SOUTH), NEXT_FRAME, STICK(0), STICK(30000), STICK(31000), PAD(SOUTH), STICK(0)), 0, 1, 1, 1);
+    LANG(EVENTS(NEXT_FRAME, BUTTON_CLICK, NEXT_FRAME, CLICK(40, LANG_ENTRY_Y(3))), 0, 1, 1, 3);
+    /* one press, one action: a held Enter chooses nothing, a second click before the picker is drawn neither */
+    LANG(EVENTS(KEY(UP), KEY(RETURN), NEXT_FRAME, held_enter), 1, 1, 0, 0);
+    LANG(EVENTS(NEXT_FRAME, BUTTON_CLICK, CLICK(40, LANG_ENTRY_Y(3))), 1, 1, 0, 0);
+    /* it starts at the setting */
+    lang_setting = 5;
+    LANG(EVENTS(KEY(UP), KEY(RETURN), NEXT_FRAME, KEY(DOWN), KEY(RETURN)), 0, 1, 1, 6);
+    /* the mouse over an entry selects it */
+    LANG(EVENTS(KEY(UP), KEY(RETURN), NEXT_FRAME, DRAG(40, LANG_ENTRY_Y(4)), KEY(RETURN)), 0, 1, 1, 4);
+
+    /* closed without a choice: only the picker, and what follows is the menu's again */
+    const SDL_Event close_by[] = {KEY(ESCAPE), PAD(EAST), PAD(START), PAD(BACK), PAD(LEFT_STICK), CLICK(76, 22), CLICK(5, 5)};
+    for (size_t i = 0; i < sizeof close_by / sizeof *close_by; i++) {
+        LANG(EVENTS(NEXT_FRAME, BUTTON_CLICK, NEXT_FRAME, KEY(DOWN), close_by[i]), 0, 1, 0, 0);
+        CHECK(!pads_off);   /* the menu itself stayed open */
+        LANG(EVENTS(NEXT_FRAME, BUTTON_CLICK, NEXT_FRAME, close_by[i], KEY(DOWN)), 0, 0, 0, 0);
+    }
+    /* swallowed: the menu under it does not move, scroll, type or switch */
+    LANG(EVENTS(KEY(UP), KEY(RETURN), NEXT_FRAME, KEY(TAB), KEY(SLASH), TEXT("v"), KEY(T), PAD(RIGHT_SHOULDER), PAD(WEST), CLICK(21, 21),
+                MOUSE(SDL_BUTTON_RIGHT, 40, LANG_ENTRY_Y(3)), {.type = SDL_EVENT_MOUSE_WHEEL, .wheel = {.windowID = 1, .y = 1}}), 1, 1, 0, 0);
+    CHECK(!g_search_on && moves == 1);
+    /* Left and Right between two columns only */
+    LANG(EVENTS(KEY(UP), KEY(RETURN), NEXT_FRAME, KEY(DOWN), KEY(RIGHT), KEY(RETURN)), 0, 1, 1, 1);
+    lang_columns = 2;
+    LANG(EVENTS(KEY(UP), KEY(RETURN), NEXT_FRAME, KEY(RIGHT), KEY(DOWN), KEY(RIGHT), KEY(RIGHT), KEY(RETURN)), 0, 1, 1, 5);
+    LANG(EVENTS(KEY(UP), KEY(RETURN), NEXT_FRAME, PAD(DPAD_UP), PAD(DPAD_LEFT), PAD(DPAD_LEFT), PAD(SOUTH)), 0, 1, 1, 4);
+    lang_columns = 1;
+
+    /* the window's events work as in the menu */
+    LANG(EVENTS(KEY(UP), KEY(RETURN), NEXT_FRAME, CLOSE, KEY(RETURN)), 1, 1, 0, 0);
+    CHECK(g_quit_req);
+    fullscreens = 0;
+    LANG(EVENTS(KEY(UP), KEY(RETURN), NEXT_FRAME, KEY(F11), alt_enter), 1, 1, 0, 0);
+    CHECK(fullscreens == 2);
+    LANG(EVENTS(KEY(UP), KEY(RETURN), NEXT_FRAME, {.type = SDL_EVENT_GAMEPAD_REMOVED}, KEY_UP(RETURN), {.type = SDL_EVENT_WINDOW_FOCUS_LOST}), 1, 1, 0, 0);
+    CHECK(input_events == 3 && focus_events == 1);
+
+    /* from its row: the row is selected again */
+    menu_row = MI_LANG;
+    LANG(EVENTS(KEY(DOWN), KEY(RETURN), NEXT_FRAME, KEY(DOWN), KEY(RETURN)), 0, 0, 1, 1);
+    CHECK(g_menu_sel == 1);
+    LANG(EVENTS(KEY(DOWN), KEY(RETURN), NEXT_FRAME, KEY(ESCAPE)), 0, 0, 0, 0);
+    CHECK(g_menu_sel == 1);
+
+    /* from a search, with a result and without: closing keeps the query, choosing ends the search */
+    menu_row = MI_SS_SAVE;
+    static const char *const query[] = {"v", "-"};
+    for (int i = 0; i < 2; i++) {
+        MENU(EVENTS(KEY(SLASH), TEXT(query[i]), KEY(UP), KEY(RETURN), NEXT_FRAME, KEY(ESCAPE)), 0, 0, query[i]);
+        CHECK(g_search_on);
+        lang_after(0, 1, 0, 0);
+        LANG(EVENTS(KEY(SLASH), TEXT(query[i]), KEY(UP), KEY(RETURN), NEXT_FRAME, KEY(DOWN), KEY(RETURN)), 0, 1, 1, 1);
+        CHECK(!g_search_on);
+        LANG(EVENTS(KEY(SLASH), TEXT(query[i]), NEXT_FRAME, BUTTON_CLICK, NEXT_FRAME, CLICK(40, LANG_ENTRY_Y(2))), 0, 1, 1, 2);
+        MENU(EVENTS(KEY(SLASH), TEXT(query[i]), KEY(UP), KEY(SPACE), KEY(BACKSPACE)), 0, 0, "");   /* these type */
+        lang_after(0, 1, 0, 0);
+    }
+
+    /* a prompt that waits for Confirm is gone; a click that ends the wait for a key does only that */
+    g_confirm_mi = MI_SS_SAVE;
+    LANG(EVENTS(NEXT_FRAME, BUTTON_CLICK), 1, 1, 0, 0);
+    CHECK(g_confirm_mi == -1);
+    menu_row = MI_BIND_BASE, menu_rows = 1;
+    for (int pad = 0; pad < 2; pad++) {
+        g_bind_pad = pad;   /* (Android: the menu sets it when it opens) */
+        LANG(EVENTS(NEXT_FRAME, KEY(RETURN), BUTTON_CLICK, MOUSE_UP(SDL_BUTTON_LEFT, 75, 15)), 0, 0, 0, 0);
+        CHECK(g_bind_wait < 0 && !binds);
+    }
+    g_bind_pad = 0;
+    menu_row = MI_SS_SAVE;
+}
+
+#ifdef ALBW_ANDROID
+/* ... with fingers: a tap acts when it is lifted from where it went down */
+#define DOWN_AT(id, x, y) FINGER_EV(DOWN, id, (x) / 100.0f, (y) / 100.0f)
+#define MOVE_TO(id, x, y) FINGER_EV(MOTION, id, (x) / 100.0f, (y) / 100.0f)
+#define UP_AT(id, x, y) FINGER_EV(UP, id, (x) / 100.0f, (y) / 100.0f)
+#define OPEN_BY_TAP NEXT_FRAME, DOWN_AT(1, 75, 15), UP_AT(1, 75, 15), NEXT_FRAME
+static void test_lang_picker_touch(void) {
+    menu_row = MI_SS_SAVE, g_menu_cur = 0, menu_rows = 3;
+    LANG(EVENTS(OPEN_BY_TAP), 1, 1, 0, 0);
+    LANG(EVENTS(OPEN_BY_TAP, DOWN_AT(1, 40, LANG_ENTRY_Y(8)), UP_AT(1, 40, LANG_ENTRY_Y(8))), 0, 1, 1, 8);
+    LANG(EVENTS(OPEN_BY_TAP, DOWN_AT(1, 40, LANG_ENTRY_Y(8)), NEXT_FRAME, MOVE_TO(1, 40, LANG_ENTRY_Y(5)), UP_AT(1, 40, LANG_ENTRY_Y(5))), 1, 1, 0, 0);
+    LANG(EVENTS(OPEN_BY_TAP, DOWN_AT(1, 40, LANG_ENTRY_Y(3)), UP_AT(1, 40, LANG_ENTRY_Y(4))), 1, 1, 0, 0);
+    LANG(EVENTS(OPEN_BY_TAP, DOWN_AT(1, 40, LANG_ENTRY_Y(3)), {.type = SDL_EVENT_FINGER_CANCELED, .tfinger = {.fingerID = 1}}), 1, 1, 0, 0);
+    /* a second finger does nothing while the first is down */
+    LANG(EVENTS(OPEN_BY_TAP, DOWN_AT(1, 40, LANG_ENTRY_Y(3)), DOWN_AT(2, 40, LANG_ENTRY_Y(6)), UP_AT(2, 40, LANG_ENTRY_Y(6)),
+                UP_AT(1, 40, LANG_ENTRY_Y(3))), 0, 1, 1, 3);
+    /* a finger that was down when the picker opened does nothing until it is lifted; the next tap works */
+    LANG(EVENTS(NEXT_FRAME, DOWN_AT(1, 50, 50), KEY(UP), KEY(RETURN), NEXT_FRAME, MOVE_TO(1, 40, LANG_ENTRY_Y(4)), UP_AT(1, 40, LANG_ENTRY_Y(4))), 1, 1, 0, 0);
+    LANG(EVENTS(NEXT_FRAME, DOWN_AT(1, 50, 50), KEY(UP), KEY(RETURN), NEXT_FRAME, UP_AT(1, 40, LANG_ENTRY_Y(4)),
+                DOWN_AT(1, 40, LANG_ENTRY_Y(4)), UP_AT(1, 40, LANG_ENTRY_Y(4))), 0, 1, 1, 4);
+    /* X, beside it, and Android's Back close only the picker */
+    LANG(EVENTS(OPEN_BY_TAP, DOWN_AT(1, 76, 22), UP_AT(1, 76, 22), KEY(DOWN)), 0, 0, 0, 0);
+    LANG(EVENTS(OPEN_BY_TAP, DOWN_AT(1, 5, 5), UP_AT(1, 5, 5), KEY(DOWN)), 0, 0, 0, 0);
+    LANG(EVENTS(OPEN_BY_TAP, KEY(AC_BACK), KEY(DOWN)), 0, 0, 0, 0);
+    /* during the wait for a key a tap opens it, and the wait is over */
+    menu_row = MI_BIND_BASE, menu_rows = 1;
+    LANG(EVENTS(NEXT_FRAME, KEY(RETURN), DOWN_AT(1, 75, 15), UP_AT(1, 75, 15), KEY(T)), 1, 1, 0, 0);
+    CHECK(g_bind_wait < 0 && !binds);
+    menu_row = MI_SS_SAVE;
+}
+#endif
+
 int main(void) {
     /* typed text, also in several frames */
     BOX(EVENTS(TEXT("Zo\xC3\xAB"), KEY(RETURN)), 1, "Zo\xC3\xAB", 0);
@@ -700,7 +877,9 @@ int main(void) {
     MENU(EVENTS(NEXT_FRAME, FINGER_EV(DOWN, 1, 0.05f, 0.05f), FINGER_EV(UP, 1, 0.05f, 0.05f),
                 FINGER_EV(DOWN, 1, 0.5f, 0.5f), FINGER_EV(UP, 1, 0.5f, 0.5f)), 0, 0, "");
     test_held_fingers();
+    test_lang_picker_touch();
 #endif
+    test_lang_picker();
     menu_row = MI_SS_SAVE, g_menu_cur = 0;
 
     if (fails) return 1;

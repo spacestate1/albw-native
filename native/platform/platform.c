@@ -434,6 +434,7 @@ static void plat_qol_ss_loaded(void);
 static void plat_qol_gl_reset(void);
 static __attribute__((noinline)) void ui_gl_reset(void);
 static __attribute__((noinline)) void menu_lang_apply(int lang);
+static __attribute__((noinline)) void menu_lang_start(void);
 static void plat_qol_cursor_show(void);
 /* perf metrics (perf.c, #included after qol_plat.c) */
 static void perf_init(void);
@@ -1159,6 +1160,7 @@ sdl_ok:
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
     snprintf(g_layout_base_title, sizeof g_layout_base_title, "%s", title);
     int have_layout_cfg = layout_load(&g_layout_cfg, NULL) == 0;  /* defaults if there is no layout.cfg yet */
+    menu_lang_start();   /* which language; its letters come with the GL context (menu_lang_apply below) */
     plat_frame_rate_init();   /* frame_rate 120 (ALBW_FPS): frame interpolation on before the game starts */
     g_dbg_show_fps = (g_layout_cfg.fps_mode == LAYOUT_FPS_TITLE);
     rumble_set_level(g_layout_cfg.rumble);

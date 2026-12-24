@@ -27,6 +27,7 @@ static void user_cfg(LayoutConfig *c) {
     c->fullscreen = 1;
     c->brightness = 120;
     c->language = 6;
+    c->menu_language = 8;
     c->rumble_low_hp = 1;
     c->window[LAYOUT_SCREEN_TOP] = (LayoutWindowGeom){40, 90, 2880, 1620, 1, 1};
     c->window[LAYOUT_SCREEN_BOTTOM] = (LayoutWindowGeom){2970, 90, 800, 600, 1, 1};
@@ -44,6 +45,7 @@ static void check_same(const LayoutConfig *a, const LayoutConfig *b) {
     CHECK(a->fullscreen == b->fullscreen);
     CHECK(a->brightness == b->brightness);
     CHECK(a->language == b->language);
+    CHECK(a->menu_language == b->menu_language);
     CHECK(a->rumble_low_hp == b->rumble_low_hp);
     for (int s = 0; s < 2; s++) CHECK(!memcmp(&a->window[s], &b->window[s], sizeof a->window[s]));
 }
@@ -263,6 +265,21 @@ static void test_file_select(void) {
 /* the Esc menu's language choice (menu.c MI_LANG): the American ROM has no German or Italian text, so the cycle skips
  * them there (Arabic has recipes for both ROMs); a choice already in layout.cfg (German from the European ROM) still
  * steps on */
+static void test_menu_language_names(void) {
+    static const struct { const char *name; int lang; } t[] = {
+        {"auto", 0}, {"en", 1}, {"fr", 2}, {"French", 2}, {"de", 3}, {"it", 4}, {"es", 5}, {"ar", 6}, {"AR", 6},
+        {"pt", 7}, {"pt-BR", 7}, {"portuguese", 7}, {"zh", 8}, {"zh_CN", 8}, {"Chinese", 8},
+        {"ru", -1}, {"", -1}, {"9", -1},
+    };
+    for (size_t i = 0; i < sizeof t / sizeof *t; i++) CHECK(layout_menu_language_from_name(t[i].name) == t[i].lang);
+    CHECK(layout_language_from_name("auto") == -1);
+
+    LayoutConfig c;
+    layout_defaults(&c);
+    CHECK(c.menu_language == 0);
+    CHECK(sizeof c.language + sizeof c.menu_language == sizeof(int));   /* the struct kept its size */
+}
+
 static void test_language_cycle(void) {
     for (int l = 0; l < 9; l++) CHECK(layout_language_available(l, 0));
     for (int l = 0; l < 9; l++) CHECK(layout_language_available(l, 1) == (l != 3 && l != 4));
@@ -317,6 +334,7 @@ int main(void) {
     test_qol_keys(dir);
     test_frame_rate(dir);
     test_language_cycle();
+    test_menu_language_names();
     test_long_utf8_config_dir(dir);
     char cmd[600];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
