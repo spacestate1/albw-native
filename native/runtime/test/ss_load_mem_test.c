@@ -94,10 +94,10 @@ int fraglight_check(const void *p, size_t n) { (void)p; (void)n; return 0; }
 int fraglight_import(const void *p, size_t n) { (void)p; (void)n; return 0; }
 /* the models: which texture words were applied to a decode comes back with the saved statics (here: game_value), the table of
  * decodes after them. Only then may the first be forgotten (sdk/h3d.c h3d_ss_loaded, GitHub #70) */
-static int models_back, words_reset, kept_resets;
+static int models_back, words_reset, kept_resets, models_at_reset;
 static uint32_t value_at_reset;
 size_t h3d_ss_state(void *p, size_t n, int restore) { (void)p; (void)n; if (restore) models_back++; return 8; }
-void h3d_ss_loaded(void) { if (models_back) { words_reset++; value_at_reset = game_value; } }
+void h3d_ss_loaded(void) { words_reset++; models_at_reset = models_back; value_at_reset = game_value; }
 void render_ss_loaded(void) {}
 /* another build's state: ss_convert puts a new buffer in place of the one read */
 int ss_convert(SsBuf *b, const SsLayout *l, const SsRangeInfo *r, int n, char *why, size_t wl) {
@@ -299,8 +299,9 @@ static __attribute__((noinline)) int frames(void *arg) {
             CHECK(!strncmp(albw_ss_note(), s->want, strlen(s->want)), "step %d: \"%s\", not \"%s\"", at, albw_ss_note(), s->want);
             note_is(s->op, s->slot, refused);
             CHECK(game_is(refused ? 7 : slot_value[s->slot]), "step %d: the game's memory is %u", at, game_value);
-            CHECK(words_reset - kept_resets == (s->op == 'l' && !refused) && (words_reset == kept_resets || value_at_reset == game_value),
-                  "step %d: the applied texture words were forgotten %d times, with %u in the game's memory", at, words_reset - kept_resets, value_at_reset);
+            CHECK(words_reset - kept_resets == (s->op == 'l' && !refused), "step %d: the applied texture words were forgotten %d times", at, words_reset - kept_resets);
+            if (words_reset != kept_resets) CHECK(models_at_reset == 1 && value_at_reset == game_value,
+                  "step %d: ... before the decodes (%d) or the game's memory (%u) were back", at, models_at_reset, value_at_reset);
             if (refused)
                 CHECK(g_lmain == kept_p && !memcmp(&g_lmh, &kept_h, sizeof kept_h) && copy_sum() == kept_sum,
                       "step %d: a refused load changed the last load's copy of the main thread's stack", at);

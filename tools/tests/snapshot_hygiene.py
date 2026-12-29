@@ -35,9 +35,7 @@ import stack_arg_hazard  # noqa: E402
 # converted texts where it makes no difference: address -> why
 DECIMAL_ALLOW = {"001B546C": "a tie at 2^-23", "001E98DC": "after -r <= x", "00327D4C": "after -r <= x"}
 DECIMAL_DIRS = [d for d in stack_arg_hazard.OVERRIDE_DIRS if d not in ("render", "sdk")]
-# the literal as a whole operand, in brackets or not: neither `== 0.1 + y` nor `y - 0.1 ==`
-_DEC = r"((?:[-+]\s*)?(?:\d+\.\d*|\.\d+|\d+(?=[eE]))(?:[eE][-+]?\d+)?)(?![\w.])"
-RE_DEC_EQ = re.compile(r"[=!]=\s*(?:\(\s*)*%s(?!\s*[-+*/%%])|(?:^|[(,;{}?:&|=]|\breturn\b)\s*%s\s*(?:\)\s*)*[=!]=" % (_DEC, _DEC), re.M)
+RE_DEC = re.compile(r"(?<![\w.])(?:\d+\.\d*|\.\d+|\d+(?=[eE]))(?:[eE][-+]?\d+)?(?![\w.])")
 
 
 def v4_not_functions():
@@ -86,22 +84,47 @@ def check_stack_args(snap):
     return bad
 
 
+def is_float(lit):
+    """does a float have the value of this decimal literal"""
+    try:
+        return struct.unpack("<f", struct.pack("<f", float(lit)))[0] == float(lit)
+    except OverflowError:                          # larger than any float
+        return False
+
+
+def compared(t, a, b):
+    """is the literal t[a:b] one side of == or != by itself: with a sign or in brackets, but not part of a sum, of a call's
+    arguments or of a cast (`(float)0.1` is a float)"""
+    def before(k):                                 # where the text before k ends, blanks left out
+        while k and t[k - 1].isspace():
+            k -= 1
+        return k
+
+    def starts(k):                                 # can an operand start at k?
+        return not k or t[k - 1] in "([,;{}?:&|=!<>" or re.search(r"(?<!\w)return$", t[max(0, k - 7):k]) is not None
+
+    while True:
+        a = before(a)
+        while t[b:b + 1].isspace():
+            b += 1
+        if t[a - 1:a] in ("+", "-") and starts(before(a - 1)):
+            a -= 1
+        elif t[a - 1:a] == "(" and t[b:b + 1] == ")" and (starts(before(a - 1)) or t[before(a - 1) - 1] in "+-"):
+            a, b = a - 1, b + 1
+        else:
+            break
+    if t[a - 2:a] in ("==", "!="):
+        return not t[b:b + 1] or t[b] in ");,}?:&|=!"
+    return t[b:b + 2] in ("==", "!=") and starts(a)
+
+
 def decimal_tests(text):
     """[(line, literal)] of the == and != against a decimal literal without the value of a float"""
-    out = []
-    if not RE_DEC_EQ.search(text):
-        return out
+    if all(is_float(m.group()) for m in RE_DEC.finditer(text)):
+        return []
     text = pmf_call_fix.mask_source(text)          # comments and strings are none
-    for m in RE_DEC_EQ.finditer(text):
-        g = 1 if m.group(1) else 2
-        x = float("".join(m.group(g).split()))
-        try:
-            is_float = struct.unpack("<f", struct.pack("<f", x))[0] == x
-        except OverflowError:                      # larger than any float
-            is_float = False
-        if not is_float:
-            out.append((text.count("\n", 0, m.start(g)) + 1, m.group(g)))
-    return out
+    return [(text.count("\n", 0, m.start()) + 1, m.group()) for m in RE_DEC.finditer(text)
+            if not is_float(m.group()) and compared(text, m.start(), m.end())]
 
 
 def check_decimals(snap, jobs, root=ROOT):

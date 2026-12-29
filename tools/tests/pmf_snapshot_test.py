@@ -594,10 +594,13 @@ class SnapshotHygiene(unittest.TestCase):
 
     # BOOT_LOG 246: a float compared with a decimal no float has
     DECIMAL_BAD = ["if (x != 4.2039e-45) {", "if ((x == -3.4028235e+38) && y) {", "y = 1.4013e-45 == x;", "while (x != (-3.4028235e+38)) {",
-                   "if (x == 1e-45) {", "if (x == 1.0e+40) {", "bVar1 = x == 0.1;", "if (y && 0.1 != x) {", "if (x !=\n    1.1920929e-07) {"]
+                   "if (x == 1e-45) {", "if (x == 1.0e+40) {", "bVar1 = x == 0.1;", "if (y && 0.1 != x) {", "if (x !=\n    1.1920929e-07) {",
+                   "if (x == /* the 3 */ 0.1) {", "if (x == -(3.4028235e+38)) {", "return (0.1) == x;", "if (x == - 0.1 || y) {", "a = y ? 0.1 == x : 0;",
+                   "b[0.1 == x] = 1;", "if (x != -(-(0.1))) {"]
     DECIMAL_GOOD = ["if (x == 0.5) {", "if (x != 1.0 && y) {", "if (x == -3.4028235e+38f) {", "x = 4.2039e-45;", "if (x <= 0.1) {",
                     "/* x == 1.0e+40, x != 0.1 */", "// if (x != 4.2039e-45) {", 's = "x == 0.1";', "if (x == 0.1 + y) {", "if (y - 0.1 == x) {",
-                    "if (x == 10) {", "if (a[3] == b[1]) {", "if (x == 1.5e3) {", "if (v1.2 == x) {"]
+                    "if (x == 10) {", "if (a[3] == b[1]) {", "if (x == 1.5e3) {", "if (v1.2 == x) {", "if (x == (0.1) + y) {", "if (y - (0.1) == x) {", "if (f(0.1) == x) {",
+                    "if ((float)0.1 == x) {", "if (x == (y - 0.1)) {", "if (x == -0.1 * y) {", "if (x == 0x1e5) {", "y = z(0.1) != x;"]
 
     def test_decimal(self):
         for line in self.DECIMAL_BAD:
@@ -605,6 +608,13 @@ class SnapshotHygiene(unittest.TestCase):
         for line in self.DECIMAL_GOOD:
             self.assertEqual(snapshot_hygiene.decimal_tests("void f(void) {\n%s\n" % line), [], line)
         self.assertEqual(snapshot_hygiene.decimal_tests("\n\nif (x != 4.2039e-45) {"), [(3, "4.2039e-45")])
+
+    def test_decimal_long_file(self):
+        # a masked comment is a run of blanks: the time must not grow with its square (4,000 lines took 4 s, these would take minutes)
+        t = time.monotonic()
+        text = "// word\n" * 40000 + "return x == 0.1;\n"
+        self.assertEqual(snapshot_hygiene.decimal_tests(text), [(40001, "0.1")])
+        self.assertLess(time.monotonic() - t, 30)
 
     def test_decimal_files(self):
         bad = "void f(void) {\n  if (x != 4.2039e-45) y();\n}\n"
