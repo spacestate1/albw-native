@@ -1495,6 +1495,11 @@ suite_runtime_ss_compile() {
         grep -q 'int light_ss_check' "$TMP/ssbuf/light_ss_block.inc" || return 1
         clang "${cf[@]}" -Werror -I"$TMP/ssbuf" native/sdk/test/light_ss_check_test.c -o "$TMP/light_ss_check_test_$m" || return 1
         "$TMP/light_ss_check_test_$m" || return 1
+        # the texture bound after load follows a decode that is made anew (sdk/h3d.c, GitHub #70)
+        sed -n '/ALBW_TEXWORD_BLOCK_BEGIN/,/ALBW_TEXWORD_BLOCK_END/p' native/sdk/h3d.c > "$TMP/ssbuf/texword_block.inc" || return 1
+        grep -q 'void h3d_texture_word_check' "$TMP/ssbuf/texword_block.inc" || return 1
+        clang "${cf[@]}" -Werror -I"$TMP/ssbuf" native/sdk/test/texword_test.c -o "$TMP/texword_test_$m" || return 1
+        "$TMP/texword_test_$m" || return 1
         # savestate.c refuses a damaged renderer section before the write-back (GitHub #119)
         awk '/render_pool_check\(pool, pn\)/ { c = NR } /2\. write back/ { w = NR } END { exit !(c && w && c < w) }' \
             native/runtime/savestate.c || { echo "savestate.c: renderer section checks must run before the write-back" >&2; return 1; }
