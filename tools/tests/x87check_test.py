@@ -35,6 +35,9 @@ void func_00000008(void) {
 void albw_example(int which)
 {
 }
+/* no definition, only words about one, as made by
+void func_00000002(int which, float x) {
+ */
 """
 DECOMP = """
 void func_00000003(void)

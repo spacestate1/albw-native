@@ -57,6 +57,7 @@ def declared_returns(report='build/decomp/report.json'):
             try: t = open(f, errors='replace').read()
             except OSError: continue
             for m in rx.finditer(t):
+                if t.rfind('/*', 0, m.start(1)) > t.rfind('*/', 0, m.start(1)): continue    # words in a comment
                 words = m.group(1).split()
                 ret = words[-1] if words else ''
                 if 'static' in words or ret in KEYWORDS or m.group(2) in KEYWORDS or not names(m.group(2)): continue
