@@ -114,8 +114,8 @@ def compared(t, a, b):
         else:
             break
     if t[a - 2:a] in ("==", "!="):
-        return not t[b:b + 1] or t[b] in ");,}?:&|=!"
-    return t[b:b + 2] in ("==", "!=") and starts(a)
+        return not t[b:b + 1] or t[b] in "]);,}?:&|=!"
+    return t[b:b + 2] in ("==", "!=") and starts(a) and t[a - 1:a] not in ("<", ">")      # y < 0.1 == x: (y < 0.1) == x
 
 
 def decimal_tests(text):
