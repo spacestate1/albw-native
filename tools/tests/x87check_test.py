@@ -24,6 +24,7 @@ float func_00000001(float x) {
 float func_00000002(int which, float x)
 {
 }
+// no comment starts here: native/*
 float func_00000003(void) {
 }
 float func_00000005(void) {
@@ -32,6 +33,7 @@ static float helper(int a) {
 }
 void func_00000008(void) {
 }
+const char *pattern = "native/*";
 void albw_example(int which)
 {
 }

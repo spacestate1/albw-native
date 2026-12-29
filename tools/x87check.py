@@ -51,13 +51,20 @@ def declared_returns(report='build/decomp/report.json'):
         pass
     rx = re.compile(r'^[ \t]*(?:extern\s+"C"\s+)?([A-Za-z_][\w \t\*]*?)\s*\b([A-Za-z_]\w*)\s*\([^;{]*\)\s*\{', re.M)
 
+    token = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*.*?(?:\*/|\Z)', re.S)
+
+    def in_comment(t, p):
+        """is t[p] a word in a /* */ comment? The signs in a string or a // line start none"""
+        if t.rfind('/*', 0, p) <= t.rfind('*/', 0, p): return False     # (nearly always)
+        return any(m.start() < p < m.end() and m.group(0).startswith('/*') for m in token.finditer(t))
+
     def kinds(files, names):
         out = {}
         for f in files:
             try: t = open(f, errors='replace').read()
             except OSError: continue
             for m in rx.finditer(t):
-                if t.rfind('/*', 0, m.start(1)) > t.rfind('*/', 0, m.start(1)): continue    # words in a comment
+                if in_comment(t, m.start(1)): continue
                 words = m.group(1).split()
                 ret = words[-1] if words else ''
                 if 'static' in words or ret in KEYWORDS or m.group(2) in KEYWORDS or not names(m.group(2)): continue
