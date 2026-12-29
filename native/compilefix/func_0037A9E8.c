@@ -2,7 +2,8 @@
  * (CLASS indirect call dropped arg, BOOT_LOG 129): the vtable +0x64 / +0x68 calls set r3 = k; mov r2, r3
  * (EU 0037AA7C/80, 0037AAC4/C8, 0037ABC8/D0, 0037ABEC/F0): (1, 0x80, 0x80), (0, 2, 2), (3, 0x80, 0x80),
  * (0, 0, 0); Ghidra dropped the copied register each time.
- * And the kind 2 (EU 0037A9E4 cmpne r2, #2), an integer that Ghidra took for a float, is compared as one (BOOT_LOG 246). */
+ * And the kind 2 (EU 0037A9E4 cmpne r2, #2), an integer that Ghidra took for a float, is compared as one (BOOT_LOG 246): the
+ * drawing of TaskCircleWipe, the circle that closes around Link; that kind of pass is filled plainly. */
 #include "ghidra_types.h"
 
 extern int func_0011593C(undefined4 *param_1);

@@ -1069,9 +1069,12 @@ static int dec_walk(Dec *d, uint32_t addr, uint32_t words);
  * The word alone looked unchanged, and the wall showed the file's own picture, the sign for "provisional"
  * (GitHub #70). Loading a save state replaces the decodes as well. */
 /* ALBW_TEXWORD_BLOCK_BEGIN: compiled alone by native/sdk/test/texword_test.c */
+static struct { uint32_t word, value, gen; } seen[8];
+static int nseen;
+/* a save state was loaded: the words above came with it, the number of the decodes (render/) did not, and the two could
+ * agree by chance. savestate.c calls this when both are in place. */
+void h3d_ss_loaded(void) { nseen = 0; }
 void h3d_texture_word_check(uint32_t word) {
-    static struct { uint32_t word, value, gen; } seen[8];
-    static int nseen;
     if (!word) return;
     int k;
     for (k = 0; k < nseen && seen[k].word != word; k++) {}

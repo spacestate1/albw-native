@@ -12,7 +12,7 @@
  * became garbage - a crash at address 0x3564 when merged Link went past a corner (user, slots 1 / 2).
  * Now bit copies (ALBW_AS_U32), as the ARM's plain ldr.
  * Two decimals that no float equals (doubles in C; BOOT_LOG 246): 1.4013e-45 is the 1 of EU 0064BAC4 cmp r0, #1, an integer that Ghidra
- * took for a float; -3.4028235e+38 stands for the bits 0xFF7FFFFF, "none" (EU 0064BD0C add r0, r1, #0x800000 ; adds r0, r0, #1). */
+ * took for a float; -3.4028235e+38 stands for the bits 0xFF7FFFFF, "none" (EU 0064C0CC add r0, r1, #0x800000 ; adds r0, r0, #1). */
 #include "ghidra_types.h"
 #include "../include/ghidra_concat44.h"
 #include "compilefix.h"

@@ -62,6 +62,17 @@ int main(void) {
     decoded = SIGN; gen++;                                                      /* a save state from before the first merge */
     h3d_texture_word_check(0x1040);
     CHECK(applied == 4 && decoded == YUGA);
+    /* A save state made between loading the file again and the next frame of the painting, loaded in a new process: the words
+     * that were applied come back with the state, the number of the decodes does not, and it can be the one they were applied
+     * at. savestate.c calls h3d_ss_loaded once everything is back (ss_load_mem_test.c). */
+    gen = 10; h3d_texture_word_check(0x1040);
+    CHECK(applied == 5 && decoded == YUGA);
+    decoded = SIGN; gen = 11;                                                   /* loaded again; the state is made here */
+    gen = 9; gen++;                                                             /* the new process, and the load */
+    h3d_ss_loaded();
+    h3d_texture_word_check(0x1040);
+    CHECK(applied == 6 && decoded == YUGA);
+    applied = 4;
     at = 0; gen++; h3d_texture_word_check(0x1040);                              /* unloaded */
     CHECK(applied == 4);
     G32(0x103C, 0) = SIGN; load(0x103C); h3d_texture_word_check(0x1040);        /* the word now lies in another block */

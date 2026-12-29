@@ -10,10 +10,10 @@
  * Not here: constructors and long updates with the same corrections (0021E578, 001B3C90, 00603A70, 002F9858, 00205310, 002F6A38,
  * 002D1418, 00248E68, 002FD784, 0034F96C, 004647C8, 0047DA54, 00481858, 004C9B74, 00211328).
  * And for integers that Ghidra took for floats and compared with a decimal no float equals (BOOT_LOG 246): 002035C8 the kinds 3
- * and 4 of EnemyBombZako, 0037A9E8 the kind 2 of a picture, 003425C4 "no ground".
+ * and 4 of EnemyBombZako, 0037A9E8 the kind 2 of the closing circle, 003425C4 "no ground".
  * Expected values from the EU disassembly. poison() (poison.h) makes a missing argument a known wrong value. Some old texts pass
- * all the same: 00138FE8 and 001C09D0 in the i386 program (by the place of a local), 00412404, 00414730, 0031D4FC and 0031D578
- * on x86-64 (the value is still in its register). On -m64 the texts go through tools/ptr32.py --native, as
+ * all the same: 00138FE8 and 001C09D0 in the i386 program (by the place of a local), 00412404, 00414730, 0031D4FC, 0031D578 and
+ * 00555CF8 on x86-64 (the values are in their registers). On -m64 the texts go through tools/ptr32.py --native, as
  * tools/link64.sh does it, and run on a stack below 4 GiB. */
 #include <float.h>
 #include <pthread.h>
