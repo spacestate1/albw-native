@@ -1,15 +1,20 @@
-/* Checks for native/compilefix/lost_values.c and func_002500F4.c: converted texts that lost a value the ARM keeps in a
- * VFP register and went on with another one (BOOT_LOG 241).
+/* Checks for native/compilefix/lost_values.c, func_002500F4.c and func_00408C50.c (BOOT_LOG 241): converted texts that
+ * lost a value the ARM keeps in a VFP register and went on with another one.
  *   The result of powf: the volume of a sound at a distance (00409940), the solid disc of an ice floe (0028787C) and
  *   the body of a rising sand pillar (002500F4) were made from powf's first argument.
  *   The height difference: an attacking bee (004CB050 an enemy, 004CB360 and 004CB7E4 Link) flew level.
- * Expected values from the EU disassembly (00409920, 002878A4, 002500F4, 004CB028, 004CB338, 004CB7BC). */
+ *   00408C50, the default caller of 00409940, had lost an argument.
+ * Expected values from the EU disassembly (00409920, 00408C30, 002878A4, 002500F4, 004CB028, 004CB338,
+ * 004CB7BC). */
 #include <math.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include "lowmem.h"
 
 int func_00409940(uint32_t manager, uint32_t listener, uint32_t param, float *volume, int *priority, float distance);
+void func_00408E40(char *cb, char *self, char *a, uint32_t b, uint32_t out);
+void func_00408C50(int cb, int manager, float *a, uint32_t sound, uint32_t flags, float *out);
 void func_0028787C(uint32_t self);
 void func_002500F4(int self);
 void func_004CB050(uint32_t self);
@@ -18,7 +23,8 @@ void func_004CB7E4(uint32_t self);
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
-#define NEAR(got, want) do { float g_ = (got), w_ = (want); if (!(fabsf(g_ - w_) <= 2e-6f * (1.0f + fabsf(w_)))) { \
+#define NEAR(got, want) do { float g_ = (got), w_ = (want); \
+    if (!(fabsf(g_ - w_) <= 2e-6f * (1.0f + fabsf(w_)) || (isnan(g_) && isnan(w_)))) { \
     printf("FAIL %s:%d %s = %.7g, not %.7g\n", __FILE__, __LINE__, #got, g_, w_); fails++; } } while (0)
 static uint32_t w(const void *p) { return (uint32_t)(uintptr_t)p; }
 #define F(o, off) (*(float *)(uintptr_t)((o) + (off)))
@@ -31,26 +37,43 @@ static void vec(uint32_t o, unsigned off, float x, float y, float z) { F(o, off)
 static uint32_t self, shape;
 uint32_t data_00709D28[1] = {0x1234};                                         /* the collision manager */
 static int nshape, nremove, nbody, npush, nbase;
+static float seen[2];                                                         /* the shape's radius and x when it was updated */
 float func_00590EC8(float x, float y) { return powf(x, y); }
-int func_004356B4(uint32_t p) { nshape += p == shape; return 0; }                              /* the shape was changed */
+int func_004356B4(uint32_t p) {
+    if (p == shape) { nshape++; seen[0] = F(p, 0x58); seen[1] = F(p, 4); }
+    return 0;
+}
 int func_004A8304(uint32_t mgr, uint32_t body) { CHECK(mgr == 0x1234 && body == 0xB0D1); nremove++; return 0; }
 int func_004ED9C8(uint32_t body) { CHECK(body == 0xB0D1); nbody++; return 0; }
 
-/* ---- 00409940: volume and priority of a sound at a distance */
+/* ---- 00409940: volume and priority of a sound at a distance; 00408C50: the nearest listener's, by the default calculator */
+uint32_t DAT_00408e1c = 0;
+int func_004098FC(void) { CHECK(0); return 0; }                               /* pan, filter: not asked for here */
+int func_00409A00(void) { CHECK(0); return 0; }
+int func_00409A64(void) { CHECK(0); return 0; }
 static void sound(void) {
-    uint32_t mgr = mem(), lis = mem(), par = mem();
-    static const struct { int curve; float distance, volume; int priority; } t[] = {
-        {1, 0, 1, 0}, {1, 10, 1, 0},                                          /* up to the full-volume distance */
-        {1, 12.5f, 0.70710678f, -9}, {1, 15, 0.5f, -16}, {1, 20, 0.25f, -24}, {1, 30, 0.0625f, -30},   /* 0.5 ^ (n units) */
-        {2, 10, 1, 0}, {2, 12.5f, 0.75f, -8}, {2, 15, 0.5f, -16}, {2, 20, 0, -32}, {2, 30, 0, -32},    /* 1 - n / 2 */
-        {0, 30, 1, 0}};
-    U(mgr, 0x1C) = 32; F(lis, 0x4C) = 10; F(lis, 0x50) = 5; F(par, 0x24) = 0.5f;
+    uint32_t mgr = mem(), lis = mem(), par = mem(), cb = mem(), out = mem();
+    static const struct { int curve; float ratio, distance, volume; int priority; } t[] = {
+        {1, 0.5f, 0, 1, 0}, {1, 0.5f, 10, 1, 0},                              /* up to the full-volume distance */
+        {1, 0.5f, 12.5f, 0.70710678f, -9}, {1, 0.5f, 15, 0.5f, -16}, {1, 0.5f, 20, 0.25f, -24}, {1, 0.5f, 30, 0.0625f, -30},
+        {1, 0.8f, 15, 0.8f, -6}, {1, 0.8f, 20, 0.64f, -11},                   /* ratio ^ units */
+        {2, 0.5f, 10, 1, 0}, {2, 0.8f, 12.5f, 0.9f, -3}, {2, 0.8f, 20, 0.6f, -12}, {2, 0.5f, 20, 0, -32}, {2, 0.8f, 45, 0, -32},
+        {0, 0.5f, 30, 1, 0}, {1, NAN, 30, NAN, 0}};                           /* 1 - units * (1 - ratio); vcvt: NaN is 0 */
+    U(mgr, 0x1C) = 32; F(lis, 0x4C) = 10; F(lis, 0x50) = 5;
+    /* one listener in the manager's list (nodes at +0x64) at (1, 2, 3); the sound is at (1, 2, 3 + distance) */
+    U(mgr, 0xC) = 1; U(mgr, 0x10) = lis + 0x64; U(lis, 0x64) = mgr + 0x10; vec(lis, 0x30, 1, 2, 3);
+    uint32_t *vt = lowalloc(0x40); vt[4] = w((const void *)(uintptr_t)func_00408C50); U(cb, 0) = w(vt);
     for (unsigned i = 0; i < sizeof t / sizeof *t; i++) {
         float volume = -1; int priority = 99;
-        B(par, 0x28) = (uint8_t)t[i].curve;
+        B(par, 0x28) = (uint8_t)t[i].curve; F(par, 0x24) = t[i].ratio;
         func_00409940(mgr, lis, par, &volume, &priority, t[i].distance);
+        if (isnan(t[i].volume)) { CHECK(isnan(volume) && priority == 0); continue; }
         NEAR(volume, t[i].volume);
         CHECK(priority == t[i].priority);
+        vec(par, 0, 1, 2, 3 + t[i].distance); U(par, 0x18) = 3; F(out, 0) = 77; U(out, 0x20) = 99;
+        func_00408E40((char *)(uintptr_t)cb, (char *)(uintptr_t)mgr, (char *)(uintptr_t)par, 0x1000200, out);
+        NEAR(F(out, 0), t[i].volume);
+        CHECK((int)U(out, 0x20) == t[i].priority);
     }
 }
 
@@ -65,6 +88,8 @@ static void floe_frame(float left, int fast, int solid, int melt) {
     func_0028787C(self);
     CHECK(nbase == 1 && nshape == 1 && npush == 1);
     CHECK(F(shape, 4) == 1 && F(shape, 8) == 2 && F(shape, 0xC) == 3);
+    CHECK(seen[0] == F(shape, 0x58) && seen[1] == 1);                         /* stored before the shape is updated */
+    seen[1] = 0; F(shape, 4) = 9;
 }
 static void floe(void) {
     self = mem(); shape = mem();
@@ -83,6 +108,10 @@ static void floe(void) {
     CHECK(F(shape, 0x58) == 0 && F(self, 0x41C) == 0 && nremove == 1 && nbody == 0 && B(self, 0x424) == 0 && B(self, 0x2D7) == 1);
     floe_frame(5, 1, 0, 0);
     CHECK(F(shape, 0x58) == 0 && F(self, 0x41C) == 0 && nremove == 0 && nbody == 0 && B(self, 0x2D7) == 1);
+    U(self, 0x420) = 0;                                                       /* 0 / 0 counts as the full size, by its bits */
+    floe_frame(1, 0, 0, 0);
+    CHECK(F(shape, 0x58) == 3);
+    U(self, 0x420) = 100;
     floe_frame(51, 0, 1, 1);                                                  /* +0x425: takes the solid part away now */
     CHECK(nremove == 1 && nbody == 1 && B(self, 0x424) == 0 && B(self, 0x425) == 0 && B(self, 0x2D7) == 0);
 }
@@ -132,12 +161,27 @@ static void pillar(void) {
     F(self, 0x498) = 0;
     pillar_frame(-0.5f);
     NEAR(F(self, 0x498), 0.05f);
-    held = 0x900001; F(self, 0x498) = 0.25f;                                  /* the player's record names this pillar: a tenth a frame */
+    held = 0x900001; F(self, 0x498) = 0.25f;                                  /* the player's record names it: a tenth a frame */
     pillar_frame(0.45f);
     NEAR(F(self, 0x498), 0.35f); CHECK(B(self, 0x49C) == 1);
+    B(self, 0x49C) = 0; F(self, 0x498) = 0.7f;
+    pillar_frame(0.45f);
+    NEAR(F(self, 0x498), 0.8f);
     F(self, 0x498) = 0.95f;
     pillar_frame(0.45f);
     CHECK(F(self, 0x498) == 1);
+    B(self, 0x49C) = 0;                                                       /* full width: no longer looked for */
+    pillar_frame(0.45f);
+    NEAR(F(self, 0x498), 0.2875f); CHECK(B(self, 0x49C) == 0);
+    held = 0x700001;
+    for (int s = 0; s < 4; s++) {                                             /* states that leave the rising body alone */
+        static const uint8_t st[4][3] = {{0, 1, 1}, {1, 0, 0}, {3, 0, 1}, {3, 1, 1}};
+        B(self, 0x420) = st[s][0]; B(self, 0x48E) = st[s][1]; B(self, 0x48F) = st[s][2]; F(self, 0x498) = 0.5f; F(b, 0xC) = 9;
+        pillar_frame(0.45f);
+        CHECK(nbody == (s == 3) && nshape == (s == 3) && (F(b, 0xC) == 30) == (s == 1 || s == 3));
+        NEAR(F(self, 0x498), s == 3 ? 0.2875f : 0.5f);
+    }
+    B(self, 0x420) = 1; B(self, 0x48F) = 1;
     B(self, 0x49C) = 0; B(self, 0x495) = 0; F(self, 0x498) = 0;               /* another rod's pillar (+0x4A0), gone */
     pillar_frame(0.45f);
     NEAR(F(self, 0x498), 0.2875f);
@@ -146,6 +190,12 @@ static void pillar(void) {
     pillar_frame(1);
     CHECK(nmove == 1 && B(self, 0x48C) == 0 && B(self, 0x493) == 1 && F(self, 0x498) == 1);
     CHECK(nremove == 1 && B(self, 0x48F) == 0);                               /* the rising body is taken away */
+    static const struct { float rate, frame; int up; } step[] = {{1, 29, 0}, {-1, 0, 1}, {-1, 1, 0}, {NAN, 0, 1}};   /* blt */
+    for (unsigned i = 0; i < sizeof step / sizeof *step; i++) {
+        F(track, 0x10) = step[i].rate; F(track, 8) = step[i].frame; B(self, 0x48C) = 1; nmove = 0;
+        pillar_frame(1);
+        CHECK((int)nmove == step[i].up && B(self, 0x48C) == !step[i].up);
+    }
 }
 
 /* ---- 004CB050, 004CB360, 004CB7E4: the bee's three attacks */
@@ -184,6 +234,15 @@ static void bees(void) {
         bee_at(i, 10.6f, 3, 20.8f, 0.12f, 0.16f, 1, near_by);                 /* 2.2 away: by 1.5 of the way (0.5) */
     }
     bee_at(1, 10, 4, 24, 0, 0.2f, 2, 30);                                     /* 6 at 0.2: 30 frames, nothing to round up */
+    for (int i = 0; i < 3; i++) {
+        bee_at(i, 10, 5, 24, 0, 0.2f, 3, i == 1 ? 30 : 50);                   /* exactly 4 away is near */
+        bee_at(i, 10, 1.5f, 22, 0, 0.2f, -0.5f, 15);                          /* 2 beside, 4.03 with the height: far */
+        bee_at(i, 10, NAN, 22, 0, 0.2f, NAN, 15);                             /* and so is not a number */
+        uint32_t t = i == 0 ? target : link;                                  /* straight below: no frames, vdiv by 0 */
+        vec(self, 0x3D0, 10, 5, 20); vec(t, 0x3D0, 10, 4, 20);
+        bee[i](self);
+        CHECK(U(self, 0x9CC) == 0 && F(self, 0x9D0) == 0 && F(self, 0x3DC) == 0 && F(self, 0x3E4) == 0 && F(self, 0x3E0) > 1e30f);
+    }
     uint32_t t = target;                                                      /* the enemy is gone: state 5 */
     target = 0; nmode = 0; vec(self, 0x3DC, 7, 7, 7);
     func_004CB050(self);
@@ -191,11 +250,23 @@ static void bees(void) {
     target = t;
 }
 
-int main(void) {
+static void *all(void *arg) {
     sound(); int n = fails; printf("  sound volume: %d failures\n", n);
     floe(); printf("  ice floe: %d\n", fails - n); n = fails;
     pillar(); printf("  sand pillar: %d\n", fails - n); n = fails;
     bees(); printf("  bee: %d\n", fails - n);
+    return arg;
+}
+
+int main(void) {
+#if defined(__x86_64__)                                                       /* 00408C50 keeps stack addresses in words */
+    pthread_attr_t low; pthread_t t;
+    pthread_attr_init(&low);
+    if (pthread_attr_setstack(&low, lowalloc(0x100000), 0x100000) || pthread_create(&t, &low, all, NULL)) return 2;
+    pthread_join(t, NULL);
+#else
+    all(NULL);
+#endif
     printf("lost_value_test: %s (%d failures)\n", fails ? "FAILED" : "ok", fails);
     return fails != 0;
 }

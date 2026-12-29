@@ -2,7 +2,9 @@
  * Fixed (BOOT_LOG 241, CLASS lost value, see lost_values.c): the text dropped the result of powf. While a pillar comes up,
  * its second body (shape +0x46C) is 0.05 + 0.95 * (x / 0.9) ^ 2 of the full width, x being the part that is out of the
  * ground (EU 00250478 bl ; 00250480 vmla s17, s0, s1); the port went up with x / 0.9 itself, so the body was too wide until
- * the pillar stood. That line is the only change; the rest was compared with the ARM. Confidence: high. */
+ * the pillar stood. That line and the `blt` (EU 00250210, also taken
+ * for a NaN) are the only changes. Same calls and same memory as the ARM code on random input (BOOT_LOG 241).
+ * Confidence: high. */
 #include "ghidra_types.h"
 
 extern int func_00100174(int *param_1);
@@ -106,7 +108,7 @@ void func_002500F4(int param_1)
   local_3c = DAT_002504f8;
   if ((*(char *)(param_1 + 0x48c) != '\0') &&
      (iVar2 = *(int *)(*(int *)(param_1 + 0x484) + 0x14), *(char *)(iVar2 + 0x1c) == '\0')) {
-    if (*(float *)(iVar2 + 0x10) < DAT_002504f8) {
+    if (!(DAT_002504f8 <= *(float *)(iVar2 + 0x10))) {   /* blt: less, or not a number */
       if (*(float *)(iVar2 + 8) <= DAT_002504f8) goto LAB_00250234;
     }
     else if (*(float *)(iVar2 + 8) == *(float *)(iVar2 + 0x14)) {

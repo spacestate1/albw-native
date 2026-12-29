@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""tools/x87check.py on a small i386 program, linked, patched and run as tools/link.sh does it (BOOT_LOG 242): a float
+a function returns through an exit it shares with its other returns is not a leak, a dropped one is.
+
+    python3 tools/tests/x87check_test.py
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TOOL = os.path.join(os.path.dirname(HERE), "x87check.py")
+sys.dont_write_bytecode = True
+
+# what the tool reads of the sources: the return types. native/ decides over the decomp's weak copy
+NATIVE = """
+float func_00000001(float x) {
+}
+float func_00000002(int which, float x)
+{
+}
+float func_00000003(void) {
+}
+float func_00000005(void) {
+}
+static float helper(int a) {
+}
+void func_00000008(void) {
+}
+"""
+DECOMP = """
+void func_00000003(void)
+{
+}
+void func_00000004(void)
+{
+}
+undefined4 func_00000006(void)
+{
+}
+void func_00000007(int which)
+{
+}
+"""
+ASM = """
+    .text
+    .macro FUNC name
+    .globl \\name
+    .type \\name, @function
+\\name:
+    .endm
+    .macro END name
+    .size \\name, . - \\name
+    .p2align 4
+    .endm
+FUNC func_00000001              # float: 2 * x
+    flds 4(%esp)
+    fadd %st(0), %st
+    ret
+END func_00000001
+FUNC func_00000002              # float: which ? 2 * x : 1.5, one exit (as clang laid out 004D89B8)
+    subl $12, %esp
+    cmpl $0, 16(%esp)
+    je 1f
+    movl 20(%esp), %eax
+    movl %eax, (%esp)
+    call func_00000001
+    jmp 2f
+1:  flds half3
+2:  addl $12, %esp
+    ret
+END func_00000002
+FUNC func_00000003              # float in native/, void in the decomp's copy: 2 * 1.5
+    subl $12, %esp
+    movl half3, %eax
+    movl %eax, (%esp)
+    call func_00000001
+    addl $12, %esp
+    ret
+END func_00000003
+FUNC func_00000004              # void, drops the float
+    subl $12, %esp
+    movl half3, %eax
+    movl %eax, (%esp)
+    call func_00000001
+    addl $12, %esp
+    ret
+END func_00000004
+FUNC func_00000005              # float 0, loaded long before the ret
+    fldz
+    .rept 40
+    nop
+    .endr
+    ret
+END func_00000005
+FUNC func_00000006              # drops it
+    subl $12, %esp
+    call func_00000005
+    movl $7, %eax
+    addl $12, %esp
+    ret
+END func_00000006
+FUNC func_00000007              # void, drops the float and jumps to its exit
+    subl $12, %esp
+    cmpl $0, 16(%esp)
+    je 2f
+    movl half3, %eax
+    movl %eax, (%esp)
+    call func_00000001
+    jmp 2f
+    nop
+2:  addl $12, %esp
+    ret
+END func_00000007
+    .type helper, @function
+helper:                         # a static float function, in clang's own convention: argument in %ecx, result in %xmm0
+    cvtsi2ss %ecx, %xmm0
+    ret
+END helper
+FUNC func_00000008              # void, takes it from there
+    movl $41, %ecx
+    call helper
+    jmp 2f
+    nop
+2:  movss %xmm0, seen
+    ret
+END func_00000008
+FUNC func_00000009              # float, but no source names it so (matched C++ calls some f_00000009): as func_00000002
+    subl $12, %esp
+    cmpl $0, 16(%esp)
+    je 1f
+    movl 20(%esp), %eax
+    movl %eax, (%esp)
+    call func_00000001
+    jmp 2f
+1:  flds half3
+2:  addl $12, %esp
+    ret
+END func_00000009
+    .section .rodata
+half3: .float 1.5
+    .section .note.GNU-stack,"",@progbits
+"""
+MAIN = r"""
+#include <stdint.h>
+#include <stdio.h>
+float func_00000001(float), func_00000002(int, float), func_00000003(void), func_00000009(int, float);
+void func_00000004(void), func_00000007(int), func_00000008(void);
+int func_00000006(void);
+float seen;
+static int depth(void)
+{
+    uint32_t env[7]; int n = 0;
+    __asm__ volatile("fnstenv %0\n\tfldenv %0" : "=m"(env));
+    for (int r = 0; r < 8; r++) n += ((env[2] >> (2 * r)) & 3) != 3;
+    return n;
+}
+int main(void)
+{
+    float a = func_00000002(1, 3), b = func_00000002(0, 3), c = func_00000003();
+    int left = 0, six = 0;
+    for (int i = 0; i < 3; i++) { func_00000004(); six = func_00000006(); func_00000007(1); func_00000007(0); func_00000008(); left += depth(); }
+    printf("%g %g %g | %d %d | %g | %g | %g %g\n", a, b, c, left, six, func_00000001(5), seen, func_00000009(1, 4), func_00000009(0, 4));
+    return 0;
+}
+"""
+
+
+def run(cmd, cwd, env=None):
+    return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)
+
+
+class X87Check(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.d = tempfile.mkdtemp(prefix="x87check")
+        cls.addClassCleanup(shutil.rmtree, cls.d, True)
+        for p in ("native/t", "build/decomp/d", "bin"):
+            os.makedirs(os.path.join(cls.d, p))
+        cls.write("native/t/functions.c", NATIVE)
+        cls.write("build/decomp/d/func_00000003.c", DECOMP)
+        cls.write("build/decomp/report.json", json.dumps({"objects": ["build/decomp/obj/d/func_00000003.c.final.o"]}))
+        cls.write("f.s", ASM)
+        cls.write("main.c", MAIN)
+        cls.env = dict(os.environ)
+        if not shutil.which("llvm-readelf") and shutil.which("readelf"):    # the same table from binutils
+            os.symlink(shutil.which("readelf"), os.path.join(cls.d, "bin", "llvm-readelf"))
+            cls.env["PATH"] = os.path.join(cls.d, "bin") + os.pathsep + cls.env["PATH"]
+        for tool in ("clang", "objdump", "nm"):
+            if not shutil.which(tool):
+                raise unittest.SkipTest(tool + " not found")
+        r = cls.link()
+        if r.returncode:
+            raise unittest.SkipTest("no 32-bit toolchain: " + r.stderr.strip()[:200])
+
+    @classmethod
+    def write(cls, name, text):
+        with open(os.path.join(cls.d, name), "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+
+    @classmethod
+    def link(cls, *more):
+        return run(["clang", "-m32", "-O1", "-msse2", "-mfpmath=sse", "-no-pie", "-fno-pic", "-o", "prog", "main.c", "f.s", *more],
+                   cls.d, cls.env)
+
+    def tool(self, *args):
+        r = run([sys.executable, TOOL, *args, "prog"], self.d, self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r
+
+    def test_which_calls_leak(self):
+        self.assertEqual(self.link().returncode, 0)
+        leaks = re.findall(r"^LEAK  (\S+) -> (\S+) @", self.tool().stdout, re.M)
+        self.assertEqual(sorted(leaks), [("func_00000004", "func_00000001"), ("func_00000006", "func_00000005"),
+                                         ("func_00000007", "func_00000001")])
+
+    def test_patched_program(self):
+        self.assertEqual(self.link().returncode, 0)
+        before = run(["./prog"], self.d).stdout
+        self.assertRegex(before, r"^6 1\.5 3 \| [1-9]", "the unpatched program should leave values on the stack")
+        self.write("pop.s", self.tool("--thunks").stdout)
+        r = self.link("pop.s")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("3 leaking call sites", self.tool("--patch").stdout)
+        # returned floats arrive (2, 3, 9), nothing is left behind, eax and the static function's result are kept
+        self.assertEqual(run(["./prog"], self.d).stdout, "6 1.5 3 | 0 7 | 10 | 41 | 8 1.5\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

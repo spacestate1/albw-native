@@ -1,6 +1,8 @@
 /* compilefix: five functions written from the EU ARM. Not compile failures: the converted texts lost a value that the ARM
  * keeps in a VFP register and went on with another one.
- * CLASS lost value (BOOT_LOG 241). A sixth, the sand pillar's frame, is func_002500F4.c.
+ * CLASS lost value (BOOT_LOG 241). The others of the class are converted texts with the lost value put back: 002500F4 (the
+ * sand pillar), 00590570 (acosf), 00587970 .. 00587EB4 (menu sounds), 0034D780, 00554D78 (wall camera), 0050E4E8, 0050ECC8
+ * (Yuga).
  *
  * 1. The result of powf (00590EC8) was dropped and its first argument used in its place:
  *   00409940 (EU 00409920) the volume of a sound at a distance: 1 up to the full-volume distance, then
@@ -13,13 +15,15 @@
  *   [sp, #4]), clear it in the vector, normalise that and spread the saved value over the flight: vdiv s2, s17, s0. The
  *   texts divided the cleared one: the bee flew level. Its state 10 (004C97C0) has the same code and a right text:
  *   004CB050 (EU 004CB028) at an enemy; 004CB360 (EU 004CB338) and 004CB7E4 (EU 004CB7BC) at Link
- * Confidence: high (instruction-level). */
+ * Confidence: high (instruction-level; same calls and same memory as the EU code on random input, run in an emulator). */
 #include "ghidra_types.h"
 #include "gptr.h"
 
 #define F32(a) (*GPTR_TO(float, a))
 #define U32(a) (*GPTR_TO(uint32_t, a))
 #define U8(a) (*GPTR_TO(uint8_t, a))
+/* vcvt.s32.f32: towards zero, too large values at the limits, NaN 0 (an x86 cast gives INT_MIN for all of these) */
+#define VCVT_S32(x) ((int)VectorFloatToSigned(x, 3))
 
 extern float func_00590EC8(float x, float y);                                       /* powf */
 extern int func_00115C70(float *out, float *a, float *b);                           /* a - b */
@@ -52,7 +56,7 @@ int func_00409940(uint manager, uint listener, uint param, float *volume, int *p
         }
     }
     *volume = v;
-    *priority = -(int)((1.0f - v) * (float)(int)U32(manager + 0x1C));
+    *priority = (int)(0u - (uint)VCVT_S32((1.0f - v) * (float)(int)U32(manager + 0x1C)));
     return *priority;
 }
 
@@ -71,7 +75,7 @@ void func_0028787C(uint self)
     }
     const float t = left / (float)(int)U32(self + 0x420);
     float radius = 0.0f;
-    if (t >= 1.0f)
+    if (!(t < 1.0f))                       /* the ARM compares the bits: 0 / 0 counts as 1, too */
         radius = F32(self + 0x418);
     else if (t > 0.0f)
         radius = F32(self + 0x418) * func_00590EC8(t, 0.7f);
@@ -98,14 +102,14 @@ static void bee_attack(uint self, uint target, float near_by, float far_by)
     float *pos = GPTR_TO(float, self + 0x3D0), *to = GPTR_TO(float, self + 0x8E8), *velocity = GPTR_TO(float, self + 0x3DC);
     float *t = GPTR_TO(float, target), d[3];
     func_00115C70(to, pos, t);
-    func_00115D70(to, to, __builtin_sqrtf(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]) > 4.0f ? far_by : near_by);
+    func_00115D70(to, to, __builtin_sqrtf(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]) <= 4.0f ? near_by : far_by);
     func_00115C70(to, t, to);
     to[1] = t[1] + 3.0f;
     func_00115C70(d, to, pos);
     const float frames = __builtin_sqrtf(d[0] * d[0] + d[2] * d[2]) * 5.0f;
-    int n = (int)frames;
+    int n = VCVT_S32(frames);
     if ((float)n != frames && frames >= 0.0f)
-        n++;
+        n = (int)((uint)n + 1);
     const float height = d[1];
     d[1] = 0.0f;
     func_00115DC8(d);
