@@ -1,6 +1,6 @@
 /* compilefix: USA 0055DA84 (EU 0055DA5C), the converted stage-2 text: a queued command that starts an animation of one of four objects.
  * CLASS dropped arguments of an indirect call (BOOT_LOG 129, 228, 243; tools/indirect_args_scan.py lists the place):
- * the start, vtable +4, takes (object, animation, first frame): EU 0055DA6C ldr r1, [r0, #16] ; 0055DA70 ldr r2, [r0, #20] ;
+ * the start, vtable +4, takes (object, animation, frames of the transition): EU 0055DA6C ldr r1, [r0, #16] ; 0055DA70 ldr r2, [r0, #20] ;
  * 0055DAC4 blx r3. The text passed the object alone. */
 #include "ghidra_types.h"
 

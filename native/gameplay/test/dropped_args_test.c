@@ -3,16 +3,16 @@
  *   004762C4 (EU 0047629C) the label of a floor's button on the dungeon map: (pane, text, 0), issue #75
  *   003B1740, 003B2718, 003B8C28, 003B99B8, enemies choosing their next state: (this, state, 1)
  *   00490CD0, sead's print formatter: (stream, text, length)
- *   0055DA84, 0055DB00, queued starts of an animation: (object, animation, first frame)
+ *   0055DA84, 0055DB00, queued starts of an animation: (object, animation, frames of the transition)
  *   0040A588, the sound editor's file hook: (hook, label, "wsd", type, 0)
- * Expected values from the EU disassembly. A missing argument reads what the caller left behind: poison() fills the stack below
- * the caller and returns a non-zero rdx, before each call and in every stand-in that runs before the call in question. On -m64
- * the texts go through tools/ptr32.py --native, as tools/link64.sh does it, and run on a stack below 4 GiB. */
+ * Expected values from the EU disassembly. poison() (poison.h) makes a missing argument a known wrong value. On -m64 the texts
+ * go through tools/ptr32.py --native, as tools/link64.sh does it, and run on a stack below 4 GiB. */
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include "lowmem.h"
+#include "poison.h"
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
@@ -22,15 +22,6 @@ static uint32_t w(const void *p) { return (uint32_t)(uintptr_t)p; }
 #define S(o, off) (*(int16_t *)(uintptr_t)((o) + (off)))
 #define B(o, off) (*(uint8_t *)(uintptr_t)((o) + (off)))
 static uint32_t mem(void) { return w(lowalloc(0x2000)); }
-
-#define POISON 0x5EEDF00Du
-struct poison2 { uint64_t a, b; };
-static __attribute__((noinline)) struct poison2 poison(void) {
-    volatile uint32_t pad[1024];
-    for (int i = 0; i < 1024; i++) pad[i] = POISON;
-    struct poison2 r = { pad[0], ((uint64_t)pad[1] << 32) | pad[2] };
-    return r;
-}
 
 /* the called functions: what they got */
 static uint32_t got[5], first[5]; static int n; static uint32_t answer;
@@ -83,7 +74,7 @@ uint32_t DAT_003b17fc = 0x11, DAT_003b8de0 = 0x10, DAT_003b8de4 = 0; float DAT_0
 static uint32_t rnd, limit; static int n130;
 int func_0058A7D4(void) { return 0x5A7D4; }
 uint32_t func_00111A64(uint32_t *random) { CHECK(w(random) == 0x5A7D4); poison(); return rnd; }
-int func_00383E8C(int a) { (void)a; return 0; }
+int func_00383E8C(int a) { (void)a; poison(); return 0; }
 int func_0051D2CC(int *a, int b, float x) { (void)a; (void)b; CHECK(x == 2); return 0; }
 int func_00543170(int a) { (void)a; return 0; }
 static uint32_t vt_d4(uint32_t self) { (void)self; return limit; }

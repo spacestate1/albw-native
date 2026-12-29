@@ -1,7 +1,7 @@
 /* compilefix: USA 00490CD0 (EU 00490CA8), the converted stage-2 text: sead's print formatter, up to the next `%`.
  * CLASS dropped arguments of an indirect call (BOOT_LOG 129, 228, 243; tools/indirect_args_scan.py lists the place):
- * the stream's write, vtable +8, takes (stream, text, length): EU 00490D24 mov r2, r4 ; 00490D34 blx r3. The text had left
- * out the length in the first of three calls. The casts are for clang. */
+ * the stream's write, vtable +8, takes (stream, text, length): EU 00490D68 mov r2, r4 ; 00490D78 blx r3. The text had left
+ * out the length in one of three calls, for the text before a conversion. The casts are for clang. */
 #include "ghidra_types.h"
 
 extern undefined DAT_00000009;

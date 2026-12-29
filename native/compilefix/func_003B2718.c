@@ -1,4 +1,4 @@
-/* compilefix: USA 003B2718 (EU 003B26F4), the converted stage-2 text: an enemy's state, the choice of the next one.
+/* compilefix: USA 003B2718 (EU 003B26F4), the converted stage-2 text: a state of Shadow Link (EnemyShadowLink), the choice of the next one.
  * CLASS dropped arguments of an indirect call (BOOT_LOG 129, 228, 243; tools/indirect_args_scan.py lists the place):
  * the change of state, vtable +0x138, takes (this, state, 1): EU 003B2730 mov r2, #1 ; 003B275C bx r3. The text had left out the 1
  * for state 12. */
