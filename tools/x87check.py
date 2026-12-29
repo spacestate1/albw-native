@@ -37,7 +37,7 @@ KEYWORDS = ('if', 'for', 'while', 'switch', 'return', 'sizeof', 'else', 'do')
 
 
 def declared_returns(report='build/decomp/report.json'):
-    """(names, names): what the linked sources define with a float return, func_XXXXXXXX they define with another one.
+    """(names, names): what the linked sources define with a float return, and what they define with another one.
     A native definition decides over the decomp's weak copy of the same function. Static functions are left out: clang
     gives them its own calling convention (float in xmm0, arguments in registers), so no call of one leaks and none
     may go through an adapter."""
@@ -65,9 +65,9 @@ def declared_returns(report='build/decomp/report.json'):
     is_func = re.compile(r'func_[0-9A-F]{8}$').match
     kind = kinds(srcs, is_func)
     kind.update(kinds(sorted(glob.glob('native/*/*.c')), lambda n: True))
-    # (a name with both kinds is not decided here)
+    # (a name with both kinds: no float function; another name than func_XXXXXXXX can be two functions, not decided)
     return ({n for n, k in kind.items() if k == {True}},
-            {n for n, k in kind.items() if False in k and is_func(n)})
+            {n for n, k in kind.items() if k == {False} or False in k and is_func(n)})
 
 
 def reaches_ret(ins, i):

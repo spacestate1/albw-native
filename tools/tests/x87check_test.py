@@ -32,6 +32,9 @@ static float helper(int a) {
 }
 void func_00000008(void) {
 }
+void albw_example(int which)
+{
+}
 """
 DECOMP = """
 void func_00000003(void)
@@ -154,6 +157,26 @@ FUNC func_0000000A              # float, named by no source either; its other re
 2:  addl $12, %esp
     ret
 END func_0000000A
+FUNC albw_example               # void in native/, drops the float of one of its calls
+    subl $12, %esp
+    movl half3, %eax
+    movl %eax, (%esp)
+    cmpl $0, 16(%esp)
+    je 1f
+    call func_00000001
+    jmp 2f
+1:  call func_00000004
+2:  addl $12, %esp
+    ret
+END albw_example
+FUNC wrong_caller               # takes it for a float function (never run)
+    subl $12, %esp
+    movl $0, (%esp)
+    call albw_example
+    fstps seen
+    addl $12, %esp
+    ret
+END wrong_caller
     .section .rodata
 half3: .float 1.5
     .section .note.GNU-stack,"",@progbits
@@ -162,7 +185,7 @@ MAIN = r"""
 #include <stdint.h>
 #include <stdio.h>
 float func_00000001(float), func_00000002(int, float), func_00000003(void), func_00000009(int, float), func_0000000A(int, float);
-void func_00000004(void), func_00000007(int), func_00000008(void);
+void func_00000004(void), func_00000007(int), func_00000008(void), albw_example(int);
 int func_00000006(void);
 float seen;
 static int depth(void)
@@ -175,9 +198,11 @@ static int depth(void)
 int main(void)
 {
     float a = func_00000002(1, 3), b = func_00000002(0, 3), c = func_00000003();
-    int left = 0, six = 0;
-    for (int i = 0; i < 3; i++) { func_00000004(); six = func_00000006(); func_00000007(1); func_00000007(0); func_00000008(); left += depth(); }
-    printf("%g %g %g | %d %d | %g | %g | %g %g | %g %g\n", a, b, c, left, six, func_00000001(5), seen, func_00000009(1, 4), func_00000009(0, 4),
+    int left = 0, six = 0; unsigned short bad;
+    __asm__ volatile("fnclex");
+    for (int i = 0; i < 3; i++) { func_00000004(); six = func_00000006(); func_00000007(1); func_00000007(0); func_00000008(); albw_example(1); albw_example(0); left += depth(); }
+    __asm__ volatile("fnstsw %0" : "=am"(bad));            /* 0x41: a pop from an empty stack */
+    printf("%g %g %g | %d %x %d | %g | %g | %g %g | %g %g\n", a, b, c, left, bad & 0x41, six, func_00000001(5), seen, func_00000009(1, 4), func_00000009(0, 4),
            func_0000000A(1, 3), func_0000000A(0, 0));
     return 0;
 }
@@ -229,7 +254,7 @@ class X87Check(unittest.TestCase):
     def test_which_calls_leak(self):
         self.assertEqual(self.link().returncode, 0)
         leaks = re.findall(r"^LEAK  (\S+) -> (\S+) @", self.tool().stdout, re.M)
-        self.assertEqual(sorted(leaks), [("func_00000004", "func_00000001"), ("func_00000006", "func_00000005"),
+        self.assertEqual(sorted(leaks), [("albw_example", "func_00000001"), ("func_00000004", "func_00000001"), ("func_00000006", "func_00000005"),
                                          ("func_00000007", "func_00000001")])
 
     def test_patched_program(self):
@@ -239,9 +264,9 @@ class X87Check(unittest.TestCase):
         self.write("pop.s", self.tool("--thunks").stdout)
         r = self.link("pop.s")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("3 leaking call sites", self.tool("--patch").stdout)
+        self.assertIn("4 leaking call sites", self.tool("--patch").stdout)
         # returned floats arrive (2, 3, 9, A), nothing is left behind, eax and the static function's result are kept
-        self.assertEqual(run(["./prog"], self.d).stdout, "6 1.5 3 | 0 7 | 10 | 41 | 8 1.5 | 6 1\n")
+        self.assertEqual(run(["./prog"], self.d).stdout, "6 1.5 3 | 0 0 7 | 10 | 41 | 8 1.5 | 6 1\n")
 
 
 class FollowTheResult(unittest.TestCase):
@@ -265,8 +290,8 @@ class FollowTheResult(unittest.TestCase):
         self.assertEqual(self.reaches((0, "call 100 <f>"), (5, "fld1"), (7, "jne 5 <g+0x5>"), (9, "ret")), "False")
 
     def test_result_used_up_by_arithmetic(self):
-        self.assertEqual(self.reaches((0, "call 100 <f>"), (5, "fld1"), (7, "faddp %st,%st(1)"), (9, "fmulp %st,%st(1)"),
-                                      (11, "fld1"), (13, "ret")), "False")
+        self.assertEqual(self.reaches((0, "call 100 <f>"), (5, "fcomps 0x8049000"), (11, "ret")), "False")
+        self.assertEqual(self.reaches((0, "call 100 <f>"), (5, "fld1"), (7, "fcompp"), (9, "ret")), "False")
 
 
 if __name__ == "__main__":
