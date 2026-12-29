@@ -29,6 +29,7 @@ a float in s0, e.g. returns-this functions whose __impl lost the float)."""
 import re, subprocess, sys, collections, struct
 
 POP = ('fstp', 'fistp', 'fisttp', 'ffreep', 'fxch', 'fucomip', 'fcomip')
+ARITH_POP = ('faddp', 'fmulp', 'fsubp', 'fsubrp', 'fdivp', 'fdivrp', 'fcomp', 'fucomp', 'fyl2x', 'fpatan')
 
 
 FLOATS = ('float', 'f32', 'double')
@@ -83,9 +84,10 @@ def reaches_ret(ins, i):
                 break
             if op.startswith(('call', 'fxch')): break
             if op.startswith(('fld', 'fild')) and not op.startswith(('fldcw', 'fldenv')): depth += 1
-            elif op.startswith(POP):
-                depth -= 1
-                if not depth: break
+            elif op.startswith(POP + ARITH_POP):
+                depth -= 2 if op in ('fcompp', 'fucompp') else 1
+                if depth <= 0: break
+            if depth > 8: break     # the x87 has eight registers: not a path the program takes (and the walk has to end)
             if op.startswith('j'):
                 m = re.match(r'^([0-9a-f]+)\b', arg)
                 t = at.get(int(m.group(1), 16)) if m else None
@@ -142,19 +144,9 @@ def analyse(binary):
                 # fldcw / fldenv load control state, not a value (native/runtime/x87guard.c)
                 if op2.startswith(('fld', 'fild')) and not op2.startswith(('fldcw', 'fldenv')): return True
         return False
-    # declared return types from the linked sources: a function defined with a non-float return
-    # never returns a float, even when its last call before `ret` is to a float-returning
-    # function (matched sources that declare that callee void: 0048B5D4 / 004D7F70 -> 00115154,
-    # the result was left on the x87 stack, boot stop 95b)
-    declared_float, declared_nonfloat = declared_returns()
-    declared_float &= set(funcs)
-    rets_float = set(declared_float)
-    while True:
-        new = declared_float | {f for f, ins in funcs.items() if f not in declared_nonfloat and returns_float(ins, rets_float)}
-        if new == rets_float: break
-        rets_float = new
-    # whose result some caller stores or compares: a float function whatever its source calls it (matched C++ sources
-    # define some as f_XXXXXXXX)
+    # whose result some caller stores or compares: float functions whatever their sources call them (matched C++ sources
+    # define some as f_XXXXXXXX), if they have a float to return: one of a known float function that reaches a ret counts,
+    # whatever the other returns come from (`c ? func_X(a) : cosf(a)`)
     used = set()
     for ins in funcs.values():
         for i, (_, op, arg) in enumerate(ins):
@@ -165,6 +157,23 @@ def analyse(binary):
                 if op2.startswith(POP):
                     if arg2 != '%st(0)': used.add(m.group(1))
                     break
+    def hands_on(ins, known):
+        for i, (_, op, arg) in enumerate(ins):
+            m = re.match(r'^[0-9a-f]+ <([^>+]+)>$', arg) if op.startswith('call') else None
+            if m and m.group(1) in known and reaches_ret(ins, i): return True
+        return False
+    # declared return types from the linked sources: a function defined with a non-float return
+    # never returns a float, even when its last call before `ret` is to a float-returning
+    # function (matched sources that declare that callee void: 0048B5D4 / 004D7F70 -> 00115154,
+    # the result was left on the x87 stack, boot stop 95b)
+    declared_float, declared_nonfloat = declared_returns()
+    declared_float &= set(funcs)
+    rets_float = set(declared_float)
+    while True:
+        new = declared_float | {f for f, ins in funcs.items() if f not in declared_nonfloat and
+                                (returns_float(ins, rets_float) or f in used and hands_on(ins, rets_float))}
+        if new == rets_float: break
+        rets_float = new
     returned = declared_float | (rets_float & used)
     leak, under = [], []
     for f, ins in funcs.items():

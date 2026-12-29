@@ -142,6 +142,18 @@ FUNC func_00000009              # float, but no source names it so (matched C++ 
 2:  addl $12, %esp
     ret
 END func_00000009
+FUNC func_0000000A              # float, named by no source either; its other return is one of a function the tool does not know
+    subl $12, %esp
+    movl 20(%esp), %eax
+    movl %eax, (%esp)
+    cmpl $0, 16(%esp)
+    je 1f
+    call func_00000001
+    jmp 2f
+1:  call cosf
+2:  addl $12, %esp
+    ret
+END func_0000000A
     .section .rodata
 half3: .float 1.5
     .section .note.GNU-stack,"",@progbits
@@ -149,7 +161,7 @@ half3: .float 1.5
 MAIN = r"""
 #include <stdint.h>
 #include <stdio.h>
-float func_00000001(float), func_00000002(int, float), func_00000003(void), func_00000009(int, float);
+float func_00000001(float), func_00000002(int, float), func_00000003(void), func_00000009(int, float), func_0000000A(int, float);
 void func_00000004(void), func_00000007(int), func_00000008(void);
 int func_00000006(void);
 float seen;
@@ -165,7 +177,8 @@ int main(void)
     float a = func_00000002(1, 3), b = func_00000002(0, 3), c = func_00000003();
     int left = 0, six = 0;
     for (int i = 0; i < 3; i++) { func_00000004(); six = func_00000006(); func_00000007(1); func_00000007(0); func_00000008(); left += depth(); }
-    printf("%g %g %g | %d %d | %g | %g | %g %g\n", a, b, c, left, six, func_00000001(5), seen, func_00000009(1, 4), func_00000009(0, 4));
+    printf("%g %g %g | %d %d | %g | %g | %g %g | %g %g\n", a, b, c, left, six, func_00000001(5), seen, func_00000009(1, 4), func_00000009(0, 4),
+           func_0000000A(1, 3), func_0000000A(0, 0));
     return 0;
 }
 """
@@ -205,7 +218,7 @@ class X87Check(unittest.TestCase):
 
     @classmethod
     def link(cls, *more):
-        return run(["clang", "-m32", "-O1", "-msse2", "-mfpmath=sse", "-no-pie", "-fno-pic", "-o", "prog", "main.c", "f.s", *more],
+        return run(["clang", "-m32", "-O1", "-msse2", "-mfpmath=sse", "-no-pie", "-fno-pic", "-o", "prog", "main.c", "f.s", *more, "-lm"],
                    cls.d, cls.env)
 
     def tool(self, *args):
@@ -227,8 +240,33 @@ class X87Check(unittest.TestCase):
         r = self.link("pop.s")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("3 leaking call sites", self.tool("--patch").stdout)
-        # returned floats arrive (2, 3, 9), nothing is left behind, eax and the static function's result are kept
-        self.assertEqual(run(["./prog"], self.d).stdout, "6 1.5 3 | 0 7 | 10 | 41 | 8 1.5\n")
+        # returned floats arrive (2, 3, 9, A), nothing is left behind, eax and the static function's result are kept
+        self.assertEqual(run(["./prog"], self.d).stdout, "6 1.5 3 | 0 7 | 10 | 41 | 8 1.5 | 6 1\n")
+
+
+class FollowTheResult(unittest.TestCase):
+    """reaches_ret(): is a call's result still on the x87 stack at a ret? In a process of its own: it must end."""
+
+    def reaches(self, *ins):
+        code = ("import importlib.util as u; s = u.spec_from_file_location('x', %r); x = u.module_from_spec(s); "
+                "s.loader.exec_module(x); print(x.reaches_ret(%r, 0))" % (TOOL, [(a, *t.partition(" ")[::2]) for a, t in ins]))
+        try:
+            r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=20)
+        except subprocess.TimeoutExpired:
+            self.fail("reaches_ret() does not end")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def test_loop_that_keeps_the_depth(self):
+        self.assertEqual(self.reaches((0, "call 100 <f>"), (5, "mov $0x3,%ecx"), (10, "fld1"), (12, "faddp %st,%st(1)"),
+                                      (14, "dec %ecx"), (15, "jne a <g+0xa>"), (17, "ret")), "True")
+
+    def test_loop_that_does_not(self):
+        self.assertEqual(self.reaches((0, "call 100 <f>"), (5, "fld1"), (7, "jne 5 <g+0x5>"), (9, "ret")), "False")
+
+    def test_result_used_up_by_arithmetic(self):
+        self.assertEqual(self.reaches((0, "call 100 <f>"), (5, "fld1"), (7, "faddp %st,%st(1)"), (9, "fmulp %st,%st(1)"),
+                                      (11, "fld1"), (13, "ret")), "False")
 
 
 if __name__ == "__main__":

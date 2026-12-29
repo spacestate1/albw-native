@@ -137,10 +137,11 @@ static void yuga(void) {
     npc = mem(); U(to, 0) = scene; DAT_0050e58c = to; DAT_0050eeb8 = DAT_0050eebc = to;
     for (int i = 0; i < 3; i++) {
         frame = -1; nframe = nboss = 0;
+        U(npc, 0xA10) = 9;                                                    /* its state: 0050E4E8 sets it in the first case only */
         if (i < 2) { S(npc, 0x2E) = (int16_t)(i + 1); func_0050E4E8(npc); }
         else { U(npc, 0xA10) = 3; func_0050ECC8(npc, 0, 0, 0); }
         CHECK(nframe == 1 && nboss == 1 && frame == 41.5f);
-        CHECK(U(npc, 0xA10) == 4);
+        CHECK(U(npc, 0xA10) == (i == 1 ? 9 : 4));
     }
 }
 

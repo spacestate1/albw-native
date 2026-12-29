@@ -15,7 +15,8 @@
  *   [sp, #4]), clear it in the vector, normalise that and spread the saved value over the flight: vdiv s2, s17, s0. The
  *   texts divided the cleared one: the bee flew level. Its state 10 (004C97C0) has the same code and a right text:
  *   004CB050 (EU 004CB028) at an enemy; 004CB360 (EU 004CB338) and 004CB7E4 (EU 004CB7BC) at Link
- * Confidence: high (instruction-level; same calls and same memory as the EU code on random input, run in an emulator). */
+ * Confidence: high (instruction-level). Same memory and same calls as the EU code on random input, run in an emulator, but
+ * the attacks at Link ask for his position once (00520FC0, a plain getter), the ARM three times. */
 #include "ghidra_types.h"
 #include "gptr.h"
 
