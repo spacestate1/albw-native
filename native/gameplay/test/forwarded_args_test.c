@@ -3,9 +3,10 @@
  *   of state is allowed, vtable +0x13C, is asked with (this, state, force); r1 and r2 are the caller's own (EU 003B1990 ..)
  *   002B193C (EU 002B1918), an enemy is launched by the final blow: its virtual +0x68 takes (enemy, id, direction, frames*),
  *   returns a factor in s0 and may change the frames (EU 002B1970, 002B1988, 002B1994)
- * On x86-64 the old texts of the first group are right all the same: what the caller passed is still in its registers, as on the
- * ARM. Expected values from the EU disassembly. poison() (poison.h) makes a missing argument a known wrong value. On -m64 the texts
- * go through tools/ptr32.py --native, as tools/link64.sh does it, and run on a stack below 4 GiB. */
+ * On x86-64 the old texts of the first group ask with the right values all the same (what the caller passed is still in its
+ * registers, as on the ARM); 003B7F94 fails there too, for the new state it did not give to the handler. Expected values from
+ * the EU disassembly. poison() (poison.h) makes a missing argument a known wrong value. On -m64 the texts go through
+ * tools/ptr32.py --native, as tools/link64.sh does it, and run on a stack below 4 GiB. */
 #include <math.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -70,7 +71,7 @@ static float s012[3];
 float *albw_s012_get(void) { return s012; }
 static float answer(uint32_t e, int id, uint32_t d, uint32_t *frames) {
     enemy = e; id_ = id; dir = d; nvt++;
-    if (w(frames) == POISON) { CHECK(!"the pointer to the frames is missing"); return factor; }
+    if ((uintptr_t)frames - (uintptr_t)__builtin_frame_address(0) >= 0x400) { CHECK(!"the pointer to the frames is missing"); return factor; }
     frames_in = *frames; if (frames_out != ~0u) *frames = frames_out;
     return factor;
 }

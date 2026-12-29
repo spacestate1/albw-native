@@ -1,7 +1,7 @@
 /* Checks for the last nine indirect calls that had lost an argument in the converted texts (BOOT_LOG 243, listed in 228):
  * the called function has to get what the ARM code passes it.
  *   004762C4 (EU 0047629C) the label of a floor's button on the dungeon map: (pane, text, 0), issue #75
- *   003B1740, 003B2718, 003B8C28, 003B99B8, enemies choosing their next state: (this, state, 1)
+ *   003B1740, 003B2718, 003B8C28, 003B99B8, states of Shadow Link that choose the next one: (this, state, 1)
  *   00490CD0, sead's print formatter: (stream, text, length)
  *   0055DA84, 0055DB00, queued starts of an animation: (object, animation, frames of the transition)
  *   0040A588, the sound editor's file hook: (hook, label, "wsd", type, 0)

@@ -45,6 +45,12 @@ void func_00000001(float x) {
  */
 // nor in a line that goes on \\
 void func_00000005(void) {
+const char *link = R"("http://example")"; /* a raw string (C++) ends where it says
+void func_00000002(int which, float x) {
+ */
+const char *text = u8R"x(what it holds is no definition: ")
+void func_00000003(void) {
+)x";
 """
 DECOMP = """
 void func_00000003(void)
