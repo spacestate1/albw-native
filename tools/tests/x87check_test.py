@@ -40,6 +40,11 @@ void albw_example(int which)
 /* no definition, only words about one, as made by
 void func_00000002(int which, float x) {
  */
+/*/ nor here: this sign opens a comment, it does not close one
+void func_00000001(float x) {
+ */
+// nor in a line that goes on \\
+void func_00000005(void) {
 """
 DECOMP = """
 void func_00000003(void)

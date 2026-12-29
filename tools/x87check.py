@@ -53,18 +53,16 @@ def declared_returns(report='build/decomp/report.json'):
 
     token = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*.*?(?:\*/|\Z)', re.S)
 
-    def in_comment(t, p):
-        """is t[p] a word in a /* */ comment? The signs in a string or a // line start none"""
-        if t.rfind('/*', 0, p) <= t.rfind('*/', 0, p): return False     # (nearly always)
-        return any(m.start() < p < m.end() and m.group(0).startswith('/*') for m in token.finditer(t))
-
     def kinds(files, names):
         out = {}
         for f in files:
             try: t = open(f, errors='replace').read()
             except OSError: continue
+            t = t.replace('\\\n', '')      # a line that ends in a backslash goes on in the next
+            words_only = None               # the comments; read once a file has a match (a sign in a string is none)
             for m in rx.finditer(t):
-                if in_comment(t, m.start(1)): continue
+                if words_only is None: words_only = [c.span() for c in token.finditer(t) if c.group(0).startswith('/*')] if '/*' in t else []
+                if any(a < m.start(1) < b for a, b in words_only): continue
                 words = m.group(1).split()
                 ret = words[-1] if words else ''
                 if 'static' in words or ret in KEYWORDS or m.group(2) in KEYWORDS or not names(m.group(2)): continue
