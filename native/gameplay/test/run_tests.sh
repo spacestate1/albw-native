@@ -56,6 +56,8 @@ run argorder -Idecomp/include $G/test/argorder_test.c native/compilefix/func_002
 run selfret161 $G/test/selfret161_test.c native/compilefix/func_00161178.c
 run sandrod -Idecomp/include $G/test/sandrod_test.c native/compilefix/func_001488B8.c
 run narrow_result -Idecomp/include $G/test/narrow_result_test.c native/compilefix/narrow_results.c
+P32=1 run lost_value -Idecomp/include $G/test/lost_value_test.c native/compilefix/lost_values.c native/compilefix/func_002500F4.c \
+    $G/func_00115C54.c $G/func_00115C70.c $G/func_00115D70.c $G/func_00115DC8.c
 P32=1 run rtclear -Idecomp/include $G/test/rtclear_test.c native/game/func_002FF4C0.c
 P32=1 run indirect_args -Idecomp/include $G/test/indirect_args_test.c native/compilefix/func_003103B4.c \
     native/robust/func_00625804.c native/robust/func_0060BC9C.c native/robust/func_0063A680.c

@@ -1836,6 +1836,12 @@ suite_gameplay() {
     python3 tools/ptr32.py --native native/game/func_002FF4C0.c "$P/func_002FF4C0.c" || return 1
     run_gp64 rtclear -Idecomp/include -include native/include/gptr.h -Inative/game "$G/test/rtclear_test.c" \
         "$P/func_002FF4C0.c" || return 1
+    for f in lost_values func_002500F4; do
+        python3 tools/ptr32.py --native native/compilefix/$f.c "$P/$f.c" || return 1
+    done
+    run_gp64 lost_value -Idecomp/include -include native/include/gptr.h -Inative/compilefix "$G/test/lost_value_test.c" \
+        "$P/lost_values.c" "$P/func_002500F4.c" "$G/func_00115C54.c" "$G/func_00115C70.c" "$G/func_00115D70.c" \
+        "$G/func_00115DC8.c" || return 1
 }
 
 # --- 9. native/hot tests ---
