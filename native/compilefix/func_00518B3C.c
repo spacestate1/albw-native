@@ -7,7 +7,7 @@
 extern int func_0014A354(int param_1,int param_2);
 extern int func_0049F7B8(void *self,void *cls,uint32_t param);
 extern int func_0049F8F0(int param_1,int param_2);
-extern int func_00688770(int *param_1);
+extern undefined4 func_00688770(int *param_1);
 extern int data_00712450;
 extern byte ro_00694802[];
 

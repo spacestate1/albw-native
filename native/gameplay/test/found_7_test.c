@@ -32,7 +32,7 @@ int func_00518B3C(uint32_t self, uint32_t place, int fade);
 uint32_t data_00712450; uint8_t ro_00694802[8] = {3, 1, 4, 1, 5, 9, 2, 6};
 static uint32_t asker, task, root, wanted_task; static int answer, nask, fade_;
 void func_006881E4(void) { CHECK(!"called"); }
-int func_00688770(int *a) { (void)a; CHECK(!"called"); return 0; }
+uint32_t func_00688770(int *a) { (void)a; CHECK(!"called"); return 0; }
 int func_0014A354(uint32_t m, uint32_t kind) { CHECK(m == 0x4321 && kind == ro_00694802[fade_]); poison(); return 0x7000 + (int)kind; }
 int func_0049F7B8(void *request, void *cls, uint32_t param) {
     CHECK(*(uint8_t *)cls == 2 && ((uint32_t *)cls)[1] == wanted_task && param == 0);

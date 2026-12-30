@@ -1,9 +1,10 @@
 /* compilefix: USA 0032465C (EU 00324638), is this a "YB" file (version 1) whose parts lie in order? 003C7A20 asks before it takes
- * the root of the file (+0xC); on 0 it takes none. The last number of the list of keys (its length: counted from the list, not from
- * the file) must not be more than the place of the list of strings (+8) nor than that of the root; the list of strings comes at or
- * before the root.
- * The game compares that number with the root also when the file has no list of strings: EU 3246D8 cmp r4, #0 ; 3246DC cmpne r7,
- * r4 ; 3246E0 bhi ; 3246E4 cmp r7, r1 ; 3246E8 bhi. The text left both comparisons out then (BOOT_LOG 250). The text is the converted one but for that. */
+ * the root of the file (+0xC); on 0 it takes none. The last number of the list of keys (+4; its length, counted from the list, not
+ * from the file) must not be more than the place of the list of strings (+8) nor than that of the root, and the last number of the
+ * list of strings not more than the place of the root (EU 3246F4).
+ * The game compares the keys' number with the root also when the file has no list of strings: EU 3246D8 cmp r4, #0 ; 3246DC cmpne
+ * r7, r4 ; 3246E0 bhi ; 3246E4 cmp r7, r1 ; 3246E8 bhi. The text left both comparisons out then (BOOT_LOG 250). The text is the
+ * converted one but for that. */
 #include "ghidra_types.h"
 
 extern int func_0032473C(uint *param_1);
