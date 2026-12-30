@@ -114,7 +114,7 @@ found() {   # name of the test, addresses of the functions it runs (corrected te
     for a in "$@"; do
         for d in compilefix game gameplay; do [ -f native/$d/func_$a.c ] && { s+=("native/$d/func_$a.c"); break; }; done
     done
-    P32=1 run "$name" -DALBW_V4 -fno-strict-aliasing "${TEXT[@]}" "$G/test/${name}_test.c" "${s[@]}"
+    P32=1 run "$name" -DALBW_V4 -fno-strict-aliasing -fstack-protector-strong "${TEXT[@]}" "$G/test/${name}_test.c" "${s[@]}"
 }
 MATH="00115C54 00115C70 00115D70"
 found found_1 002048A0 0011F468 00113F2C 00135A6C 001D2078 0020045C 00202014 0020CC0C 00215694 00227894 $MATH

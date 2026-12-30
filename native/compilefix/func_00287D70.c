@@ -1,6 +1,6 @@
 /* compilefix: USA 00287D70 (EU 00287D98), a bottle that hops (SE_MagicBottle_BOUND): the height of the hops from a clock of
- * three words (+0x500 now, +0x504 end, +0x508 step), a sound for each time it comes down. The game compares the bits of the
- * clock's part with 0.8 with a sign: EU 287E38 vmov ; 287E40 cmp ; 287E44 bge. The text's 0.8 has no sign, so -0.0 and all
+ * three words (+0x500 now, +0x504 end, +0x508 step), and a sound when it comes down before 0.8 of the time is over (EU 287E38..
+ * 287E60). The game compares the bits of the clock's part with 0.8 with a sign: EU 287E38 vmov ; 287E40 cmp ; 287E44 bge. The text's 0.8 has no sign, so -0.0 and all
  * below it were above (BOOT_LOG 250). The text is the converted one but for the (int). */
 #include "ghidra_types.h"
 

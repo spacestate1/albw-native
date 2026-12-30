@@ -86,7 +86,7 @@ uint func_00269640(int *param_1,uint param_2,int param_3)
       pfVar3 = (float *)func_00520FC0();
       fVar2 = ALBW_AS_F32((int)*(char *)(DAT_00269950 + (int)param_1));
       if (((int)ALBW_AS_U32(fVar2) != 8 && (int)ALBW_AS_U32(fVar2) != 14) &&
-         (fVar2 = *(float *)(*DAT_00269954 + 0x44), fVar2 == 0.0)) {
+         (fVar2 = *(float *)(*DAT_00269954 + 0x44), (int)ALBW_AS_U32(fVar2) == 0)) {   /* EU 269824 cmp r0, #0 */
         fVar4 = *(float *)(DAT_00269958 + 100);
         func_00115C70(local_34,pfVar3,(float *)(param_1 + 0xf4));
         objStack_40[0] = (uint)ALBW_AS_U32(local_34[0]);

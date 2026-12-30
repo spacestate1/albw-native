@@ -3,8 +3,8 @@
  * gets in r1.
  * EU 48A874 blx r1 ; 48A884 vmul s21, s0, s2 (height * scale) and 48A968 ldrh r1 ; 48A914 blx r2 ; 48A928 vmul s0, s0, s2
  * (width * scale).
- * The text dropped both results and the character: every height and the first width were 1, the next width the last one times the
- * scale (BOOT_LOG 250). */
+ * The text dropped both results and the character: every height was 1, and every width what the variable happened to hold, times
+ * the scale (BOOT_LOG 250). */
 #include "ghidra_types.h"
 
 extern int func_001157FC(float *param_1,float *param_2,float *param_3);

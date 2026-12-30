@@ -399,7 +399,7 @@ LAB_0067114c:
       iVar4 = local_d4;
     }
     fVar10 = func_00554804(param_1,(uint)(bVar11 && iVar4 != 0),param_3,fVar13);
-    uVar5 = (uint)(int)fVar10;
+    uVar5 = VectorFloatToSigned(fVar10,3);
     *(uint *)(param_1 + 0xc) = uVar5;
     if (ALBW_AS_U32(local_254) == 0) {
       bVar11 = local_a4 == *(uint *)(param_1 + 8);
@@ -490,9 +490,9 @@ LAB_006713cc:
           *ppfVar9 = (float *)ALBW_PTR_BITS((ALBW_AS_F32(*ppfVar9) + local_220 * fVar12));
           afStack_1c0[iVar4 * 3] = afStack_1c0[iVar4 * 3] + local_1e4 * fVar12;
           fVar12 = func_00554804(param_1,1,param_3,fVar12);
-          func_004D7FBC(local_170 + iVar4 * 3,(float *)ppfVar9,*(uint *)(param_1 + 8),(int)fVar12,
+          func_004D7FBC(local_170 + iVar4 * 3,(float *)ppfVar9,*(uint *)(param_1 + 8),VectorFloatToSigned(fVar12,3),
                         local_250);
-          func_004D7FBC(local_1e0 + iVar4 * 3,(float *)ppfVar9,(uint)ALBW_AS_U32(local_234),(int)fVar12,local_250
+          func_004D7FBC(local_1e0 + iVar4 * 3,(float *)ppfVar9,(uint)ALBW_AS_U32(local_234),VectorFloatToSigned(fVar12,3),local_250
                        );
         }
         iVar4 = iVar4 + 1;

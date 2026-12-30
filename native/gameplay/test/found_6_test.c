@@ -71,12 +71,12 @@ float DAT_0066fd40 = 0.1f, DAT_0066fd48 = 11930465, DAT_0066fd4c = 0, DAT_0066fd
       DAT_0066fd68 = 0.09f, DAT_0066fd70 = -0.95f, DAT_00670124 = -0.9f, DAT_00670128 = 0.3f, DAT_0067012c = 1.04f, DAT_00670130 = 0.999f, DAT_00670134 = -1,
       DAT_00670c40 = 10, DAT_00670c44 = 5.5f, DAT_00670c48 = 6.5f, DAT_00670c50 = 0.8f, DAT_00670c54 = 1.6f, DAT_00670c58 = 4, DAT_00670c5c = 2, DAT_00670c64 = 0.15f;
 uint32_t DAT_0066fd64 = 0x3C23D70A, DAT_0066fd6c = 0x3DCCCCCD, DAT_00670c34 = 0xFFFF, DAT_00670c4c = 0x40D00000;
-static uint32_t cam; static int nprobe, blocked;
+static uint32_t cam, heading_; static int nprobe, blocked;
 int func_00556EAC(uint32_t a, uint32_t b) { (void)a; CHECK(b == 0x62); poison(); return 0; }
 int func_004ED868(void) { poison(); return 0; }
 float func_00554804(uint32_t c, uint32_t moved, uint32_t wall, float step) { CHECK(c == cam && !moved && !wall && step == 0); return (float)(int32_t)U(c, 0xC); }
 float func_004D7FBC(uint32_t out, uint32_t from, uint32_t tilt, uint32_t heading, float len) {      /* (which tilt it tries: kept in the result) */
-    (void)from; (void)len; F(out, 0) = (float)(int32_t)tilt; F(out, 4) = 0; F(out, 8) = (float)(int32_t)heading; poison(); return 0;
+    CHECK(heading == heading_); (void)from; (void)len; F(out, 0) = (float)(int32_t)tilt; F(out, 4) = 0; F(out, 8) = (float)(int32_t)heading; poison(); return 0;
 }
 float func_0034EE0C(uint32_t c, uint32_t out, uint32_t a, uint32_t b, uint32_t at) { CHECK(c == cam && a && b && at); F(out, 0) = F(out, 4) = F(out, 8) = 0; poison(); return 3; }
 int func_004AACA0(uint32_t mgr, uint32_t q, uint32_t mask, uint32_t a) { CHECK(mgr == 0x55 && q && mask == 0xFF && a == 0); poison(); return 0; }
@@ -91,9 +91,10 @@ static void camera(void) {
     static const uint32_t TILT[] = {0x10000000, 0x00200000, 0, 0xFFFFFFFF, 0xFFC00000, 0xFF900000, 0xFF000000, 0xF0000000};
     uint32_t view = mem(), limits = mem(); DAT_0066fd3c = word(0x44); DAT_0066fd44 = limits; DAT_0066fd50 = mem(); DAT_00670c38 = word(0x55); DAT_00670c3c = word(0x00800000); DAT_00670c60 = mem();
     for (unsigned i = 0; i < 2 * sizeof TILT / sizeof *TILT; i++) {
-        blocked = i & 1; nprobe = 0; cam = mem(); U(cam, 8) = TILT[i / 2]; U(cam, 0xC) = 0x40000000; U(limits, 0x10) = TILT[i / 2]; poison();
+        heading_ = i & 2 ? 0x7FFFFFFF : 0x40000000;                               /* (as a float the first is 2^31: EU 66FF78 vcvt stops below it) */
+        blocked = i & 1; nprobe = 0; cam = mem(); U(cam, 8) = TILT[i / 2]; U(cam, 0xC) = heading_; U(limits, 0x10) = TILT[i / 2]; poison();
         uint32_t r = func_0066FA50(cam, view, 0, 1, 4);                           /* only a test, no wall, distance 4 */
-        CHECK(U(cam, 8) == TILT[i / 2] && U(cam, 0xC) == 0x40000000);             /* EU 670620, 670624: blocked at the tilt it began with, that is all */
+        CHECK(U(cam, 8) == TILT[i / 2] && U(cam, 0xC) == heading_);             /* EU 670620, 670624: blocked at the tilt it began with, that is all */
         CHECK(nprobe == 1 && r == (uint32_t)blocked);                             /* free: EU 670704 answers 0; blocked: 1 */
     }
 }

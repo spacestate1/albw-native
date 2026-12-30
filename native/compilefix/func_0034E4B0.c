@@ -3,9 +3,10 @@
  * 0058E2B8(&sp[0xC]); the ARM code stores (angle - side) to sp+0xC first (EU 0034E58C..90), Ghidra
  * lost that store, so the test read a stale stack word and the camera could take the far side of
  * the wall (a ~180-degree swing at wall ends: slot 1, 160be). Confidence: high (EU code bytes).
- * Second correction (BOOT_LOG 250): when something blocks the view, the camera's target comes nearer to Link in 8
- * steps. Two copies of a vector to the stack, which are scaled and added there, were lost as well (EU 34EC90, 34EC94,
- * 34ECA4 and 34ECF8..34ED00): the target jumped to Link at once. */
+ * Second correction (BOOT_LOG 250): when Link is too far from the middle of the picture (00588CFC projects his place), the
+ * camera's target comes nearer to him, by as many eighths as +0x17C says (it goes up to 8, one each frame). Two copies of a
+ * vector to the stack, which are scaled and added there, were lost as well (EU 34EC90, 34EC94, 34ECA4 and 34ECF8..34ED00):
+ * the target jumped to Link at once. */
 #include "ghidra_types.h"
 
 extern int func_00115C54(float *param_1,float *param_2,float *param_3);

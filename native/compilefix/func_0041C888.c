@@ -4,7 +4,9 @@
  * this function as well; the converted text therefore names the game's address. But 0041C81C ships from a matched source, whose
  * list is a variable of its own: everybody entered himself there (0041C870, 0041C880, 0041BF88 ...), and this function went
  * through another list that was always empty. Nobody was told, and what still played went on reading memory that had been given
- * to something else. The list is asked for now; that way it also is the one in save states of older versions (BOOT_LOG 250). */
+ * to something else. The list is asked for now; that way it also is the one in save states of older versions (BOOT_LOG 250).
+ * (The links are 4 bytes, as the game has them. The development build for x86-64, tools/link64.sh, compiles the matched source
+ * with 8-byte pointers, like every one that has no Ghidra version: decomp/README.md, "64-bit layout".) */
 #include "ghidra_types.h"
 
 extern int func_0041C81C(void);

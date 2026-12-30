@@ -78,6 +78,12 @@ def native_calls(obj, func):
     return [n for _, n in sorted(calls)]
 
 
+# Names that the comparison below gets wrong, with what the game's code does there:
+#   _Z6kern23j (00104944): the third call of our object is a system call in place in the game (EU 10496C svc #0x23, close a handle),
+#   so the lists of calls are out of step from there on, and as long as each other all the same: it came out as the next call, 0010C160.
+FIXED = {"_Z6kern23j": "func_00115ED4"}
+
+
 def main():
     code = open(os.path.join(DECOMP, "rom", "eu_code.bin"), "rb").read()
     emap = json.load(open(os.path.join(DECOMP, "shared", "eu_usa_map.json")))
@@ -135,6 +141,7 @@ def main():
                if len(c) == 1 and sum(c.values()) >= refs.get(n, 0)}
     aliases.update({n: "func_" + named_address(n) for n in unresolved
                     if named_address(n) in emap and not re.fullmatch(r"func_[0-9A-F]{8}", n)})
+    aliases.update({n: f for n, f in FIXED.items() if n in unresolved})
     conflicts = sum(1 for c in votes.values() if len(c) > 1)
     path = os.path.join(ROOT, "native", "symbol_aliases.txt")
     with open(path, "w") as fh:

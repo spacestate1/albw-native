@@ -3,7 +3,7 @@
  * EU 49BDD8 mov r0, sp ; 49BDDC bl ; 49BDEC ldr r0, [sp] ; 49BDF4 str r0, [r4, #0x74].
  * In the text the same stack word still held the argument of the call before (+0x54 + +0x80, the top of the thread's stack), and
  * that went into +0x74, also over the right number that the new thread had written there itself (EU 49BBE0) (BOOT_LOG 250).
- * 0049BD4C is the same function from its fifth instruction on; its text has the result. */
+ * 0049BD4C is the same function from its fourth instruction on; its text has the result. */
 #include "ghidra_types.h"
 
 extern int func_00104248(undefined4 *param_1,int *param_2,undefined4 param_3,undefined4 param_4,int param_5 ,uint param_6,undefined4 param_7,int param_8);

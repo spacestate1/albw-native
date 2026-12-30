@@ -1,6 +1,7 @@
 /* Checks for corrections of BOOT_LOG 250 (converted texts beside the game's code), expected values from the EU disassembly:
- *   0032465C is a "YB" file whole? The keys end at or before the strings and at or before the root, the strings at or before the
- *            root (EU 3246D8..3246F8); keys and root are compared also in a file that has no strings, which the text left out.
+ *   0032465C is a "YB" file whole? The length of the keys is not more than the place of the strings nor than that of the root, the
+ *            strings come at or before the root (EU 3246D8..3246F8); keys and root are compared also in a file that has no strings,
+ *            which the text left out.
  *   004C5F84 a message for a full box: the oldest one there leaves. Its time (+0x60, three words) goes through a second local to
  *            003D3554 (EU 4C6130..4C6154); the text had lost the copy.
  * poison() (poison.h) makes a lost store a known wrong value. On -m64 the texts go through tools/ptr32.py --native, as

@@ -1,6 +1,6 @@
 /* compilefix: USA 002048A0 (EU 002048A0): what a blow does to a buzz blob (EnemyBuzzBlob). It gives current (+0x22 behind
  * +0x420 is 6): a blow of kind 5 or 8 takes hearts from Link (EU 204930..20493C 00291E20), the blob goes to its state 5 and
- * the blow itself does nothing (0).
+ * the blow itself does nothing (0). A blow of kind 5 with 4 at +0x28 is an ordinary one all the same (EU 20491C..204924).
  * Not so while the byte +4 behind +0x510 is 5 to 9: EU 2048EC sub r1, r1, #5 ; 2048F0 cmp r1, #4 ; 2048F4 bls, without a
  * sign.
  * In the text `*(byte *)(..) - 5 < 5` is a comparison of int: 0 to 4 passed it as well, so the blob gave no current in its

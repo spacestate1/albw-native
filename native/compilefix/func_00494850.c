@@ -137,7 +137,7 @@ void func_00494850(int *param_1)
                  *(float *)(*(int *)(param_1[8] + 0x2c) + 4)) * ALBW_AS_F32(((ulonglong)uVar15 >> 0x20)) -
                  fVar16;
       local_50 = fVar16;
-      ((int (*)(int *,float *,float *,float,float))*(code **)(*(int *)param_1[0xd] + 0x24))
+      ((void (*)(int *,float *,float *,float,float))*(code **)(*(int *)param_1[0xd] + 0x24))
                 ((int *)param_1[0xd],&local_5c,&local_50,first,last);
     }
     fVar16 = ALBW_AS_F32(uVar13);

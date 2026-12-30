@@ -1,8 +1,8 @@
 /* compilefix: USA 00227894 (EU 00227894): EnemyTogegoma, the spinning top, leans while it turns: the angle +0x6C8 goes on by
  * strength * (speed * 40 * 11930464) in every frame (EU 2279A0 vmul s1, s4, s3 ; 2279AC vmul s0, s0, s1).
  * Ghidra leaves the brackets out and C begins on the left: the last bits differed (BOOT_LOG 250).
- * The text is the converted one with the brackets, also those of the cosine, table + slope * (rest * 2^-24) (EU 227A34 vmul ;
- * 227A38 vmla); there they change nothing. */
+ * The text is the converted one with the brackets, also those of the sine, table + slope * (rest * 2^-24) (EU 227A34 vmul ;
+ * 227A38 vmla); there they change nothing. vcvt.s32.f32 (2279B0) stops at 7FFFFFFF where a cast on the PC gives 80000000. */
 #include "ghidra_types.h"
 
 extern int func_00115C54(float *param_1,float *param_2,float *param_3);
@@ -111,7 +111,7 @@ LAB_00227954:
   fVar8 = *(float *)(param_1 + 0x6cc);
   fVar8 = fVar8 + (DAT_00227ac4 - fVar8) * DAT_00227ac8;
   *(float *)(param_1 + 0x6cc) = fVar8;
-  *(int *)(param_1 + 0x6c8) = (int)(fVar8 * (fVar12 * fVar4)) + *(int *)(param_1 + 0x6c8);
+  *(int *)(param_1 + 0x6c8) = (int)VectorFloatToSigned(fVar8 * (fVar12 * fVar4),3) + *(int *)(param_1 + 0x6c8);
 LAB_002279c0:
   fVar8 = DAT_00227acc;
   uVar6 = *(uint *)(param_1 + 0x6c8);

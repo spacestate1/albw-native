@@ -30,7 +30,7 @@ uint func_0056F588(int param_1,uint param_2)
   do {
     if (puVar2 == (ushort *)0x0) {
 LAB_0056f5c8:
-      return (uint)*(ushort *)(iVar3 + 8) | (uint)*(byte *)(iVar3 + 10) << 0x10;
+      return (uint)*(byte *)(iVar3 + 8) | (uint)*(byte *)(iVar3 + 9) << 8 | (uint)*(byte *)(iVar3 + 10) << 0x10;
     }
     bVar5 = uVar1 <= *puVar2;
     bVar4 = *puVar2 == uVar1;

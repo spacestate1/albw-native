@@ -1,6 +1,6 @@
-/* compilefix: USA 0024B360 (EU 0024B360): makes a small bird (ObjLittleBird). When it moves along a rail, the length of the rail's
- * last piece is kept as a float (EU 24B548 vsqrt.f32 ; 24B54C vstr [r7, #0x70]).
- * The word was an `undefined4` in the text, so C made a whole number of the root, and the piece was nearly 0 long as a float
+/* compilefix: USA 0024B360 (EU 0024B360): makes a small bird (ObjLittleBird). When it moves along a rail, the distance in the
+ * plane between the rail's first and last point is kept as a float (EU 24B548 vsqrt.f32 ; 24B54C vstr [r7, #0x70]).
+ * The word was an `undefined4` in the text, so C made a whole number of the root, and the distance was nearly 0 as a float
  * (BOOT_LOG 250). The text is the converted one but for that. */
 #include "ghidra_types.h"
 

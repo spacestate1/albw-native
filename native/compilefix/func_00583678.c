@@ -40,7 +40,7 @@ float func_00583678(int *param_1,int *param_2,undefined *param_3,float fparam_0)
         param_3 = (undefined *)param_1[2];
       }
       fVar7 = ALBW_AS_F32(((ulonglong)lVar8 >> 0x20));
-      if (sVar1 == 0 || param_3 <= pcVar4 + -*param_1) break;
+      if (sVar1 == 0 || (uint)(uintptr_t)param_3 <= (uint)((int)(uintptr_t)pcVar4 - *param_1)) break;   /* EU 583694 subs ; 5836A0 cmpne ; 5836A4 bhi */
       if (sVar1 == 10) {
         in_fpscr = in_fpscr & 0xfffffff | (uint)(ALBW_AS_F32(lVar8) <= fVar7) << 0x1d;
         if (!SUB41(in_fpscr >> 0x1d,0)) {

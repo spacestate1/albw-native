@@ -403,7 +403,7 @@ LAB_0066ff48:
         iVar5 = local_d4;
       }
       fVar18 = func_00554804(param_1,(uint)(bVar12 && iVar5 != 0),param_3,fparam_0_00);
-      uVar11 = (uint)(int)fVar18;
+      uVar11 = VectorFloatToSigned(fVar18,3);
       *(uint *)(param_1 + 0xc) = uVar11;
       if (bVar2) {
 LAB_0066ffa8:
@@ -496,9 +496,9 @@ LAB_006701d8:
             *pfVar10 = *pfVar10 + local_118 * fVar13;
             local_1a8[iVar5 * 3 + 2] = local_1a8[iVar5 * 3 + 2] + local_230 * fVar13;
             fVar13 = func_00554804(param_1,1,param_3,fVar13);
-            func_004D7FBC(local_130 + iVar5 * 3,pfVar10,*(uint *)(param_1 + 8),(int)fVar13,local_21c
+            func_004D7FBC(local_130 + iVar5 * 3,pfVar10,*(uint *)(param_1 + 8),VectorFloatToSigned(fVar13,3),local_21c
                          );
-            func_004D7FBC(local_190 + iVar5 * 3,pfVar10,local_220,(int)fVar13,local_21c);
+            func_004D7FBC(local_190 + iVar5 * 3,pfVar10,local_220,VectorFloatToSigned(fVar13,3),local_21c);
           }
           iVar5 = iVar5 + 1;
           if (1 < iVar5) {

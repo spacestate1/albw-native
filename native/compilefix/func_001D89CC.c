@@ -1,5 +1,6 @@
 /* compilefix: USA 001D89CC (EU 001D89CC), a scarecrow (ObjScarecrow) that leans after a blow: its two angles go towards strength *
- * (sine * 11930464) (EU 1D8A70 vmul ; 1D8A80 vmul, 1D8AA4 / 1D8AB4, 1D8AD4 / 1D8ADC, 1D8B08 / 1D8B18).
+ * (cosine * -11930464) (EU 1D8A70 vmul ; 1D8A80 vmul, 1D8AD4 / 1D8ADC) and strength * (sine * 11930464) (1D8AA4 / 1D8AB4,
+ * 1D8B08 / 1D8B18).
  * Ghidra leaves the brackets out and C begins on the left: a third of the angles were off by up to 64 units of 2^32 (BOOT_LOG
  * 250). The text is the converted one with the brackets. */
 #include "ghidra_types.h"

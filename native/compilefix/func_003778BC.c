@@ -1,6 +1,6 @@
 /* compilefix: USA 003778BC (EU 00377898), player item-rod action states 0x4C-0x52: spawn position restored (BOOT_LOG 160ae).
- * State 0x4F, the hook holds something: Link starts to pull once the stick has pointed away from it for ten frames, that is when
- * the stick times the direction to the thing is below -0.7. The game makes a unit vector of the direction first (EU 377BA0 vstr
+ * State 0x4F, the hook holds something: Link leans back while the stick times the direction to the thing is below -0.7, and pulls
+ * when a count of such frames has gone past ten (EU 377D10..377D60). The game makes a unit vector of the direction first (EU 377BA0 vstr
  * [sp] ; 377BB4 vstr [sp, #4] ; 377BB8 bl 00115C14 ; 377BBC, 377BC4 vldr). The text had lost the two stores and multiplied by the
  * whole distance: the farther away the thing, the less the stick had to point away (BOOT_LOG 250). */
 #include "ghidra_types.h"

@@ -1,7 +1,7 @@
 /* compilefix: USA 006920B0 (EU 00692088): the ARM runtime's float to unsigned 64-bit number (f2ulz), high word in r1.
  * The game shifts by registers (EU 6920A0 lsr r1, r3, r2 ; 6920A8 lsrhs ; 6920B0 lsllo): on ARM 32 and more places give 0. The
- * text did the same with C's >> and <<, where the PC takes the count modulo 32: every number below 2^32 got a high word that is
- * not 0, and one below 1 was not 0 (BOOT_LOG 250). Nothing calls it today: its only user, 0041B66C, is
+ * text did the same with C's >> and <<, where the PC takes the count modulo 32: every number from 1 to 2^32 got a high word that
+ * is not 0, and one between 0 and 1 was not 0 (BOOT_LOG 250). Nothing calls it today: its only user, 0041B66C, is
  * native/compilefix/func_0041B66C.c and has its own. */
 #include "ghidra_types.h"
 

@@ -26,7 +26,7 @@ void func_0067F858(int param_1,uint param_2,undefined *param_3,uint param_4,floa
       if ((param_4 & 1) != 0) {
         pcVar2 = *(code **)(param_3 + *(int *)(iVar1 + ((int)param_4 >> 1)));
       }
-      (*(int (*)(int *,float))pcVar2)(((int *)((int)(iVar1) + ((int)param_4 >> 1))),fparam_0);   /* this restored (pmf_this_fix) */
+      (*(void (*)(int *,float))pcVar2)(((int *)((int)(iVar1) + ((int)param_4 >> 1))),fparam_0);   /* this restored (pmf_this_fix) */
     }
     iVar3 = iVar3 + 1;
     param_2 = param_2 >> 1;

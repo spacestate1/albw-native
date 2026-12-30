@@ -1,6 +1,6 @@
 /* Checks for corrections of BOOT_LOG 250 (converted texts beside the game's code), expected values from the EU disassembly:
- *   003778BC the hookshot holds something: Link pulls when the stick points away from it, by the angle alone, however far away the
- *            thing is (EU 377BA0 vstr [sp] ; 377BB4 vstr [sp, #4] ; 377BB8 bl 00115C14 ; 377BE0 cmp r0, =-0.7 ; 377BE4 movhi).
+ *   003778BC the hookshot holds something: Link pulls when the stick points away from it, however far away the thing is: the
+ *            direction to it is a unit vector (EU 377BA0 vstr [sp] ; 377BB4 vstr [sp, #4] ; 377BB8 bl 00115C14 ; 377BE0 cmp r0, =-0.7 ; 377BE4 movhi).
  * poison() (poison.h) makes a lost result a known wrong value. On -m64 the texts go through tools/ptr32.py --native, as
  * tools/link64.sh does it, and run on a stack below 4 GiB. */
 #include <math.h>

@@ -3,7 +3,7 @@
  * In every state but a fall 004FB0D8 sets the falling speed (+0x40) back when the enemy stands on the ground: byte - 0x15 > 7
  * without a sign (EU 2ACD20 sub; 2ACD24 cmp; 2ACD28 addhi; 2ACD2C blhi). In C the difference is an int, so the states below
  * 0x15, which are nearly all, did not (BOOT_LOG 250).
- * The text is the converted one but for the cast. */
+ * The text is the converted one but for the cast and the answer when 002AD0E4 has gone to another state (0 in the text). */
 #include "ghidra_types.h"
 
 extern int func_002AB3E0(undefined4 *param_1);
@@ -34,7 +34,7 @@ undefined4 func_002ACD14(undefined4 *param_1,int param_2,int param_3)
   }
   else {
     if ((param_2 != 0) && (iVar2 = func_002AD0E4(param_1,1,(float *)0x0,0,0), iVar2 != 0)) {
-      return 0;
+      return iVar2;                                       /* EU 2ACD68 bne 2ACDD4 pop: r0 as it is */
     }
     if (param_3 == 0) {
       func_004F5494(param_1 + 0x3b);

@@ -1,7 +1,8 @@
 /* Checks for what the converted texts did otherwise than the game (BOOT_LOG 250), expected values from the EU disassembly:
  *   the enemies' reactions, a byte minus a number compared without a sign (sub; cmp; bls / bhi); the texts compared an int:
  *   002AD0E4 does the enemy fall, here, into a hole, water, lava or quicksand? Only one that falls already is left out (EU 2AD0E0..2AD0E8).
- *   002ACD14 the end of a reaction: every state but the falls sets the speed (EU 2ACD20..2ACD2C).
+ *   002ACD14 the end of a reaction: every state but the falls sets the speed (EU 2ACD20..2ACD2C); when the enemy falls, that is
+ *            the answer (EU 2ACD68).
  *   002AC514 thrown up: the lava sound (and the high jump) only for an enemy that fell before (EU 2AC53C..2AC550, 2AC5F8..2AC63C).
  *   002AFEF0 a knock-back: the states 5..10 pass a 1 on to 002AD550, no other does (EU 2AFF28..2AFF3C, 2B0318..2B0324).
  *   a vector on the stack that the texts lost, whole or in part:
@@ -100,6 +101,11 @@ static void reactions(void) {
             enemy(s, 0); B(e, 0x7FC) = kind; U(r, 0x2C) = 1; poison();
             CHECK(func_002ACD14(r, 1, 1) == 77 && reaction_end == 1 && nstate == 0);
             CHECK(nspeed == ((kind == 0 || kind == 5) && !falls(s)));
+        }
+        for (ground = 0; ground < 5; ground += 4) {                                                   /* its time is over: it may fall */
+            enemy(s, 0); poison();
+            int fell = !falls(s) && ground == 0;
+            CHECK(func_002ACD14(r, 1, 1) == (fell ? 1 : 77) && reaction_end == !fell && nstate == 1);  /* EU 2ACD68, 2ACDD4: 002AD0E4's answer */
         }
         for (jumps_high = 0; jumps_high < 2; jumps_high++) {
             enemy(0x1D, s); B(e, 0x77D) = 0xFF; H(r, 0x18C) = -1; poison();
