@@ -9,7 +9,11 @@
  * Confidence: high for the fixes (each class checked against the EU disassembly on sample sites);
  * the function body otherwise has the fidelity of the Ghidra output (bare `return;` exits of
  * functions retyped non-void return 0, as the converter does).
- * An integer that Ghidra took for a float was compared with a decimal: 1.4013e-45 is the 1 of EU 00651580 cmp r0, #1 (BOOT_LOG 246). */
+ * An integer that Ghidra took for a float was compared with a decimal: 1.4013e-45 is the 1 of EU 00651580 cmp r0, #1 (BOOT_LOG 246).
+ * A way along the face (within 0.01 of its plane) counts only when the start is within 0.01 of the plane, on both sides:
+ * EU 650F40 vcmpe s0, -0.01 ; 650F48 blt 651244 ; 650F50 vcmpe s0, 0.01 ; 650F58 bhi 651244. The text had lost the first half, so a
+ * start any distance behind the face was taken to be on it (BOOT_LOG 250).
+ * On purpose not as in the game: the lines marked PORT below (a start on an edge, BOOT_LOG 160bi and 196). */
 #include "ghidra_types.h"
 #include "../include/ghidra_concat44.h"
 #include "compilefix.h"
@@ -402,7 +406,7 @@ LAB_00651244:
          CF_FBITS((ALBW_AS_F32(local_1cc) * *(float *)((int)ALBW_AS_U32(fVar7) + 0x30) +
           ALBW_AS_F32(local_1c8) * *(float *)((int)ALBW_AS_U32(fVar7) + 0x34) +
          local_1c4 * *(float *)((int)ALBW_AS_U32(fVar7) + 0x38)));
-    if (fVar24 < ALBW_AS_F32(pppppppfVar18)) goto LAB_00651244;
+    if (!(DAT_00651214 <= ALBW_AS_F32(pppppppfVar18)) || fVar24 < ALBW_AS_F32(pppppppfVar18)) goto LAB_00651244;
     fVar19 = -fVar24;
     local_1fc[0] = (float *******)((int)ALBW_AS_U32(fVar7) + 0x3c);
     local_1fc[1] = (float *******)((int)ALBW_AS_U32(fVar7) + 0x48);
@@ -1091,4 +1095,3 @@ LAB_00652290:
   }
   return 2;
 }
-
