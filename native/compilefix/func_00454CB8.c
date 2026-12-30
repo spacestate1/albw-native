@@ -7,6 +7,7 @@
  *  - The place is multiplied with the scale first (00454CD4..00454CE4); the last digit can decide a rounding.
  * The other three roundings (x and y at the edge, 00454D74..00454DDC, and y for the picture, 00454FB0..00454FD4) were right. */
 #include "ghidra_types.h"
+#include "gameplay.h"
 
 extern int func_002313DC(int param_1);
 extern int func_00231524(int param_1);
@@ -77,13 +78,12 @@ void func_00454CB8(int param_1)
     func_002313DC(param_1 + 0x94);
   }
   else {
-    uVar7 = in_fpscr & 0xfffffff | (uint)(DAT_00455014 <= fVar14) << 0x1d;
-    fVar8 = DAT_00455014;
-    if ((SUB41(uVar7 >> 0x1d,0)) &&
-       (uVar7 = in_fpscr & 0xfffffff | (uint)(fVar14 < DAT_00455018) << 0x1f |
-                (uint)(fVar14 == DAT_00455018) << 0x1e, bVar2 = (byte)(uVar7 >> 0x18),
-       fVar8 = fVar14,
-       !(bool)(bVar2 >> 6 & 1) && (bool)(bVar2 >> 7) == (NAN(fVar14) || NAN(DAT_00455018)))) {
+    uVar7 = in_fpscr;
+    fVar8 = fVar14;                 /* 00454D58 vmovlo ; 00454D68 vmovgt: what is no number stays */
+    if (fVar14 < DAT_00455014) {
+      fVar8 = DAT_00455014;
+    }
+    else if (DAT_00455018 < fVar14) {
       fVar8 = DAT_00455018;
     }
     *(float *)(param_1 + 0x80) = fVar8;
@@ -97,14 +97,10 @@ void func_00454CB8(int param_1)
     else {
       fVar8 = fVar8 - fVar10;
     }
-    fVar8 = (float)VectorSignedToFloat((int)fVar8,(byte)(uVar6 >> 0x15) & 3);
-    uVar6 = uVar7 | (uint)(DAT_0045501c <= fVar15) << 0x1d;
+    fVar8 = (float)VectorSignedToFloat(gp_vcvt_s32(fVar8),(byte)(uVar6 >> 0x15) & 3);
     *(float *)(param_1 + 0x80) = fVar8;
-    if ((SUB41(uVar6 >> 0x1d,0)) &&
-       (uVar6 = uVar7 | (uint)(fVar15 < fVar3) << 0x1f | (uint)(fVar15 == fVar3) << 0x1e,
-       bVar2 = (byte)(uVar6 >> 0x18), fVar9 = fVar15,
-       !(bool)(bVar2 >> 6 & 1) && (bool)(bVar2 >> 7) == (NAN(fVar15) || NAN(fVar3)))) {
-      fVar9 = fVar3;
+    if (!(fVar15 < fVar9)) {        /* 00454DA4 vmovlo ; 00454DB4 vmovgt */
+      fVar9 = fVar3 < fVar15 ? fVar3 : fVar15;
     }
     *(float *)(param_1 + 0x84) = fVar9;
     uVar6 = uVar6 & 0xfffffff | (uint)(fVar9 < fVar12) << 0x1f;
@@ -117,7 +113,7 @@ void func_00454CB8(int param_1)
     else {
       fVar9 = fVar9 - fVar10;
     }
-    fVar10 = (float)VectorSignedToFloat((int)fVar9,(byte)(uVar7 >> 0x15) & 3);
+    fVar10 = (float)VectorSignedToFloat(gp_vcvt_s32(fVar9),(byte)(uVar7 >> 0x15) & 3);
     *(float *)(param_1 + 0x84) = fVar10;
     fVar15 = fVar15 - fVar10;
     func_00231524(param_1 + 0x94);
@@ -144,9 +140,7 @@ void func_00454CB8(int param_1)
         uVar7 = in_fpscr & 0xfffffff;
         if (!(fVar12 <= fVar15)) {
           if (!(fVar12 <= fVar14)) {
-            in_fpscr = uVar7 | (uint)(fVar15 == fVar14) << 0x1e | (uint)(fVar14 <= fVar15) << 0x1d;
-            bVar2 = (byte)(in_fpscr >> 0x18);
-            if ((bool)(bVar2 >> 5 & 1) && !(bool)(bVar2 >> 6)) {
+            if (!(fVar15 <= fVar14)) {      /* 00454F00 bhi */
               iVar4 = func_004905E0(fVar15 / fVar14);
               iVar4 = -0x40000000 - iVar4;
             }
@@ -227,14 +221,14 @@ void func_00454CB8(int param_1)
   }
   uVar7 = in_fpscr & 0xfffffff | (uint)(fVar12 < fVar14) << 0x1f;
   *(float *)(iVar4 + 0x24) = fVar14;
-  uVar11 = ALBW_AS_U32(VectorSignedToFloat((int)fVar10,(byte)(uVar7 >> 0x15) & 3));
+  uVar11 = ALBW_AS_U32(VectorSignedToFloat(gp_vcvt_s32(fVar10),(byte)(uVar7 >> 0x15) & 3));
   if (SUB41(uVar7 >> 0x1f,0) == (NAN(fVar12) || NAN(fVar14))) {
     fVar12 = fVar12 + fVar15;
   }
   else {
     fVar12 = fVar12 - fVar15;
   }
-  uVar13 = ALBW_AS_U32(VectorSignedToFloat((int)fVar12,(byte)(uVar7 >> 0x15) & 3));
+  uVar13 = ALBW_AS_U32(VectorSignedToFloat(gp_vcvt_s32(fVar12),(byte)(uVar7 >> 0x15) & 3));
   *(undefined4 *)(iVar4 + 0x1c) = uVar11;
   *(undefined4 *)(iVar4 + 0x20) = uVar13;
   *(byte *)(iVar4 + 0x44) = *(byte *)(iVar4 + 0x44) & 0xef | 0x10;

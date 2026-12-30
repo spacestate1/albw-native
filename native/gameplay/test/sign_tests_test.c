@@ -43,7 +43,7 @@ float DAT_00455014 = -83, DAT_00455018 = 53, DAT_0045501c = -52, DAT_00455020 = 
 static int nin, nout, natan;
 int func_002313DC(uint32_t arrow) { (void)arrow; nin++; return 0; }
 int func_00231524(uint32_t arrow) { (void)arrow; nout++; return 0; }
-int func_004905E0(float t) { natan++; CHECK(t >= 0 && t <= 1); return (int)(t * 0x20000000); }     /* the table of angles: 0..45 degrees */
+int func_004905E0(float t) { natan++; CHECK((t >= 0 && t <= 1) || t != t); return t != t ? 0 : (int)(t * 0x20000000); }     /* the table of angles: 0..45 degrees */
 static uint32_t marker(float x, float y, uint32_t *pic, uint32_t *arrow) {
     uint32_t self = mem(), pane = mem(), p = mem(), *q = arrow; *pic = mem(); q[0] = mem(); q[1] = mem();
     U(self, 0x90) = pane; F(pane, 0x1C) = x + 15; F(pane, 0x20) = y - 16; U(self, 0x1C) = word(p); U(p, 0x10) = *pic;
@@ -84,6 +84,9 @@ static void map(void) {
         uint32_t s = marker(edge[i][0], 108, &pic, arrow); CASE(i, nout == 1 && F(s, 0x80) == edge[i][1] && F(pic, 0x1C) == edge[i][1]);
         s = marker(-107, edge[i][0], &pic, arrow); CASE(i, nout == 1 && F(s, 0x84) == edge[i][1] && F(pic, 0x20) == edge[i][1]);
     }
+    /* no number: vmovlo and vmovgt leave it, vcvt makes it 0; bhi (EU 00454F00) is taken */
+    uint32_t s = marker(NAN, -76, &pic, arrow); CHECK(nout == 1 && F(s, 0x80) == 0 && F(s, 0x84) == -52 && U(s, 0xC8) == 0xC0000000);
+    s = marker(77, NAN, &pic, arrow); CHECK(nout == 1 && F(s, 0x80) == 53 && F(s, 0x84) == 0 && U(s, 0xC8) == 0xC0000000);
 }
 
 /* ---- an icon on the map of a dungeon: at + position * scale, y downwards */
@@ -98,6 +101,9 @@ static void icon(void) {
         CASE(i, F(pic, 0x1C) == t[i][1]); CASE(k, F(pic, 0x20) == t[k][1]); CASE(i, F(pic, 0x24) == 0 && F(self, 0xA8) == 2 && F(self, 0xAC) == 4);
         F(pic, 0x1C) = 99; func_00469774(self); CASE(i, F(pic, 0x1C) == 99);                             /* nothing moved: nothing done */
     }
+    uint32_t self = mem(), p = mem(), pic = mem(); U(self, 0x1C) = word(p); U(p, 0x10) = pic;            /* vcvt: no number is 0, too much the most */
+    F(self, 0x8C) = 2; F(self, 0x90) = 4; F(self, 0x94) = NAN; F(self, 0x98) = 2147483648.0f; poison();
+    func_00469774(self); CHECK(F(pic, 0x1C) == 0 && F(pic, 0x20) == 2147483648.0f);
 }
 
 /* ---- the large map is dragged: a move longer than the root of the room that is left is cut to it */
