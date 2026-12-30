@@ -180,7 +180,7 @@ LAB_002eaac4:
         in_fpscr = in_fpscr & 0xfffffff | (uint)(fVar15 == DAT_002eacb4) << 0x1e |
                    (uint)(DAT_002eacb4 <= fVar15) << 0x1d;
         bVar2 = (byte)(in_fpscr >> 0x18);
-        if (!(bool)(bVar2 >> 5 & 1) || (bool)(bVar2 >> 6)) goto LAB_002eabbc;
+        if (fVar15 <= DAT_002eacb4) goto LAB_002eabbc;
       }
       else {
         in_fpscr = in_fpscr & 0xfffffff | (uint)(fVar15 == *(float *)(iVar13 + 0x14)) << 0x1e;
@@ -269,4 +269,3 @@ LAB_002eae38:
   }
   return 0;
 }
-

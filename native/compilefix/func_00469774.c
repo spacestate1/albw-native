@@ -56,4 +56,3 @@ undefined4 func_00469774(int param_1)
   }
   return (undefined4)param_1;
 }
-

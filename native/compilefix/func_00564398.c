@@ -73,4 +73,3 @@ void func_00564398(int *param_1,uint *param_2)
                ((iVar4 >> 0x14) - (iVar4 >> 0x1f)) * 0x1000000;
   return;
 }
-

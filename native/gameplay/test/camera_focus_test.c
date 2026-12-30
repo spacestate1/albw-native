@@ -13,7 +13,7 @@
  *   0015B77C EnemyMedium        0015B854 mov r2, #1      0015B860 bl 001E8500   (hit x, y, hit z), 5
  *   002E8400 EnemyMediumGanon   002E85E8 mov r2, #0xa    002E85F4 bl 001E8500   its focus, +0xBFC, 5
  *                               002E881C mov r2, #0x64   002E8828 bl 001E8500   its focus + a constant, 5
- *   00224658 EnemyTogegoma      00224674 mov r2, #1      00224684 bl 001E8440   its place, +0x3D0 (wrong on ARM only: matched C++)
+ *   00224658 EnemyTogegoma      00224674 mov r2, #1      00224684 bl 001E8440   its place, +0x3D0 (matched C++: right on i386 only)
  *   00328634, 00328730, 00328738 the end of a fight with Shadow Link: 00328668 and 00328794 mov r2, #0x64,
  *                               the place, +0x94C, of the actor that 005845D8 gives
  * The stand-ins for 001E8440 and 001E8500 look at the word and let the port's 002E15CC do one frame with it: 0.05, 0.5 or all of
@@ -71,29 +71,30 @@ static void nothing(void) { CHECK(got.n == 0); memset(&got, 0, sizeof got); pois
 static uint32_t link_, base_self; static int nbase, demo;
 uint32_t func_00520FC0(void) { poison(); return link_; }
 int func_00556E64(uint32_t p) { CHECK(p); poison(); return demo; }
-int func_004F68AC(uint32_t self, uint32_t a) { base_self = self; CHECK(a == 7); nbase++; poison(); return 0x4F; }
+/* (the texts hand on r2 and r3 as well, whatever they hold; the function reads neither) */
+int func_004F68AC(uint32_t self, uint32_t a, uint32_t b, uint32_t c) { (void)b; (void)c; base_self = self; CHECK(a == 7); nbase++; poison(); return 0x4F; }
 #define BASE(self) do { CHECK(nbase == 1 && base_self == (self)); nbase = 0; poison(); } while (0)
 
-uint32_t func_0021EF8C(uint32_t self, uint32_t a);
+uint32_t func_0021EF8C(uint32_t self, uint32_t a, uint32_t b, uint32_t c);
 uint32_t DAT_0021f054 = 0x8C4, DAT_0021f058, DAT_0021f05c; float DAT_0021f060 = 4.5f;
 static void sand(void) {
     uint32_t self = mem(); put(self + 0x3D0, 1, 2, 3); F(self, 0xC) = 10; B(self, 0xAFD) = 1;
     DAT_0021f058 = word(mem()); DAT_0021f05c = word(scene);
     for (int state = 0; state < 6; state++) {                                  /* 0, 2, 3 and 4 end before the base class's step */
         B(self, 0x8C4) = (uint8_t)state; poison();
-        uint32_t r = func_0021EF8C(self, 7);
+        uint32_t r = func_0021EF8C(self, 7, 8, 9);
         if (state == 1 || state == 5) { CHECK(r == 0x4F); BASE(self); gave("0021EF8C", 1, 0.05f, 1, 14.5f, 3, 3); }
         else { CHECK(nbase == 0); nothing(); }                                 /* (the state is left in r0, nobody reads it) */
     }
-    demo = 1; poison(); func_0021EF8C(self, 7); demo = 0; BASE(self); nothing();
+    demo = 1; poison(); func_0021EF8C(self, 7, 8, 9); demo = 0; BASE(self); nothing();
 }
 
-uint32_t func_00267404(uint32_t self, uint32_t a);
+uint32_t func_00267404(uint32_t self, uint32_t a, uint32_t b, uint32_t c);
 float DAT_002674b8 = 0.5f; uint32_t DAT_002674bc;
 static void jewel(void) {
     uint32_t self = mem(); put(self + 0x3D0, 1, 2, 3); DAT_002674bc = word(scene);
     for (int state = 0xE; state < 0x16; state++) {
-        B(self, 0x8CC) = (uint8_t)state; poison(); func_00267404(self, 7); BASE(self);
+        B(self, 0x8CC) = (uint8_t)state; poison(); func_00267404(self, 7, 8, 9); BASE(self);
         if (state == 0xF || state == 0x11 || state == 0x12 || state == 0x14) nothing(); else gave("00267404", 1, 0.05f, 10.5f, 16, 21.5f, 3);
     }
 }
@@ -107,12 +108,12 @@ static void togegoma(void) {
     B(self, 0x46C) = 1; poison(); func_00224658(self, 7); gave("00224658", 1, 0.05f, 1, 2, 3, 3); CHECK(nlast == 2);
 }
 
-uint32_t func_002A2A34(uint32_t self, uint32_t a);
+uint32_t func_002A2A34(uint32_t self, uint32_t a, uint32_t b, uint32_t c);
 uint32_t DAT_002a2ab4, DAT_002a2ab8, DAT_002a2abc;
 static void hagure(void) {
     uint32_t self = mem(); put(self + 0x3D0, 1, 2, 3); DAT_002a2ab4 = word(mem()); DAT_002a2ab8 = word(scene); DAT_002a2abc = point(0.5f, 1.5f, 2.5f);
     for (int state = 0; state < 0x13; state++) {
-        B(self, 0x9E4) = (uint8_t)state; poison(); func_002A2A34(self, 7); BASE(self);
+        B(self, 0x9E4) = (uint8_t)state; poison(); func_002A2A34(self, 7, 8, 9); BASE(self);
         if (state == 0 || state == 0xE || state == 0xF || state == 0x12) nothing(); else gave("002A2A34", 1, 0.05f, 1.5f, 3.5f, 5.5f, 3);
     }
 }
@@ -195,8 +196,8 @@ int func_0068C690(float *v) { CHECK(v); poison(); return 0x1234; }
 float func_0054F774(uint32_t out, uint32_t from, uint32_t angle, uint32_t hit) { CHECK(out == from && angle == 0x1234 && hit == 0); s012[2] = 13; poison(); return 11; }
 static void medium(void) {
     uint32_t self = mem(); F(self, 0xC) = 12; H(self, 0x508) = 1; B(self, 0x8C0) = 1; H(self, 0x2E) = 0x100; DAT_0015b878 = word(scene); DAT_0015b87c = word(mem());
-    func_0015B77C(self, 7, 0, 0); BASE(self); gave("0015B77C", 1, 0.05f, 11, 12, 13, 5);
-    H(self, 0x508) = 0; func_0015B77C(self, 7, 0, 0); BASE(self); nothing();
+    func_0015B77C(self, 7, 8, 9); BASE(self); gave("0015B77C", 1, 0.05f, 11, 12, 13, 5);
+    H(self, 0x508) = 0; func_0015B77C(self, 7, 8, 9); BASE(self); nothing();
 }
 
 /* ---- EnemyMediumGanon */
@@ -210,8 +211,8 @@ int func_004D838C(float *v, float *to, float a, float b, float c) { CHECK(a == 0
 static void ganon(void) {
     uint32_t self = mem(); put(self + 0x3D0, 1, 2, 3); put(self + 0xDDC, 1, 2, 3); H(self, 0x508) = 1; F(self, 0xB90) = 1;
     DAT_002e86ec = word(mem()); DAT_002e86f0 = word(scene); DAT_002e86f4 = word(0); DAT_002e8704 = word(mem()); DAT_002e8848 = point(0.25f, 0.5f, 0.75f);
-    func_002E8400(self, 7, 0, 0); BASE(self); gave("002E8400, +0xE0C clear", 100, 1, 31.25f, 32.5f, 33.75f, 5);
-    B(self, 0xE0C) = 1; func_002E8400(self, 7, 0, 0); BASE(self); gave("002E8400, +0xE0C set", 10, 0.5f, 31, 32, 33, 5);
+    func_002E8400(self, 7, 8, 9); BASE(self); gave("002E8400, +0xE0C clear", 100, 1, 31.25f, 32.5f, 33.75f, 5);
+    B(self, 0xE0C) = 1; func_002E8400(self, 7, 8, 9); BASE(self); gave("002E8400, +0xE0C set", 10, 0.5f, 31, 32, 33, 5);
 }
 
 static void *all(void *arg) {

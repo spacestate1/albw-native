@@ -61,7 +61,7 @@ static void lava(void) {
 void func_001E78AC(uint32_t self);
 uint32_t DAT_001e7a24; float DAT_001e7a28 = 0;
 #define HALF 2147483648.0
-int func_004905E0(float x) { CHECK(x >= 0 && x <= 1); poison(); return (int)(atan((double)x) * HALF / M_PI); }
+int func_004905E0(float x) { CHECK((x >= 0 && x <= 1) || x != x); poison(); return x != x ? 0 : (int)(atan((double)x) * HALF / M_PI); }
 static void vane(void) {
     /* the way from Link to the area: all eight parts of the circle, the axes, the diagonals and nothing */
     static const float D[][2] = {{1, 3}, {3, 1}, {3, -1}, {1, -3}, {-1, -3}, {-3, -1}, {-3, 1}, {-1, 3}, {0, 2}, {2, 0}, {0, -2}, {-2, 0},
@@ -76,6 +76,14 @@ static void vane(void) {
         CHECK(fabs(F(self, 0xACC) - (10 + (l ? x / l : 0))) < 1e-5);
         CHECK(fabs(F(self, 0xAD4) - (20 + (l ? z / l : 0))) < 1e-5);
         CHECK(F(self, 0xAD0) == 7);                                                                    /* EU 001E7A10 */
+    }
+    /* what is no number counts as less in every comparison (blt, bhi): {x, z, the quarter it ends in} */
+    static const struct { float x, z; uint32_t want; } U_[] = {{1, NAN, 0x40000000}, {-1, NAN, 0xC0000000}, {NAN, 1, 0xC0000000}, {NAN, -1, 0xC0000000}, {NAN, NAN, 0xC0000000}};
+    for (unsigned i = 0; i < sizeof U_ / sizeof *U_; i++) {
+        uint32_t self = mem(), p = mem(), at = mem(); U(p, 0x1C) = at; DAT_001e7a24 = word(p);
+        F(self, 0x3D0) = U_[i].x; F(self, 0x3D8) = U_[i].z; poison();
+        func_001E78AC(self);
+        CHECK(U(self, 0xAD8) == U_[i].want);
     }
 }
 

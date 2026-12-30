@@ -4,6 +4,7 @@
  *  - The arrow's angle, an inlined atan2 of dy and -dx: EU 00454E38 (dy < 0), 00454E44 and 00454EBC (-dx < 0) choose one of four
  *    quadrants; the text always took the first one (its shape is not the one that tools/atan2_inline_fix.py looks for).
  *  - The rounding of x for the picture, 00454F98..00454FC0: + 0.5 for x >= 0, - 0.5 for x < 0; the text always added.
+ *  - The place is multiplied with the scale first (00454CD4..00454CE4); the last digit can decide a rounding.
  * The other three roundings (x and y at the edge, 00454D74..00454DDC, and y for the picture, 00454FB0..00454FD4) were right. */
 #include "ghidra_types.h"
 
@@ -63,10 +64,10 @@ void func_00454CB8(int param_1)
   fVar10 = DAT_00455008;
   iVar4 = *(int *)(param_1 + 0x90);
   uVar16 = CONCAT44(DAT_00455008,DAT_0045500c);
-  fVar14 = (DAT_00454ff8 * *(float *)(param_1 + 0xbc) * *(float *)(iVar4 + 0x34) -
+  fVar14 = (DAT_00454ff8 * (*(float *)(param_1 + 0xbc) * *(float *)(iVar4 + 0x34)) -
            -*(float *)(iVar4 + 0x1c)) + DAT_00454ffc;
   fVar15 = DAT_00455000 -
-           (DAT_00454ff8 * *(float *)(param_1 + 0xc4) * *(float *)(iVar4 + 0x34) -
+           (DAT_00454ff8 * (*(float *)(param_1 + 0xc4) * *(float *)(iVar4 + 0x34)) -
            *(float *)(iVar4 + 0x20));
   if (((((uint)ALBW_AS_U32(fVar14) < (uint)ALBW_AS_U32(DAT_00455004)) && ((int)ALBW_AS_U32(fVar14) < DAT_00455010)) &&
       ((int)ALBW_AS_U32(fVar15) < DAT_00455010 + 0x3e0000)) && ((uint)ALBW_AS_U32(fVar15) < (int)ALBW_AS_U32(DAT_00455004) - 0x3e0000U)) {
@@ -239,4 +240,3 @@ void func_00454CB8(int param_1)
   *(byte *)(iVar4 + 0x44) = *(byte *)(iVar4 + 0x44) & 0xef | 0x10;
   return;
 }
-

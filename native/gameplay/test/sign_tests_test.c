@@ -4,7 +4,7 @@
  *   00454CB8 the marker of Link's place on the map: the arrow's angle (EU 00454E10..00454F20), the rounding of x (00454F98..00454FC0)
  *   00469774 an icon on a dungeon's map: the rounding of x (EU 00469794..004697B8)
  *   00448A94 dragging the large map: the sign of a cut move in y (EU 00448BB0..00448C0C)
- *   00393648 an area that moves the camera away: its end towards greater x and z (EU 003936C4..003936E8)
+ *   00393648 an area that moves the camera away: its end towards greater x and z (EU 003936C4..003936E8); entered through 00393644
  *   001AD140 the ghosts: the side they face (EU 001AD414..001AD45C)
  *   00266858 the shell of EnemyJewelRock (EU 002668C0..002668F4, 002669B0..002669E0), 002EA8F8 and 002F1B2C EnemyMediumGanon in a
  *            wall (EU 002EAB88..002EABB8, 002F1C98..002F1CC8): the end of an animation that runs backwards
@@ -60,6 +60,13 @@ static void map(void) {
         CASE(i, nin == 1 && nout == 0 && B(s, 0xCC) == 0 && F(s, 0x80) == in[i].x && F(s, 0x84) == in[i].y && natan == 0);
         CASE(i, F(pic, 0x1C) == in[i].px); CASE(i, F(pic, 0x20) == in[i].py); CASE(i, F(pic, 0x24) == 0 && B(pic, 0x44) == 0x10);
     }
+    /* a place times the scale, then times 1.90625 (EU 00454CD4..00454CE4): the last digit decides which way it is rounded */
+    static const struct { float at, px, py; } far_[] = {{-11.5409832f, -31, 33}, {-18.5355167f, -42, 43}, {29.7267742f, 27, -26}, {-3.84699368f, -21, 22}};
+    for (unsigned i = 0; i < N(far_); i++) {
+        uint32_t self = mem(), pane = mem(), p = mem(); pic = mem(); U(self, 0x90) = pane; U(self, 0x1C) = word(p); U(p, 0x10) = pic; U(self, 0xD0) = mem(); U(self, 0xD4) = mem();
+        F(self, 0xBC) = F(self, 0xC4) = far_[i].at; F(pane, 0x34) = 0.75f; nin = nout = 0; poison();
+        func_00454CB8(self); CASE(i, nin == 1 && nout == 0); CASE(i, F(pic, 0x1C) == far_[i].px); CASE(i, F(pic, 0x20) == far_[i].py);
+    }
     static const struct { float x, y, mx, my; uint32_t angle; } out[] = {      /* outside: the marker at the edge, the arrow */
         {-107, 96, -83, 84, 0x30000000}, {-95, 108, -83, 84, 0x10000000}, {77, 96, 53, 84, 0xD0000000}, {65, 108, 53, 84, 0xF0000000},
         {-107, -64, -83, -52, 0x50000000}, {-95, -76, -83, -52, 0x70000000}, {77, -64, 53, -52, 0xB0000000}, {65, -76, 53, -52, 0x90000000},
@@ -113,6 +120,7 @@ static void drag(void) {
 
 /* ---- an area that moves the camera away from Link, only while he is inside */
 uint32_t func_00393648(uint32_t self);
+uint32_t func_00393644(uint32_t self);                                         /* a nop before it: this is the one in the class's table (006E7288, +0x1C) */
 uint32_t DAT_003937f8, DAT_00393804; float DAT_003937fc = 0, DAT_00393800 = 1, DAT_00393808 = 0.01f, DAT_0039380c = 0.0111111114f, DAT_00393810 = 1.07374182e+09f;
 static int naway; static float away;
 int func_004ED600(uint32_t cam, float f) { CHECK(cam == 0x4321); naway++; away = f; return 0; }
@@ -123,11 +131,12 @@ static void area(void) {
     static const struct { float x, y, z; int in; } t[] = {
         {15, 25, 35, 1}, {10, 20, 30, 1}, {20, 28, 40, 1}, {20, 25, 35, 1}, {15, 25, 40, 1},
         {9, 25, 35, 0}, {21, 25, 35, 0}, {15, 19, 35, 0}, {15, 29, 35, 0}, {15, 25, 29, 0}, {15, 25, 41, 0}, {900, 25, 35, 0}, {15, 25, 900, 0}};
-    for (unsigned i = 0; i < N(t); i++) {
+    for (unsigned e = 0; e < 2; e++) for (unsigned i = 0; i < N(t); i++) {
         uint32_t self = mem(), box = mem(), link = mem(), pos = mem(); DAT_003937f8 = word(link); DAT_00393804 = word(0x4321);
         U(link, 0x1C) = pos; F(pos, 0) = t[i].x; F(pos, 4) = t[i].y; F(pos, 8) = t[i].z; U(self, 0x40C) = box; F(self, 0x48) = 3.5f;
         F(box, 0x34) = 10; F(box, 0x38) = 20; F(box, 0x3C) = 30; F(box, 0x40) = 20; F(box, 0x44) = 28; F(box, 0x48) = 40; naway = 0; away = 0; poison();
-        func_00393648(self); CASE(i, naway == t[i].in && (!t[i].in || away == 3.5f));
+        if (e) func_00393644(self); else func_00393648(self);
+        CASE(e * 100 + i, naway == t[i].in && (!t[i].in || away == 3.5f));
     }
 }
 
@@ -158,7 +167,7 @@ static void ghosts(void) {
 /* ---- has an animation ended? speed < 0: at frame <= 0, else at the last frame */
 static const struct { float speed, frame; int paused, ended; } T[] = {
     {1, 5, 0, 0}, {1, 10, 0, 1}, {1, 0, 0, 0}, {0, 10, 0, 1}, {0, 0, 0, 0}, {1, 10, 1, 0},
-    {-1, 10, 0, 0}, {-1, 5, 0, 0}, {-1, 0.5f, 0, 0}, {-1, 0, 0, 1}, {-1, -0.5f, 0, 1}, {-1, 0, 1, 0}};
+    {-1, 10, 0, 0}, {-1, 5, 0, 0}, {-1, 0.5f, 0, 0}, {-1, 0, 0, 1}, {-1, -0.5f, 0, 1}, {-1, 0, 1, 0}, {-1, NAN, 0, 0}, {1, NAN, 0, 0}};      /* bhi, bne */
 static uint32_t anim(unsigned i, uint32_t action) {
     uint32_t c = mem(); U(c, 0) = action; F(c, 8) = T[i].frame; F(c, 0x10) = T[i].speed; F(c, 0x14) = 10; B(c, 0x1C) = (uint8_t)T[i].paused; return c;
 }

@@ -83,7 +83,7 @@ void func_00266858(int param_1)
     uVar3 = in_fpscr & 0xfffffff | (uint)(fVar9 == DAT_00266c68) << 0x1e |
             (uint)(DAT_00266c68 <= fVar9) << 0x1d;
     bVar1 = (byte)(uVar3 >> 0x18);
-    if ((bool)(bVar1 >> 5 & 1) && !(bool)(bVar1 >> 6)) {
+    if (!(fVar9 <= DAT_00266c68)) {
       return;
     }
   }
@@ -114,7 +114,7 @@ void func_00266858(int param_1)
     if (!(fVar9 <= *(float *)(iVar2 + 0x10))) {
       uVar3 = uVar3 & 0xfffffff | (uint)(fVar10 == fVar9) << 0x1e | (uint)(fVar9 <= fVar10) << 0x1d;
       bVar1 = (byte)(uVar3 >> 0x18);
-      if (!(bool)(bVar1 >> 5 & 1) || (bool)(bVar1 >> 6)) goto LAB_002669e4;
+      if (fVar10 <= fVar9) goto LAB_002669e4;
     }
     else {
       uVar3 = uVar3 & 0xfffffff | (uint)(fVar10 == *(float *)(iVar2 + 0x14)) << 0x1e;
@@ -228,4 +228,3 @@ LAB_00266b68:
   }
   return;
 }
-

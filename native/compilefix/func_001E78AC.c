@@ -36,9 +36,9 @@ void func_001E78AC(int param_1)
   if (local_20 == fVar3 && local_28 == fVar3) {
     iVar2 = 0;
   }
-  else if (local_20 < fVar3) {
-    if (local_28 < fVar3) {
-      if (local_28 < local_20) {
+  else if (!(fVar3 <= local_20)) {   /* blt, here and below: also taken for a not-a-number */
+    if (!(fVar3 <= local_28)) {
+      if (!(local_20 <= local_28)) {
         iVar2 = func_004905E0(local_20 / local_28);
         iVar2 = -0x40000000 - iVar2;
       }
@@ -49,7 +49,7 @@ void func_001E78AC(int param_1)
     }
     else {
       fVar4 = -local_20;
-      if (fVar4 < local_28) {
+      if (!(local_28 <= fVar4)) {
         iVar2 = func_004905E0(fVar4 / local_28);
         iVar2 = iVar2 + 0x40000000;
       }
@@ -59,9 +59,9 @@ void func_001E78AC(int param_1)
       }
     }
   }
-  else if (local_28 < fVar3) {
+  else if (!(fVar3 <= local_28)) {
     fVar4 = -local_28;
-    if (local_20 < fVar4) {
+    if (!(fVar4 <= local_20)) {
       iVar2 = func_004905E0(local_20 / fVar4);
       iVar2 = iVar2 + -0x40000000;
     }
@@ -70,7 +70,7 @@ void func_001E78AC(int param_1)
       iVar2 = -iVar2;
     }
   }
-  else if (local_20 < local_28) {
+  else if (!(local_28 <= local_20)) {
     iVar2 = func_004905E0(local_20 / local_28);
     iVar2 = 0x40000000 - iVar2;
   }

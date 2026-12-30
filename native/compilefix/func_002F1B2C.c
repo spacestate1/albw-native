@@ -165,7 +165,7 @@ void func_002F1B2C(int *param_1)
         in_fpscr = in_fpscr & 0xfffffff | (uint)(fVar12 == fparam_2) << 0x1e |
                    (uint)(fparam_2 <= fVar12) << 0x1d;
         bVar1 = (byte)(in_fpscr >> 0x18);
-        if (!(bool)(bVar1 >> 5 & 1) || (bool)(bVar1 >> 6)) goto LAB_002f1ccc;
+        if (fVar12 <= fparam_2) goto LAB_002f1ccc;
       }
       else {
         in_fpscr = in_fpscr & 0xfffffff | (uint)(fVar12 == *(float *)(iVar5 + 0x14)) << 0x1e;
@@ -287,4 +287,3 @@ LAB_002f2124:
   param_1[0xf8] = (int)ALBW_AS_U32(fparam_2);
   return;
 }
-

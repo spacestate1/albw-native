@@ -24,6 +24,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -76,10 +77,18 @@ def calls(t):
 
 def bare_number(a):
     """is the argument a whole number other than 0, with or without brackets and casts"""
+    def outer(b):
+        """do the first and the last bracket belong together"""
+        depth = 0
+        for i, ch in enumerate(b):
+            depth += (ch == "(") - (ch == ")")
+            if depth == 0:
+                return i == len(b) - 1
+        return False
     a = a.strip()
     while True:
         b = RE_CAST.sub("", a, count=1).strip() if RE_CAST.match(a) else a
-        if b.startswith("(") and b.endswith(")") and b.find(")") == len(b) - 1:
+        if b.startswith("(") and outer(b):
             b = b[1:-1].strip()
         if b == a:
             break
@@ -124,7 +133,7 @@ def self_test():
             "extern int func_001E8500(int param_1,float *param_2,\n    float param_3,float fparam_0);\n"
             "void func_00000001(int *param_1)\n{\n  float fVar1;\n  /* func_001E8440(p,q,5); */\n")
     bad = ["func_001E8440(*(int *)(*param_1 + 0x18),param_1 + 2,1);", "if (x) func_001E8500(f(1,2),param_1,0x64,2);", "return func_001E8440(a,b,(100));",
-           "x = func_001E8440(a,b,-1);", "func_001E8440(a,b,(int)1U);", "func_001E8440(a,\n   b,\n   10);", "else func_001E8440(a,b,'\\x01');"]
+           "x = func_001E8440(a,b,-1);", "func_001E8440(a,b,(int)1U);", "func_001E8440(a,b,((1)));", "func_001E8440(a,b,((int)(1)));", "func_001E8440(a,\n   b,\n   10);", "else func_001E8440(a,b,'\\x01');"]
     good = ["func_001E8440(a,param_1 + 2,ALBW_AS_F32(1));", "func_001E8440(a,b,0);", "func_001E8440(a,b,0x0);", "func_001E8440(a,1,fVar1);",
             "func_001E8500(a,b,ALBW_AS_F32(1),1);", "func_001E8440(a,b,DAT_0015b880);", "func_001E8440(a,b,1.0);", "func_00000002(a,b,1);",
             "/* func_001E8440(a,b,1); */", "func_001E8440(a,b,ALBW_AS_F32(uVar15 >> 0x20));"]
@@ -143,6 +152,20 @@ def self_test():
     if words_of(callee) != {"001E8440": {2}} or len(findings(own % "1", words_of(callee))) != 1 or findings(own % "ALBW_AS_F32(1)", words_of(callee)) \
             or findings(own % "1"):
         err.append("a prototype with other names")
+    # the whole search on two files that are read in either order: the caller names the parameter in its own way, the called text comes from
+    # the snapshot, where a native file has replaced it
+    with tempfile.TemporaryDirectory(prefix="int_for_float.") as tmp:
+        def put(rel, text):
+            os.makedirs(os.path.dirname(os.path.join(tmp, rel)), exist_ok=True)
+            with open(os.path.join(tmp, rel), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        put("decomp/src/ghidra_fallback/a.c", own.replace("func_001E8440", "func_00000003") % "1")
+        put("decomp/src/ghidra_fallback/b.c", callee.replace("001E8440", "00000003"))
+        put("native/compilefix/func_00000003.c", "void func_00000003(int cam, float *at, float bits) { }\n")
+        put("decomp/jobs.json", json.dumps([["ghidra_fallback/a.c", ["00000004"]], ["ghidra_fallback/b.c", ["00000003"]]]))
+        hits, n = run(tmp)
+        if [h[:4] for h in hits] != [("decomp/src/ghidra_fallback/a.c", 2, "00000003", 3)] or n != 2:
+            err.append("the search over files: %s in %d" % (hits, n))
     return err
 
 
@@ -171,15 +194,18 @@ def run(root):
         if not rel.startswith("ghidra_fallback/") or not os.path.isfile(p):
             continue
         text = read(p)
-        if not RE_WORD.search(text):                     # neither such a parameter nor a prototype with one
-            n += 1
-            continue
-        for a, k in words_of(pmf_call_fix.mask_source(text)).items():
-            words.setdefault(a, set()).update(k)
+        if RE_WORD.search(text):                         # (such a parameter, or a prototype with one)
+            for a, k in words_of(pmf_call_fix.mask_source(text)).items():
+                if k:
+                    words.setdefault(a, set()).update(k)
         if not all(a in defined for a in addrs):         # else a native file replaces it
             snap.append(("decomp/src/" + rel, text))
             n += 1
+    # which texts name a called function with such a parameter, or have a prototype with one: only these can hold a finding
+    some = re.compile(r"\bfunc_(?:%s)\s*\(" % "|".join(sorted(words)) if words else r"(?!)")
     for rel, text in snap + native:
+        if not RE_WORD.search(text) and not some.search(text):
+            continue
         out += [(rel,) + h for h in findings(text, words) if (rel, h[1], h[2]) not in ALLOW]
     return out, n + len(native)
 
