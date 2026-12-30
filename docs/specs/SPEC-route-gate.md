@@ -453,6 +453,14 @@ off at line 2668 or at 9889. The marker shows in the three shorter routes too, s
 build: `r7000` `7356d41810` (the first 7001 lines of `vane`), `ss` `ebb375d427`, `ssfresh` `52ae985a6c`; the old timing classes
 (B to D of `r7000`, B of `ss`) are off the list with their pictures.
 
+**`vane` was rebaselined again for BOOT_LOG 250**, an intended picture change: class A is `8f6ea1d7d1`; 1,402 of the 14,105
+lines differ from the old A. The windows of the file select (bottom screen, 1813 to 2688) and of "Save" / "Don't save" (top
+screen, 13549 to 13919) are shaded at the right height (00400748), and effects use all pictures of their texture (003E728C):
+the pieces of gold in the dream at the beginning (3151 to 3198) and dust (6372 to 6385, 10403 to 10535). With the old texts of
+these two functions put back into the running game, the new program gave the old A, `594c093dd5`, to the last line. The first
+2667 lines have a new md5 as well, `b1a6e57f75`. `r7000` is `54925b5a15` and `ss` `051a4bea1a` from the same build; `ssfresh`
+did not change.
+
 Wall time: vane 421 to 428 s, r7000 206 to 209 s, ss 196 to 198 s, ssfresh 39 s, death 153 s (to the
 crash), death_quit 200 to 206 s, ssstress 214 to 295 s; `check all` about 25 minutes.
 
