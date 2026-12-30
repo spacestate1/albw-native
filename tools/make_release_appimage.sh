@@ -83,7 +83,8 @@ gcc -m32 -I/work/build/deps/sdl3-i686/include /tmp/sdl_drivers.c -L/work/build/d
 cp -r /src/tools /src/packaging /work/
 # the licence texts (packaging/copy_licenses.sh)
 cp /src/LICENSE /src/LICENSE.MIT /work/
-mkdir -p /work/third_party/wayland /work/native/render
+mkdir -p /work/third_party/wayland /work/native/render /work/decomp
+cp /src/decomp/LICENSE /work/decomp/
 cp /src/third_party/wayland/COPYING-* /work/third_party/wayland/
 cp /src/native/render/stb_image.h /work/native/render/
 cp /src/VERSION /work/ 2>/dev/null || true
