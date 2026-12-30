@@ -1,7 +1,8 @@
 /* Checks for corrections of BOOT_LOG 250 (converted texts beside the game's code), expected values from the EU disassembly:
  *   004FA174: the direction in which something flies that is hit. The reactions 5, 0xB, 0xD, 0x13 and 0x15..0x1C have none, 0, 0, 0
  *            (EU 4FA200 vldr s0, 0 ; 4FA204 vstr s0, [sp, #0x14]), not 0, 1, 0;
- *   004F8EA8: reaction 3 to a hit of kind 0 puts all of the direction into the record, +0xC..+0x14 (EU 4F9124..4F9138).
+ *   004F8EA8: reaction 3 to a hit of kind 0 puts all of the direction into the record, +0xC..+0x14 (EU 4F9124..4F9138);
+ *   003CFBC0: the date of a message box is made from the time, 64 bits (EU 3CFD40 ldrd r0, r1, [sp] ; 3CFD44 strd r0, r1, [sp, #0x68]).
  * poison() (poison.h) makes a lost result a known wrong value. On -m64 the texts go through tools/ptr32.py --native, as
  * tools/link64.sh does it, and run on a stack below 4 GiB. */
 #include <math.h>
@@ -16,6 +17,7 @@ static int fails;
 #define CASE(i, c) do { if (!(c)) { printf("FAIL %s:%d case %d: %s\n", __FILE__, __LINE__, (int)(i), #c); fails++; } } while (0)
 #define CHECK(c) CASE(0, c)
 #define NEVER(f) int f(void) { CHECK(!#f); return 0; }                                     /* belongs to other ways through */
+#define NOTHING(f) int f(void) { poison(); return 0; }
 #define ALL(a) uint32_t a
 static uint32_t w(const void *p) { return (uint32_t)(uintptr_t)p; }
 #define F(o, off) (*(float *)(uintptr_t)((o) + (off)))
@@ -64,7 +66,22 @@ static void record(void) {
     asked = 0; poison(); CHECK(func_004F8EA8(enemy, 3, to) == 0 && asked == 1);
 }
 
-static void *all(void *unused) { (void)unused; none(); record(); return NULL; }
+/* ---- a box of messages gets a date */
+int func_003CFBC0(uint32_t box, uint32_t name, uint32_t kind);
+ALL(DAT_003cfd7c); ALL(DAT_003cfd80); ALL(DAT_003cfd84); static int dated;
+int func_00563ED4(uint32_t box, uint32_t head, uint32_t name) { CHECK(box && name == 5); U(head, 8) = 6; poison(); return 0; }
+int func_003D35F8(uint32_t time) { U(time, 0) = 0x89ABCDEF; U(time, 4) = 0x1234567; poison(); return 0; }
+int func_00564398(uint32_t date, uint32_t time) {
+    CHECK(U(time, 0) == 0x89ABCDEF && U(time, 4) == 0x1234567); for (int i = 0; i < 3; i++) U(date, 4 * i) = 0x100u + i; dated++; poison(); return 0;
+}
+int func_00110D44(uint32_t to, uint32_t from, uint32_t size) { CHECK(size == 0x60); memcpy((void *)(uintptr_t)to, (void *)(uintptr_t)from, size); poison(); return 0; }
+NOTHING(func_0010C0C0) NOTHING(func_0010C160) NOTHING(func_003CEBE4) NOTHING(func_003CECD4) NOTHING(func_003D0040) NEVER(func_003CEAF8) NEVER(func_003CFDB4)
+static void date(void) {
+    uint32_t box = mem(); DAT_003cfd7c = mem(); DAT_003cfd80 = mem(); dated = 0; poison();
+    CHECK(func_003CFBC0(box, 5, 6) == 0 && dated == 1 && U(box, 0x1D0) == 0x100 && U(box, 0x1D4) == 0x101 && U(box, 0x1D8) == 0x102 && B(DAT_003cfd80, 0) == 1);
+}
+
+static void *all(void *unused) { (void)unused; none(); record(); date(); return NULL; }
 int main(void) {
     pthread_attr_t a; pthread_t t; void *stack = lowalloc(0x100000);                       /* (locals' addresses are words of the texts) */
     setvbuf(stdout, NULL, _IONBF, 0);
