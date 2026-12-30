@@ -1,6 +1,7 @@
 /* compilefix: USA 003D4220 (EU 003D4200), the reader of the gyroscope. The last part turns the direction by the accelerometer:
  * 003D4DFC makes a vector of one sample (EU 3D4848), EU 3D4854 vldmia, 3D4868 vstmia copy its three words, and 003D3DB8 takes
- * them. In the converted text the first word was a leftover and the second was missing (BOOT_LOG 250).
+ * them. In the converted text the first word was a leftover and the second was missing (BOOT_LOG 250). And the counts of a
+ * sample are doubles made whole numbers (EU 3D44FC, 3D4560, 3D45C4 vcvt.s32.f64): VectorFloatToSigned would round them to floats.
  * The port has no gyroscope (003D3904, the only caller, is in native/sdk/services.c and reads nothing), so nothing runs it;
  * software_interrupt(0x28), the 3DS's clock, still stops the program here. */
 #include "ghidra_types.h"
@@ -31,6 +32,9 @@ extern uint DAT_003d4720;
 // GLOBAL DAT_003d4710 double
 // GLOBAL DAT_003d4718 double
 // GLOBAL DAT_003d4720 uint
+
+/* vcvt.s32.f64 */
+static int whole(double x) { return x != x ? 0 : x >= 2147483647.0 ? 0x7FFFFFFF : x <= -2147483648.0 ? -0x7FFFFFFF - 1 : (int)x; }
 
 void func_003D4220(int param_1,undefined4 *param_2,int *param_3,int param_4)
 
@@ -200,7 +204,7 @@ void func_003D4220(int param_1,undefined4 *param_2,int *param_3,int param_4)
       else {
         dVar22 = dVar22 - dVar26;
       }
-      iVar7 = VectorFloatToSigned(dVar22,3);
+      iVar7 = whole(dVar22);
       dVar22 = dVar27;
       func_003D3BFC(param_1,(float *)(param_1 + 0x7e0),(int *)&local_15c,(float *)(param_1 + 0x8a0),
                     iVar7,local_94,*(float *)(param_1 + 0x838));
@@ -215,7 +219,7 @@ void func_003D4220(int param_1,undefined4 *param_2,int *param_3,int param_4)
       else {
         dVar23 = dVar23 - dVar26;
       }
-      iVar7 = VectorFloatToSigned(dVar23,3);
+      iVar7 = whole(dVar23);
       func_003D3BFC(param_1,local_68,(int *)&local_98,local_8c,iVar7,(int)ALBW_AS_U32(local_90),
                     *(float *)(param_1 + 0x83c));
       dVar23 = (double)VectorSignedToFloat((int)asStack_158[iVar15 * 3 + 2],
@@ -229,7 +233,7 @@ void func_003D4220(int param_1,undefined4 *param_2,int *param_3,int param_4)
       else {
         dVar23 = dVar23 - dVar26;
       }
-      iVar7 = VectorFloatToSigned(dVar23,3);
+      iVar7 = whole(dVar23);
       fVar21 = local_88;
       func_003D3BFC(param_1,local_64,(int *)local_164,local_84,iVar7,(int)ALBW_AS_U32(local_88),
                     *(float *)(param_1 + 0x840));

@@ -133,6 +133,7 @@ found found_13 00400748 00650A24 00670D14 $MATH
 found found_14 0032465C 004C5F84
 found found_15 0018E6CC 002B6FCC 0028D820 00115C54 00115C70 00115D88
 found found_16 003778BC 00115C14
+found found_17 00649E18 0064B4A0 0064CB28 0064E9F4 $MATH
 found text_width 00583678
 P32=1 run matched_sources -Idecomp/include $G/test/matched_sources_test.c native/compilefix/item_button_released.c \
     native/compilefix/func_00459ECC.c native/compilefix/func_0045A89C.c native/compilefix/func_0058D794.c native/compilefix/func_0041C888.c
