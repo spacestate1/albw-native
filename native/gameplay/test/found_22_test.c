@@ -6,6 +6,7 @@
  *              (EU 642948 bgt 6434EC with s0 = [sp, #0x68] ; 643994 vmov s0, r0);
  *            - the walker was pushed to the other side, and there is no room for that: that much;
  *            - all of it fits: 0 (EU 6439F4 vmoveq.f32 s0, s24).
+ *            Without it Link did not stay on the other side of the fissure behind Sahasrahla's house (GitHub #223).
  * poison() (poison.h) makes a lost result a known wrong value. On -m64 the text goes through tools/ptr32.py --native, as
  * tools/link64.sh does it, and runs on a stack below 4 GiB. */
 #include <math.h>

@@ -48,7 +48,7 @@
  *  - the x of the point that is held against the faces across from the wall was a pointer (EU 1FC934..1FC94C), so none of them was ever
  *    near: there was always room in front of the wall, also with a statue there, and Link could go in and come out. Without room the
  *    kind of the place (+0x3BAC) is 0x1E0, and the owner does not let him;
- *  - 1 for 0 in +0x3DC0 (160aw), and the result of 0064268C was not used (EU 1F6200). */
+ *  - 1 for 0 in +0x3DC0 (160aw); the result of 0064268C, how much of the painting does not fit, was not used (EU 1F6200): GitHub #223. */
 // MAPFIX-INTEGRATED v1
 #include "ghidra_types.h"
 extern void *stderr;

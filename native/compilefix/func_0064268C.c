@@ -13,7 +13,8 @@
  * Fixed (BOOT_LOG 184): the ARM compares the float's bits (vmov rX, sY; cmp), which the converted text
  * wrote as a conversion of the value to an integer.
  * Fixed (BOOT_LOG 250): the result, how much of the painting does not fit, in s0 as from its twin 0063AEA8: the text gave back 0 at each
- * way out (EU 6428B4 and 643434: s25 = [642A38]; 642948: [sp, #0x68]; 643998: r0; 6439F4: 0; 649DE8: s21 = 0). */
+ * way out (EU 6428B4 and 643434: s25 = [642A38]; 642948: [sp, #0x68]; 643998: r0; 6439F4: 0; 649DE8: s21 = 0). With that and its use in
+ * 001EA96C Link stays on the other side of the fissure behind Sahasrahla's house (GitHub #223). */
 #include "ghidra_types.h"
 #include "../include/ghidra_concat44.h"
 #include "compilefix.h"
