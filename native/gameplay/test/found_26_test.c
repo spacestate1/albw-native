@@ -1,6 +1,6 @@
 /* Checks for a correction of BOOT_LOG 250: a comparison with the game's sign.
- *   0023A9A8: every third time one more thing while there are fewer than 30 (EU 23B25C rsb r1, r1, #0x1e ; 23B260 cmp r1, #0 ;
- *            23B264 ble); the text had "not 30".
+ *   0023A9A8: every third call one more thing while fewer than 30 pitches have been counted (EU 23B25C rsb r1, r1, #0x1e ;
+ *            23B260 cmp r1, #0 ; 23B264 ble); the text had "not 30".
  * poison() (poison.h) makes a lost argument a known wrong value. On -m64 the texts go through tools/ptr32.py --native, as
  * tools/link64.sh does it, and run on a stack below 4 GiB. */
 #include <pthread.h>

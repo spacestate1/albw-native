@@ -1,7 +1,8 @@
-/* compilefix: USA 0023A9A8 (EU 0023A9A8): every third time, one more of up to 30 things (+0x474 counts them) at the object's place.
+/* compilefix: USA 0023A9A8 (EU 0023A9A8), the pitcher of the batting game: every third call asks for one more thing at a place beside him
+ * (EU 23B298..23B2A4), while fewer than 30 pitches have been counted (+0x474; the calls are counted at +0x478).
  * The game asks 30 - n > 0 with a sign (EU 23B25C rsb r1, r1, #0x1e ; 23B260 cmp r1, #0 ; 23B264 ble). The object is an
- * `undefined4 *` in the text, so C asked without one, which is "n is not 30" (BOOT_LOG 250). No effect is known: the number only goes
- * up while it is below 30 (EU 23AB64). The text is the converted one but for the cast. */
+ * `undefined4 *` in the text, so C asked without one, which is "n is not 30" (BOOT_LOG 250). No effect is known: a pitch is only
+ * counted while there are fewer than 30 (EU 23AB64, 23B1A0). The text is the converted one but for the cast. */
 #include "ghidra_types.h"
 
 extern int func_00100174(int *param_1);
