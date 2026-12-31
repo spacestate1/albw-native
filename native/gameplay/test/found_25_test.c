@@ -24,7 +24,7 @@ static float *s012;
 float *albw_s012_get(void) { return s012; }
 
 /* the constants at EU 5583B8..5583CC */
-uint32_t DAT_005583b8, DAT_005583bc = 0x3F800000, DAT_005583c0 = 0, DAT_005583c4 = 0x3DA3D70A;
+uint32_t DAT_005583b8, DAT_005583bc = 0x3F800000, DAT_005583c0 = 0, DAT_005583c4 = 0x3CA3D70A;
 float DAT_005583c8 = 0.93f;
 float func_00558370(uint32_t camera, uint32_t out);
 static void limits(void) {
@@ -37,7 +37,7 @@ static void limits(void) {
         poison();
         CASE(n, func_00558370(camera, with ? out : 0) == 0.93f && s012[0] == 0.93f);
         CASE(n, s012[1] == (one && two ? 0.6f : 1.0f));
-        CASE(n, U(out, 0) == (!with ? 0x12345678 : !one && two ? 0x3DA3D70A : 0));
+        CASE(n, U(out, 0) == (!with ? 0x12345678 : !one && two ? 0x3CA3D70A : 0));
     }
 }
 

@@ -1,6 +1,6 @@
 /* Checks for corrections of BOOT_LOG 250: whole numbers below 0 from floats, which `(uint)x` does not give on ARM
  * (tools/signed_cast_fix.py).
- *   00359794: Lynel looks at Link, his head by 0.7 and his chest by 0.3 of the angle, to both sides (EU 3597DC..3597EC vcvt.s32.f32);
+ *   00359794: Lynel looks at Link, his head by 0.7 and his chest by 0.3 of the angle, to both sides (EU 3597DC, 35981C vcvt.s32.f32);
  *   003A42E8: the same by a share that is his own (+0x40).
  * run_tests.sh builds this with -fsanitize=float-cast-overflow, which stops the program at a cast that C does not define: on i386 and
  * x86-64 the old texts give the right bits by chance. tools/tests/signed_cast_test.py looks for such casts in all texts.

@@ -1,8 +1,8 @@
 /* compilefix: USA 002E12C0 (EU 002E129C), the converted stage-2 text.
  * The camera is held in a region (+0xDC of 0034F96C's object): what has to be added to its place so that Link stays in the picture.
  * The second number that 00558370 gives, how far up and down he may be from the middle, is still in s1 when 00588CFC gets it
- * (EU 2E12C0 bl ; 2E1310 bl). The text had a variable for it that nobody sets, 0: so Link was never far enough inside, and up and down
- * the region did not hold the camera (BOOT_LOG 250). */
+ * (EU 2E12C0 bl ; 2E1310 bl). The text had a variable for it that nobody sets, 0: so the camera gave way up and down as soon as Link was
+ * off the middle (or 0.2 off it, where 00588CFC narrows the limit for a moving target: EU 588D98..588DC0) (BOOT_LOG 250). */
 #include "ghidra_types.h"
 
 extern int func_00115C70(float *param_1,float *param_2,float *param_3);

@@ -44,6 +44,10 @@ def casts(path):
     return spots
 
 
+# (a pointer, or one of the types of ghidra_types.h)
+TYPE = re.compile(r'\(\s*(?:const\s+)?(?:\w+\s*\*[\s*]*|(?:u?int|s?byte|undefined\d?|u?(?:char|short|long|longlong)|u?int\d+(?:_t)?|(?:unsigned|signed)[ a-z]*|float|double|bool)\s*)\)')
+
+
 def match(text, i):
     """the place after the bracket that closes the one at i"""
     deep = 0
@@ -62,8 +66,8 @@ def operand(text, i):
         return operand(text, i + 1)
     if text[i] == '(':
         end = match(text, i)
-        if re.fullmatch(r'\(\s*(const\s+)?\w+(\s*\*)*\s*\)', text[i:end]) and re.match(r'\s*[\w(*]', text[end:]):
-            return operand(text, end)                                          # another cast
+        if TYPE.fullmatch(text, i, end):                                       # another cast ((x) * y is a number in brackets)
+            return operand(text, end)
         i = end
     else:
         i += len(re.match(r'\w+', text[i:])[0])
