@@ -100,8 +100,8 @@ lists `FILL` and the draws into the texture with the pixels each changed; `ALBW_
 - `001EA96C`, four sites: a segment is kept when start - end is beyond +/-2^-23 (ARM: bit test of the
   difference). The text cast the float's value to an int, so every short segment was dropped and
   the strip stayed empty. Now `WALK_SEG_HAS_LENGTH`.
-- `001EA96C` (EU 1EEA3C): the strip reset clears the rebuild flag (+0x3DC0) and the segment count
-  with the same zero register; the text stored 1 in the flag.
+- `001EA96C`: +0x3DC0 says to which side the strip looks for room first (1: right, 0: left): step > 0 (EU 1ED71C), 1 after a push to the
+  left (EU 1F61D8), 0 after one to the right (EU 1EEA44). 160aw took the converted 1 for a mistake and stored 0; back since BOOT_LOG 250.
 - `00171510`: the model matrix was written as raw GPU words, which the renderer ignores: recorded as
   a uniform op now.
 - `002D5ADC`: the left / right test came out as `NAN(x) || NAN(0)` (always false): Link moved the
