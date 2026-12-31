@@ -145,6 +145,7 @@ found found_22 0064268C $MATH 00115D88
 found found_23 00298DA0 004EDD4C 004BA6BC $(sed -n 's/^    X(\([0-9A-F]\{8\}\), .*/\1/p' $G/test/found_23_test.c)
 found found_24 00359794 003A42E8
 found found_25 00558370 002E12C0
+found found_26 0023A9A8
 found text_width 00583678
 P32=1 run matched_sources -Idecomp/include $G/test/matched_sources_test.c native/compilefix/item_button_released.c \
     native/compilefix/func_00459ECC.c native/compilefix/func_0045A89C.c native/compilefix/func_0058D794.c native/compilefix/func_0041C888.c
