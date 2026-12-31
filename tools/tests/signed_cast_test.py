@@ -15,18 +15,20 @@ from signed_cast_fix import casts, fixed  # noqa: E402
 SAMPLE = '''#include "ghidra_types.h"
 uint func_00100000(float *param_1, uint param_2)
 {
-  float fVar1;
+  float fVar1, signedangle;
   uint uVar2;
-  fVar1 = param_1[1];
+  fVar1 = signedangle = param_1[1];
   uVar2 = (uint)(fVar1 * param_1[2]) + (uint)fVar1 + (uint)(fVar1 < 0) + (uint)*(ushort *)(param_1 + 3) +
           (uint)*(float *)((int)param_1 + (param_2 & 4)) + VectorFloatToUnsigned(fVar1,3);
   uVar2 = uVar2 + (uint)(fVar1) * param_2 + (uint)(float)(int)param_2 * 2;
+  uVar2 = uVar2 + (uint)(signedangle) * param_2 + (uint)(float4)fVar1 * param_2;
   return uVar2 + (uint)ALBW_AS_F32(param_2) + (int)fVar1;
 }
 '''
 WANT = '''  uVar2 = VectorFloatToSigned(fVar1 * param_1[2],3) + VectorFloatToSigned(fVar1,3) + (uint)(fVar1 < 0) + (uint)*(ushort *)(param_1 + 3) +
           VectorFloatToSigned(*(float *)((int)param_1 + (param_2 & 4)),3) + VectorFloatToUnsigned(fVar1,3);
   uVar2 = uVar2 + VectorFloatToSigned(fVar1,3) * param_2 + VectorFloatToSigned((float)(int)param_2,3) * 2;
+  uVar2 = uVar2 + VectorFloatToSigned(signedangle,3) * param_2 + VectorFloatToSigned((float4)fVar1,3) * param_2;
   return uVar2 + VectorFloatToSigned(ALBW_AS_F32(param_2),3) + (int)fVar1;
 '''
 

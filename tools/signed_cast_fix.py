@@ -45,7 +45,8 @@ def casts(path):
 
 
 # (a pointer, or one of the types of ghidra_types.h)
-TYPE = re.compile(r'\(\s*(?:const\s+)?(?:\w+\s*\*[\s*]*|(?:u?int|s?byte|undefined\d?|u?(?:char|short|long|longlong)|u?int\d+(?:_t)?|(?:unsigned|signed)[ a-z]*|float|double|bool)\s*)\)')
+TYPE = re.compile(r'\(\s*(?:const\s+)?(?:\w+\s*\*[\s*]*|(?:u?int3?|s?byte|[dq]?word|undefined[1-8]?|u?(?:char|short|long|longlong)|u?int\d+_t|'
+                  r'(?:un)?signed(?:\s+(?:char|short|int|long))*|float[48]?|double|bool)\s*)\)')
 
 
 def match(text, i):
