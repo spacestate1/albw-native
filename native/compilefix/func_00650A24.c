@@ -470,10 +470,10 @@ LAB_00651244:
       iVar6 = iVar6 + 1;
     } while (iVar6 < 3);
     /* PORT (160bi, 196, 250): the start is on the face (as the callers' inside tests see it: up to fVar24, 0.01, outside an
-     * edge), but no way out was found that is 0.001 or more ahead: it lies on or just outside the edge that the ray leaves
-     * over. The walker clamps a step to end exactly there. The game then says "no wall" and merged Link stops for good, also
-     * at an edge between two triangles of one flat wall. Here the ray leaves the face 0.001 ahead and carries on into the
-     * neighbouring one, as it does from any other start. */
+     * edge), but no way out was found that is 0.001 or more ahead. Mostly it lies on or just outside the edge that the ray
+     * leaves over, where the walker clamps a step to end (or the face is so thin that the ray runs along all three edges).
+     * The game then says "no wall" and merged Link can stop for good, also at an edge between two triangles of one flat wall.
+     * Here the ray leaves the face 0.001 ahead and carries on into the neighbouring one, as it does from any other start. */
     if (ALBW_AS_F32(pppppppfVar13) < ALBW_AS_F32(DAT_00650e34)) {
       for (iVar6 = 0; iVar6 < 3; iVar6++) {
         float *edge = (float *)local_1fc[iVar6];
