@@ -1,6 +1,7 @@
 /* compilefix: USA 0026D488 (EU 0026D4B0): makes a Rupee Like (EnemyRupeeLike).
  * Its second animation ("color") goes to 0016898C with 10, the frames to blend over, at +0x54 and a byte 0 at +0x58: EU 26D638
- * strb r7, [sp, #0x5c] ; 26D654 str ip, [sp, #0x58]. The text had lost both, so it began at once (BOOT_LOG 250).
+ * strb r7, [sp, #0x5c] ; 26D654 str ip, [sp, #0x58]. The text had lost both. It looks the
+ * same: the player is new and has nothing to blend from (BOOT_LOG 250).
  * The text is the converted one but for these two lines. */
 #include "ghidra_types.h"
 

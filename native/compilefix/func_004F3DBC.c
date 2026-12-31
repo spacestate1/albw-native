@@ -1,6 +1,7 @@
 /* compilefix: USA 004F3DBC (EU 004F3D94): makes a statue that wakes up (EnemyAmos, EnemyGimos, EnemyFireGimos, EnemyIceGimos).
  * The FireGimos has a second animation ("Fire_Gimos"), which goes to 0016898C with 10, the frames to blend over, at +0x54 and a byte 0
- * at +0x58: EU 4F40C4 str r3, [sp, #0x54] ; 4F40C8 strb ip, [sp, #0x58]. The text had lost both, so it began at once (BOOT_LOG 250).
+ * at +0x58: EU 4F40C4 str r3, [sp, #0x54] ; 4F40C8 strb ip, [sp, #0x58]. The text had lost both. It looks the
+ * same: the player is new and has nothing to blend from (BOOT_LOG 250).
  * The text is the converted one but for these two lines. */
 #include "ghidra_types.h"
 

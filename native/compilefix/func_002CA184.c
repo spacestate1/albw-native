@@ -1,6 +1,7 @@
 /* compilefix: USA 002CA184 (EU 002CA160): makes a switch that is a tongue (SwitchTongue, MojSwitchTongue).
  * The first animation goes to 0016898C with 10, the frames to blend over, at +0x54 and a byte 0 at +0x58: EU 2CA290
- * str ip, [sp, #0x58] ; 2CA294 strb r7, [sp, #0x5c]. The text had lost both, so it began at once (BOOT_LOG 250).
+ * str ip, [sp, #0x58] ; 2CA294 strb r7, [sp, #0x5c]. The text had lost both. It looks the
+ * same: the player is new and has nothing to blend from (BOOT_LOG 250).
  * The text is the converted one but for these two lines. */
 #include "ghidra_types.h"
 

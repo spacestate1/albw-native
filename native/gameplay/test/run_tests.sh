@@ -114,7 +114,9 @@ found() {   # name of the test, addresses of the functions it runs (corrected te
     for a in "$@"; do
         for d in compilefix game gameplay; do [ -f native/$d/func_$a.c ] && { s+=("native/$d/func_$a.c"); break; }; done
     done
-    P32=1 run "$name" -DALBW_V4 -include native/albw_native.h -fno-strict-aliasing -fstack-protector-strong "${TEXT[@]}" "$G/test/${name}_test.c" "${s[@]}"
+    # (a float beyond the numbers that it is cast to stops the program: ARM gives another one than the PC)
+    P32=1 run "$name" -DALBW_V4 -include native/albw_native.h -fno-strict-aliasing -fstack-protector-strong -fsanitize=float-cast-overflow \
+        -fsanitize-trap=float-cast-overflow "${TEXT[@]}" "$G/test/${name}_test.c" "${s[@]}"
 }
 MATH="00115C54 00115C70 00115D70"
 found found_1 002048A0 0011F468 00113F2C 00135A6C 001D2078 0020045C 00202014 0020CC0C 00215694 00227894 $MATH
@@ -141,6 +143,7 @@ found found_21 001EA96C 00115C54 00115D70 00115D88 00115DAC 00115DC8 00115E10
 found found_22 0064268C $MATH 00115D88
 # (all type checks that tools/void_typecheck_fix.py wrote)
 found found_23 00298DA0 004EDD4C 004BA6BC $(sed -n 's/^    X(\([0-9A-F]\{8\}\), .*/\1/p' $G/test/found_23_test.c)
+found found_24 00359794 003A42E8
 found text_width 00583678
 P32=1 run matched_sources -Idecomp/include $G/test/matched_sources_test.c native/compilefix/item_button_released.c \
     native/compilefix/func_00459ECC.c native/compilefix/func_0045A89C.c native/compilefix/func_0058D794.c native/compilefix/func_0041C888.c
@@ -177,4 +180,6 @@ thunk_alias() {
 }
 thunk_alias thunk_alias 004/func_004CE004.c func_004CD4D4 func_004CE004 thunk_alias_test.c
 thunk_alias thunk_alias_004F68AC 002/func_00217C80.c func_004F68AC func_00217C80 thunk_alias_004F68AC_test.c
+# a float below 0 cast to a number without a sign: 0 on ARM (all texts of native/compilefix)
+python3 tools/tests/signed_cast_test.py || { echo "TEST FAILED: signed_cast_test"; fail=1; }
 exit $fail

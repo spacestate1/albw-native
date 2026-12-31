@@ -198,7 +198,7 @@ void func_0034E4B0(int param_1,float *param_2,int param_3)
   local_110 = DAT_0034e854[2];
   func_00115CA8(&local_118,&local_e0,&local_118);
   uVar14 = CONCAT44(DAT_0034e86c,fVar12);
-  uVar8 = (uint)(*(float *)(param_1 + 0x1c8) * DAT_0034e858 * DAT_0034e85c);
+  uVar8 = VectorFloatToSigned(*(float *)(param_1 + 0x1c8) * DAT_0034e858 * DAT_0034e85c,3);
   pfVar7 = (float *)(DAT_0034e864 + (uVar8 >> 0x18) * 0x10);
   fVar12 = (float)VectorUnsignedToFloat(uVar8 & 0xffffff,(byte)(uVar10 >> 0x15) & 3);
   fVar11 = (float)VectorUnsignedToFloat(uVar8 & 0xffffff,(byte)(uVar10 >> 0x15) & 3);

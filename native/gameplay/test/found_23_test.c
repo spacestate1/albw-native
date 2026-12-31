@@ -3,7 +3,7 @@
  *            moveq r0, #1 ; blne ... ; pop {r4, pc}): printed as `void`, tools/void_typecheck_fix.py;
  *   00298DA0: an actor's function +0x34 gives back whether it is ready, 0 or 1 (EU 298DB8 cmp r0, #0 ; beq to the end ; mov r0, #1);
  *   004EDD4C: do two shapes touch? The test gets no place to write to when nobody asks where (EU 4EDDFC..4EDE34);
- *   004BA6BC: the angles of a rolling pot, multiplied in the game's order (EU 4BAC44..4BAC58).
+ *   004BA6BC: the angles of a rolling pot, multiplied in the game's order (EU 4BAC44..4BAC58), below 0 as well (vcvt.s32.f32).
  * poison() (poison.h) makes a lost argument a known wrong value. On -m64 the texts go through tools/ptr32.py --native, as
  * tools/link64.sh does it, and run on a stack below 4 GiB. */
 #include <pthread.h>
@@ -159,9 +159,9 @@ ALL(DAT_004baa6c); ALL(DAT_004baa78); ALL(DAT_004baa7c); ALL(DAT_004baa80); ALL(
 ALL(DAT_004baa98); ALL(DAT_004baaa8); ALL(DAT_004baaac); ALL(DAT_004baab4) = 1; ALL(DAT_004baab8); ALL(DAT_004baedc); ALL(DAT_004baee0);
 ALL(DAT_004baee4); ALL(DAT_004baee8); ALL(DAT_004baef0); ALL(puRam004baef4); ALL(data_006F5988); char s_SE_Pot_ROLL_004baa9c[4];
 float DAT_004baa70, DAT_004baa74, DAT_004baa84, DAT_004baa88, DAT_004baa8c, DAT_004baab0 = 0x1p-24f, DAT_004baeec;
-static uint32_t model; static int turned;
+static uint32_t model; static int turned, side;
 int func_00491E80(uint32_t matrix, int x, int y, int z) {
-    CHECK(matrix == model + 0x80 && y == 5 + 6); CASE(x, x == 13369673); CASE(z, z == 2914124); turned++; poison(); return 0;
+    CHECK(matrix == model + 0x80 && y == 5 + 6); CASE(x, x == side * 13369673); CASE(z, z == side * 2914124); turned++; poison(); return 0;
 }
 int func_004CEAF0(uint32_t m) { CHECK(m == model); poison(); return 0; }
 NOTHING(func_0034CA24) NOTHING(func_001512B4)
@@ -177,8 +177,9 @@ static void pot(void) {
     F(p, 0xF4) = 0.037f; U(p, 0xF8) = 0x10345678; U(p, 0xFC) = 0x20000000;                 /* how fast, two angles */
     F(sine, 0x100) = 0.20806866884231567f; F(sine, 0x104) = 0.023898957297205925f;
     F(sine, 0x108) = 0.9781142473220825f; F(sine, 0x10C) = -0.005390714388340712f; F(sine, 0x200) = 0.31f;
-    turned = 0; poison(); func_004BA6BC(pots);
+    turned = 0; side = 1; poison(); func_004BA6BC(pots);
     CHECK(turned == 1 && F(p, 0xF4) == 0.037f);
+    U(p, 0xFC) = 0x20000000; F(sine, 0x200) = -0.31f; side = -1; poison(); func_004BA6BC(pots); CHECK(turned == 2);      /* and back */
 }
 
 static void *all(void *unused) { (void)unused; type_checks(); ready(); shapes(); pot(); return NULL; }

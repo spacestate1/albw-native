@@ -285,7 +285,7 @@ PY
         tools/tests/test_ctor_sweep.py tools/indirect_args_scan.py tools/tests/test_indirect_args_scan.py \
         tools/contact_sheet.py tools/tests/contact_sheet_test.py tools/route_gate.py tools/save_compare.py \
         tools/tests/route_gate_test.py tools/x87check.py tools/tests/x87check_test.py tools/resolve_names.py \
-        tools/tests/symbol_aliases_test.py <<'PY' || return 1
+        tools/tests/symbol_aliases_test.py tools/signed_cast_fix.py tools/tests/signed_cast_test.py tools/void_typecheck_fix.py <<'PY' || return 1
 import os, py_compile, sys
 tmp = sys.argv[1]
 for i, src in enumerate(sys.argv[2:]):

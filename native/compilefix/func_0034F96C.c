@@ -1292,7 +1292,7 @@ LAB_003512c4:
           fVar26 = (float)VectorSignedToFloat(uVar12,(byte)(uVar5 >> 0x15) & 3);
           fVar19 = (float)VectorUnsignedToFloat(-0x80000000 - uVar11,(byte)(uVar5 >> 0x15) & 3);
           fVar21 = (float)VectorUnsignedToFloat(-0x80000000 - uVar12,(byte)(uVar5 >> 0x15) & 3);
-          uVar11 = (uint)(fVar26 * (fVar19 / fVar21) * fVar20);
+          uVar11 = VectorFloatToSigned(fVar26 * (fVar19 / fVar21) * fVar20,3);
         }
         if (0 < (int)ALBW_AS_U32(fStack_148)) {
           uVar11 = -uVar11;
