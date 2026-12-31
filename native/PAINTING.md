@@ -131,8 +131,10 @@ step (a test on the float's bits, see below) and picks the closest.
 **Steps that end exactly on an edge.** The walker shortens a step so it ends on the edge of the
 current triangle, then measures the wall above that point (a ray up the wall, `00650A24`). From a
 point on the edge the ray leaves the triangle at distance 0, under the 0.001 minimum, which reads as
-"no wall": Link stopped there for good. The port counts an exit from -0.001 to 0.001 as crossing the
-edge at 0.001, so the ray continues into the next triangle (160bi, marked PORT in the file).
+"no wall": Link stopped there for good. In the port a ray from a start on the triangle (up to 0.01
+outside an edge, like the inside tests of the search) always gets out: where the game finds no way
+out that is 0.001 or more ahead, it leaves at 0.001 and continues into the next triangle (160bi, 196,
+250, marked PORT in the file). The game's own search before that is unchanged.
 
 ## The merged camera
 

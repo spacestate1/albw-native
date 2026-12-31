@@ -7,6 +7,8 @@
  *            one that is blocked went on past its start.
  *   00650A24 Link as a painting: how far does a line along a wall's triangle go? A start more than 0.01 behind the triangle's plane is
  *            not on it (EU 650F40 vcmpe ; 650F48 blt); the text only had the other side (EU 650F58 bhi).
+ *            And the port's own rule (BOOT_LOG 160bi, 196) for a start on an edge, where the game finds no way out and he stops for good:
+ *            it missed the distance -0.
  * poison() (poison.h) makes a lost result a known wrong value. On -m64 the texts go through tools/ptr32.py --native, as
  * tools/link64.sh does it, and run on a stack below 4 GiB. */
 #include <pthread.h>
@@ -110,7 +112,9 @@ uint32_t DAT_00650e14, DAT_00650e18, DAT_00650e2c = 0xFF7FFFFF, DAT_00650e30 = 0
 float DAT_00650e1c = -1, DAT_00650e20 = 0.01f, DAT_00650e24 = 0.001f, DAT_00650e28 = -0.001f, DAT_00650e38 = 0.005f, DAT_00650e3c = -0.005f, DAT_00651214 = -0.01f,
       DAT_00651acc = -0.9f, DAT_00651ad0 = -0.01f, DAT_00651ad8 = -0.001f;
 int func_00688AB0(uint32_t list) { memset((void *)(uintptr_t)list, 0, 16); poison(); return (int)list; }
-NEVER(func_0010F1F8) NEVER(func_00115B68) NEVER(func_00115CE4) NEVER(func_00115DC8) NEVER(func_00115E10) NEVER(func_001EA738) NEVER(func_0048C258) NEVER(func_00491404)
+static float over; static int nover;
+float func_0010F1F8(uint32_t link, float d) { (void)link; over = d; nover++; poison(); return 0; }       /* (the face is taken off the list: the line goes on) */
+NEVER(func_00115B68) NEVER(func_00115CE4) NEVER(func_00115DC8) NEVER(func_00115E10) NEVER(func_001EA738) NEVER(func_0048C258) NEVER(func_00491404)
 static void v3(uint32_t o, float x, float y, float z) { F(o, 0) = x; F(o, 4) = y; F(o, 8) = z; }
 static void along(void) {
     static const struct { float before, len; int answer; } T[] = {
@@ -130,7 +134,26 @@ static void along(void) {
     }
 }
 
-static void *run_all(void *x) { window(); along(); camera(); return x; }
+/* On purpose not as in the game (PORT in the text): from a start on the face, or up to 0.01 outside an edge, there always is a way out, if none is found 0.001 ahead */
+static void out(void) {
+    static const struct { float x, y, dx, dy, d; } T[] = {
+        {0.5f, 2, -1, 0, 0.5f}, {2, 0.25f, 0, -1, 0.25f},                                  /* as in the game: over the edges x = 0 and y = 0 */
+        {0, 2, -1, 0, 0.001f}, {2, 0, 0, -1, 0.001f}, {-0.008f, 2, -1, 0, 0.001f},         /* from one of them, and from outside it */
+        {0, 2, -0.8f, 0.6f, 0.001f}, {3, 0, 0.8f, -0.6f, 0.001f},                          /* along the third edge (the distance is -0) */
+        {4, 7, 1, 0, 0.001f}, {2, -0.008f, 0.9999875f, -0.005f, 0.001f},                   /* from the third edge; almost along the edge that it is outside */
+        {-0.02f, 2, -1, 0, 0}, {2, -0.02f, 0, -1, 0}};                                     /* not on the face: no way out, answer 3 */
+    for (unsigned i = 0; i < sizeof T / sizeof *T; i++) {
+        uint32_t walker = mem(), result = mem(), step = mem(), face = mem(), faces = mem();
+        U(walker, 4) = mem(); B(walker, 0x3DC2) = 1; F(walker, 0x58) = 1; U(faces, 4) = faces; U(faces, 8) = 1;
+        F(face, 0x38) = 1; v3(face + 0x3C, 0, -1, 0); v3(face + 0x48, -1, 0, 0); v3(face + 0x54, 0.6f, 0.8f, 0); F(face, 0x68) = 8;
+        U(step, 0) = face; v3(step + 4, T[i].x, T[i].y, 0); v3(step + 0x10, T[i].dx, T[i].dy, 0); v3(step + 0x1C, 0, 1, 0); F(step, 0x2C) = 20; U(step, 0x30) = faces;
+        U(result, 0x28) = 4; nover = 0; poison();
+        int r = func_00650A24(walker, result, step);
+        CASE(i, T[i].d ? r != 3 && nover == 1 && over == T[i].d - 20 && U(faces, 8) == 0 : r == 3 && !nover);
+    }
+}
+
+static void *run_all(void *x) { window(); along(); out(); camera(); return x; }
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
 #if defined(__x86_64__)

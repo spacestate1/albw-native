@@ -13,7 +13,7 @@
  * A way along the face (within 0.01 of its plane) counts only when the start is within 0.01 of the plane, on both sides:
  * EU 650F40 vcmpe s0, -0.01 ; 650F48 blt 651244 ; 650F50 vcmpe s0, 0.01 ; 650F58 bhi 651244. The text had lost the first half, so a
  * start any distance behind the face was taken to be on it (BOOT_LOG 250).
- * On purpose not as in the game: the lines marked PORT below (a start on an edge, BOOT_LOG 160bi and 196). */
+ * On purpose not as in the game: the lines marked PORT below (a start on or just outside an edge, BOOT_LOG 160bi, 196 and 250). */
 #include "ghidra_types.h"
 #include "../include/ghidra_concat44.h"
 #include "compilefix.h"
@@ -84,7 +84,6 @@ extern int DAT_0065214c;
 undefined4 func_00650A24(int param_1,float *param_2,float *param_3)
 
 {
-  int exit_found = 0;   /* PORT: set when the edge loop below accepts an exit edge (see LAB_00651248) */
   uint uVar1;
   float ******ppppppfVar2;
   float *pfVar3;
@@ -442,13 +441,6 @@ LAB_00651244:
                     ALBW_AS_F32(pppppfVar20) * fVar17);
         }
         pppppppfVar26 = (float *******)CF_FBITS((fVar21 / ALBW_AS_F32(pppppppfVar18)));
-        /* PORT (160bi): a start point a hair outside this edge (distance -0.001 .. 0) is ON the edge.
-         * PORT (196): also one up to fVar24 (0.01) outside the edge's plane: the callers' inside tests
-         * (0064E9F4 / 0064CB28, the same 0.01) accept such points, so a strip end can lie there; with a
-         * shallow ray the exit distance was -0.008 and "no wall" stopped merged Link (slot 3) */
-        if (ALBW_AS_F32(pppppppfVar26) < 0.0f &&
-            (-ALBW_AS_F32(pppppppfVar26) < ALBW_AS_F32(DAT_00650e34) || -fVar21 <= fVar24))
-          pppppppfVar26 = (float *******)0;
         if (ALBW_AS_F32(pppppppfVar35) <= ALBW_AS_F32(pppppppfVar26) &&
             ALBW_AS_F32(pppppppfVar13) <= ALBW_AS_F32(pppppppfVar26)) {
           bVar16 = ALBW_AS_F32(pppppppfVar32) <= ALBW_AS_F32(pppppppfVar26);
@@ -472,22 +464,27 @@ LAB_00651244:
                ALBW_AS_F32(local_1d4) * ALBW_AS_F32(local_1fc[1][2]) <= fVar24)) &&
              ((ALBW_AS_F32(local_1dc) * ALBW_AS_F32(*local_1fc[2]) + ALBW_AS_F32(local_1d8) * ALBW_AS_F32(local_1fc[2][1]) +
                ALBW_AS_F32(local_1d4) * ALBW_AS_F32(local_1fc[2][2]) <= *(float *)((int)ALBW_AS_U32(fVar7) + 0x68) + fVar24
-              && (pppppppfVar13 = pppppppfVar25, exit_found = 1, bVar16)))) break;
+              && (pppppppfVar13 = pppppppfVar25, bVar16)))) break;
         }
       }
       iVar6 = iVar6 + 1;
     } while (iVar6 < 3);
-    if (ALBW_AS_F32(pppppppfVar13) == ALBW_AS_F32(pppppppfVar35) && !exit_found) goto LAB_00651244;
+    /* PORT (160bi, 196, 250): the start is on the face (as the callers' inside tests see it: up to fVar24, 0.01, outside an
+     * edge), but no way out was found that is 0.001 or more ahead: it lies on or just outside the edge that the ray leaves
+     * over. The walker clamps a step to end exactly there. The game then says "no wall" and merged Link stops for good, also
+     * at an edge between two triangles of one flat wall. Here the ray leaves the face 0.001 ahead and carries on into the
+     * neighbouring one, as it does from any other start. */
+    if (ALBW_AS_F32(pppppppfVar13) < ALBW_AS_F32(DAT_00650e34)) {
+      for (iVar6 = 0; iVar6 < 3; iVar6++) {
+        float *edge = (float *)local_1fc[iVar6];
+        if (!(edge[0] * ALBW_AS_F32(pppppppfVar36) + edge[1] * ALBW_AS_F32(pppppppfVar33) + edge[2] * fVar17 <=
+              (iVar6 == 2 ? *(float *)((int)ALBW_AS_U32(fVar7) + 0x68) + fVar24 : fVar24))) break;
+      }
+      if (iVar6 == 3) pppppppfVar13 = (float *******)(uintptr_t)(uint)DAT_00650e34;
+    }
+    if (ALBW_AS_F32(pppppppfVar13) == ALBW_AS_F32(pppppppfVar35)) goto LAB_00651244;
   }
 LAB_00651248:
-  /* PORT (160bi): the start point lies ON the exit edge (distance 0 .. 0.001). The walker clamps a
-   * step to end exactly at a triangle edge, and from there the "how much wall is above" ray leaves
-   * the triangle at once; with distance < 0.001 the code below reports "no wall" and merged Link
-   * stops for good (slot 1: an edge between two triangles of one flat cliff face). Count such an
-   * exit as crossing the edge at 0.001, so the ray carries on into the neighbouring triangle as it
-   * does from any other point. Only the edge loop's own exits are affected (exit_found). */
-  if (exit_found && (int)pppppppfVar13 >= 0 && (int)pppppppfVar13 < DAT_00650e34)
-    pppppppfVar13 = (float *******)(uintptr_t)(uint)DAT_00650e34;
   if ((pppppppfVar13 == (float *******)0xff7fffff) || ((int)pppppppfVar13 < DAT_00650e34)) {
     local_420 = (float *******)0x0;
     pppppppfVar13 = pppppppfVar35;
