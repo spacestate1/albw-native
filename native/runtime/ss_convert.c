@@ -1267,6 +1267,19 @@ static size_t kcl_skip_span(const uint8_t *hdr, size_t avail, uint32_t va) {
  * other bytes of the memory (Link's bed was gone, BOOT_LOG 251). */
 static int after_texture_address(uint32_t w) { return w == 0x000F0085u || w == 0x000F0095u || w == 0x000F009Du; }
 
+/* Is the word v at p + o, which ends in 00 and is the address of something in the program's code, a byte 0 over the rest of an old
+ * pointer? The game does not clear the bytes beside a flag, and a function starts at every 16th address: in Skull Woods the word
+ * 08B4F600 was the flag of a layout's animation (nw::lyt::AnimTransform +0x14), 0 = off. Moved with "the function" it was 08B4F2C0,
+ * and the animation ran (BOOT_LOG 251). A pointer to a function stands before the small number that belongs to a pointer to a member
+ * function, or in a delegate, {vtable, object, function}: so did all in 40 states that are called. */
+static int flag_over_pointer(const Conv *c, const uint8_t *p, size_t o, size_t len, uint32_t v) {
+    const Sec *s = v & 0xFF ? NULL : sec_of(&c->old, v);
+    if (!s || !(s->flags & SHF_EXECINSTR)) return 0;
+    if (len - o >= 8 && rd32(p + o + 4) + 0x1000u < 0x2000u) return 0;
+    s = o >= 8 ? sec_of(&c->old, rd32(p + o - 8)) : NULL;
+    return !s || strcmp(s->name, ".albw_ro");
+}
+
 static void reloc(Conv *c, uint8_t *p, size_t len, uint32_t addr, int pol) {
     static int loose = -1;
     if (loose < 0) loose = getenv("ALBW_SS_CONVERT_LOOSE") != NULL;
@@ -1298,7 +1311,9 @@ static void reloc(Conv *c, uint8_t *p, size_t len, uint32_t addr, int pol) {
             }
         }
         if (!loose && pol != P_STACK && len - o >= 8 && after_texture_address(rd32(p + o + 4))) continue;
-        uint32_t v = rd32(p + o), w = map_word(c, p + o, v, pol);
+        uint32_t v = rd32(p + o), w;
+        if (!loose && pol == P_HEAP && flag_over_pointer(c, p, o, len, v)) continue;
+        w = map_word(c, p + o, v, pol);
         if (w != v) memcpy(p + o, &w, 4);
     }
 }

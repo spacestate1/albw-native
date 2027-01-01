@@ -110,7 +110,10 @@ A relink moves code and native statics. Loading a state of another build rewrite
   - after the vtable of a string object (`{vtable, text}`, sead::SafeString) every start of an object
     or a constant and all unnamed data count: an empty text is a byte 0 somewhere;
   - the address of a texture in a drawing command never counts (`{address >> 3, 0x000F0085}`, 0x95,
-    0x9D; not in the program's own variables either).
+    0x9D; not in the program's own variables either);
+  - the start of a function that ends in 00 counts only before a small number (a pointer to a member
+    function) or in a delegate (`{vtable, object, function}`): the game does not clear the bytes beside
+    a flag, so such a word may be a 0 over the rest of an old pointer (`flag_over_pointer`).
 - The renderer's op pool (`POOL`) is taken over as it is: its records are packed without alignment and
   none of their addresses points into the program (BOOT_LOG 244). VRAM too.
 - Static data moves symbol by symbol into this build's ranges; the fixed game data and the named

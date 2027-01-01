@@ -453,11 +453,11 @@ static void test_sections(void) {
  * word of the game's memory with that value is one */
 static void test_texture_addresses(void) {
     static uint8_t cur_mem[0x3000] __attribute__((aligned(16)));
-    uint32_t f = TEXT_AT, g = (uint32_t)(uintptr_t)cur_mem;                  /* func_004A12E0 in the old and in this program */
+    uint32_t f = TEXT_AT + 0x128, g = (uint32_t)(uintptr_t)cur_mem + 0x128;  /* func_004A1408 in the old and in this program */
     Conv c;
     memset(&c, 0, sizeof c);
     Image cur;
-    if (build_image(&c.old, 0, 0x128, TEXT_AT) || build_image(&cur, 0, 0x128, g)) { fails++; return; }
+    if (build_image(&c.old, 0, 0x128, TEXT_AT) || build_image(&cur, 0, 0x128, g - 0x128)) { fails++; return; }
     c.cur = &cur;
     c.old_lo = TEXT_AT;
     c.old_hi = TEXT2_AT + 0x1000;
@@ -475,6 +475,38 @@ static void test_texture_addresses(void) {
             CHECK_EQ(w[i], want[i], what);
         }
     }
+    free_image(&c.old);
+    free_image(&cur);
+}
+
+/* a word that is the start of a function and ends in 00 is a pointer to it, or a byte 0 (a flag that is not set) over the rest of an
+ * old pointer: a pointer if it stands before the small number that goes with a pointer to a member function, or in a delegate,
+ * {vtable, object, function}. Moved, the flag was set: a layout's animation that was switched off ran */
+static void test_flags_over_pointers(void) {
+    static uint8_t cur_mem[0x3100] __attribute__((aligned(256)));
+    uint32_t f = TEXT_AT, g = (uint32_t)(uintptr_t)cur_mem + 0x40, h = TEXT_AT + 0x128, k = g + 0x128;    /* func_004A12E0, func_004A1408 */
+    Conv c;
+    memset(&c, 0, sizeof c);
+    Image cur;
+    if (build_image(&c.old, 0, 0x128, TEXT_AT) || build_image(&cur, 0, 0x128, g)) { fails++; return; }
+    c.cur = &cur;
+    c.old_lo = TEXT_AT;
+    c.old_hi = TEXT2_AT + 0x1000;
+    c.old.sec[c.old.nsec++] = (Sec){0x30000000, 0x1000, SHF_ALLOC, ".albw_ro"};
+    enum { VT = 0x30000100, OBJ = 0x46E062F0 };
+    const uint32_t was[] = {OBJ, 0, f, OBJ, 0, f, 0, f, 0x40, f, 0xFFFFFFFC, 0, h, OBJ, VT, OBJ, f, OBJ, 1, VT, f, OBJ, 0, 0, f};
+    const uint32_t want[] = {OBJ, 0, f, OBJ, 0, g, 0, g, 0x40, g, 0xFFFFFFFC, 0, k, OBJ, VT, OBJ, g, OBJ, 1, VT, f, OBJ, 0, 0, f};
+    uint32_t w[sizeof was / sizeof *was];
+    memcpy(w, was, sizeof w);
+    reloc(&c, (uint8_t *)w, sizeof w, 0, P_HEAP);
+    for (unsigned i = 0; i < sizeof w / sizeof *w; i++) {
+        char what[64];
+        snprintf(what, sizeof what, "a flag or a pointer, word %u", i);
+        CHECK_EQ(w[i], want[i], what);
+    }
+    uint32_t v[] = {OBJ, 0, f, OBJ};                                                         /* the program's own variables: pointers */
+    reloc(&c, (uint8_t *)v, sizeof v, 0, P_RANGE);
+    CHECK_EQ(v[2], g, "a function in a variable");
     free_image(&c.old);
     free_image(&cur);
 }
@@ -589,6 +621,7 @@ int main(void) {
     test_short_record();
     test_unaligned_syms();
     test_texture_addresses();
+    test_flags_over_pointers();
     test_text();
     test_data_words();
 #endif
