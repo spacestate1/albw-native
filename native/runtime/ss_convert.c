@@ -728,9 +728,10 @@ static int text_at(const uint8_t *q, size_t n) {
  * if v is a multiple of 4, and a variable if v is one or its start. An empty text may be any byte 0:
  * after the vtable of a string object ({vtable, text}) every start of something in .rodata is a
  * target. at: the word, off: v's offset in s (0 without one). */
-extern char data_006F5988[] __attribute__((weak)), data_006F599C[] __attribute__((weak));   /* the vtables of
-   sead::SafeString and of the one with 16-bit characters: game data, at fixed addresses on Linux and Windows
-   (on Android they move with the library, and an old state's are not recognised) */
+/* the vtables of sead::SafeString and of the one with 16-bit characters: game data, at fixed addresses on
+ * Linux and Windows (on Android they move with the library, and an old state's are not recognised) */
+extern char data_006F5988[] __attribute__((weak));
+extern char data_006F599C[] __attribute__((weak));
 static int after_string_vtable(const Conv *c, const uint8_t *at) {
     uint32_t w = at >= c->log_base + 4 ? rd32(at - 4) : 0;
     return w && (w == (uint32_t)(uintptr_t)data_006F5988 || w == (uint32_t)(uintptr_t)data_006F599C);
