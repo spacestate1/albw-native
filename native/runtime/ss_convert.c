@@ -527,7 +527,7 @@ typedef struct {
     int nromfs;
     FILE *log;            /* ALBW_SS_CONVERT_LOG=<file>: every rewritten word */
     uint32_t log_tag;
-    const uint8_t *log_base;
+    const uint8_t *log_base;   /* the part of the state that reloc goes through, and its address */
     uint32_t log_addr;
 } Conv;
 
@@ -686,24 +686,60 @@ static uint32_t frame_point_tail(Conv *c, const Sym *s, const uint8_t *oc, uint3
 #endif
 }
 
+/* a word of the converted texts' constants: the labels DAT_X, PTR_X and *RamX */
+static int pool_label(const char *n) {
+    const char *r;
+    if (*n == '_') n++;
+    if (!strncmp(n, "DAT_", 4) || !strncmp(n, "PTR_", 4)) return 1;
+    return (r = strstr(n, "Ram")) != NULL && (r - n == 1 || r - n == 2) && strspn(r + 3, "0123456789abcdef") == 8;
+}
+
+/* the bytes at q (n up to the end of the section) read like the beginning of a string: two characters
+ * or more of ASCII or Shift-JIS, up to the final 0 or for 8 bytes; or ASCII in 16 bits */
+static int text_at(const uint8_t *q, size_t n) {
+#define ASCII(b) ((b) >= 0x20 && (b) < 0x7F)
+    size_t i = 0;
+    if (n >= 4 && ASCII(q[0]) && !q[1] && ASCII(q[2]) && !q[3]) return 1;
+    while (i < 8 && i < n && q[i]) {
+        int lead = (q[i] >= 0x81 && q[i] <= 0x9F) || (q[i] >= 0xE0 && q[i] <= 0xFC);
+        if (ASCII(q[i])) i++;
+        else if (lead && (i == 7 || (i + 1 < n && q[i + 1] >= 0x40 && q[i + 1] <= 0xFC && q[i + 1] != 0x7F))) i += 2;
+        else return 0;
+    }
+    return i >= 2;
+#undef ASCII
+}
+
 /* Heap-like memory (game heap, arena, renderer pools, static data) also holds asset bytes, floats
  * and indices that fall into the binary's range by chance. Game state points into the binary's
  * data only at saved statics (the ranges: decompiled objects' data, sdk modules) and at constants
  * in .rodata (string literals, s_* strings, tables) - not into host modules (window, renderer,
  * audio, input), .eh_frame, the dynamic symbol tables. In .rodata the target must be an object or
  * a string start. Measured on a title -> vane state: the loose rule rewrote ~1,500 random heap
- * words into host statics (menu_vtx, draw.before, the audio ring ...); this one rewrites none. */
-static int heap_target_ok(const Conv *c, const Sec *os, uint32_t v, uint32_t off, int statics) {
+ * words into host statics (menu_vtx, draw.before, the audio ring ...); this one rewrites none.
+ * .rodata has hardly a gap, though: 63,000 constants of the converted texts stand there, 8 bytes
+ * apart, and small numbers and colours are addresses of them or lie between them. A word 0903FF00,
+ * four bytes of which the first is a state, 0, became 090630E8, state -24, and the game crashed;
+ * 08FFFFFF is a colour (BOOT_LOG 251). The texts read constants by name and point only to short
+ * strings (`name = &DAT_0025d50c`, "Save"). So for the heap (statics: the program's own variables)
+ * a constant is a target if it reads like text, and a table without a name (s NULL: no symbol holds
+ * v) or a variable if v is a multiple of 4; and everything after the vtable of a string object is
+ * (sead::SafeString, {vtable, text}: an empty text may be any byte 0). at: the word, off: v's offset in s. */
+extern char data_006F5988[] __attribute__((weak));   /* sead::SafeString's vtable, game data at a fixed address */
+static int heap_target_ok(const Conv *c, const uint8_t *at, const Sec *os, const Sym *s, uint32_t v, uint32_t off, int statics) {
     for (int r = 0; r < c->nrng; r++) {
         uint32_t a = rd32(c->rnga + r * 32), n = rd32(c->rnga + r * 32 + 4);
-        if (v >= a && v - a < n) return 1;
+        if (v >= a && v - a < n) return statics || v % 4 == 0 || (s && off == 0);
     }
     if (strcmp(os->name, ".rodata")) return 0;
-    if (off == 0) return 1;
+    if (off == 0 && (statics || (s && !pool_label(s->name)))) return 1;
+    if (!statics && data_006F5988 && at >= c->log_base + 4 && rd32(at - 4) == (uint32_t)(uintptr_t)data_006F5988) return 1;
     if (!c->old.ro || v < c->old.ro_addr || v - c->old.ro_addr >= c->old.ro_size) return 0;
     const uint8_t *q = c->old.ro + (v - c->old.ro_addr);
     if (statics) return q[0] >= 0x20 && q[0] < 0x7F;   /* static data may point at a merged string tail */
-    return v > c->old.ro_addr && q[-1] == 0 && q[0] >= 0x20 && q[0] < 0x7F;
+    if (!text_at(q, c->old.ro_size - (v - c->old.ro_addr))) return !s && v % 4 == 0;
+    if (s && off == 0) return 1;
+    return (v == c->old.ro_addr || q[-1] == 0) && (!s || (q[0] >= 0x20 && q[0] < 0x7F));
 }
 
 /* debug: ALBW_SS_CONVERT_OFF=kind[:heap|:range|:stack],... leaves those rewrites out (kinds: func, ret,
@@ -1090,7 +1126,7 @@ static uint32_t map_word(Conv *c, const uint8_t *at, uint32_t v, int pol) {
     }
     static int loose = -1;
     if (loose < 0) loose = getenv("ALBW_SS_CONVERT_LOOSE") != NULL;   /* debug: no heap target rules */
-    if (!loose && (pol == P_HEAP || pol == P_RANGE) && !heap_target_ok(c, os, v, off, pol == P_RANGE)) {
+    if (!loose && (pol == P_HEAP || pol == P_RANGE) && !heap_target_ok(c, at, os, s, v, off, pol == P_RANGE)) {
         c->unmapped++;
         logw(c, at, v, v, "skip", s ? s->name : os->name, off);
         return v;
@@ -1217,6 +1253,12 @@ static size_t kcl_skip_span(const uint8_t *hdr, size_t avail, uint32_t va) {
     return max_end;
 }
 
+/* The word before this one is the address / 8 of a texture, in a drawing command of the GPU ({address >> 3, 0x000F0085}; 0x95 and
+ * 0x9D: the second and the third texture). The game's memory holds some 3,700 of them. They are multiples of 16, as the starts of
+ * most functions are, and in the same range: in five states 10 to 275 of them equalled one. Moved with the function, they drew
+ * other bytes of the memory (Link's bed was gone, BOOT_LOG 251). */
+static int after_texture_address(uint32_t w) { return w == 0x000F0085u || w == 0x000F0095u || w == 0x000F009Du; }
+
 static void reloc(Conv *c, uint8_t *p, size_t len, uint32_t addr, int pol) {
     static int loose = -1;
     if (loose < 0) loose = getenv("ALBW_SS_CONVERT_LOOSE") != NULL;
@@ -1247,6 +1289,7 @@ static void reloc(Conv *c, uint8_t *p, size_t len, uint32_t addr, int pol) {
                 }
             }
         }
+        if (!loose && pol != P_STACK && len - o >= 8 && after_texture_address(rd32(p + o + 4))) continue;
         uint32_t v = rd32(p + o), w = map_word(c, p + o, v, pol);
         if (w != v) memcpy(p + o, &w, 4);
     }
