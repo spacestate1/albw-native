@@ -1447,7 +1447,7 @@ def folder(path, names, shots, more=()):
 def walks(t, tmp, wrong, names):
     """Moments of a running game: is every one of them checked, every function that runs in one got to, and is said what could not be checked"""
     import side_by_side
-    from sbs import capture, check, live
+    from sbs import check, live
     d, bad = tmp + "/walks%d/" % wrong, 0
     any_two = folder(d + "any", names, [(ANY, 0, 3), (ANY, 0, 0x12345678)])
     far = folder(d + "far", names, [(ANY, 0, 0x12345678)], [0x20000000 + 0x100000 * i for i in range(20)])
@@ -1563,12 +1563,13 @@ def walks(t, tmp, wrong, names):
             if got[0] != got[1] or got[0] == "ok":
                 bad += 1
                 print("FAIL: %s with a page that is used for the first time: %s, and then %s" % (side, *got))
-        bad += taken(d + "taken", capture, live)
     return bad
 
 
-def taken(d, capture, live):
-    """does a folder of capture.py stay whole when one that wrote into it was stopped half-way"""
+def taken(d):
+    """Does a folder of capture.py stay whole when one that wrote into it was stopped half-way? (Apart from the others: an ordinary user may not read the
+    memory of a process that has made an emulator, engine.no_dumps. capture.py makes none)"""
+    from sbs import capture, live
     raw = ctypes.create_string_buffer(3 * 4096)
     at = ctypes.addressof(raw) + 4095 & -4096
     real, capture.names = capture.names, lambda program: {}
@@ -1894,7 +1895,8 @@ def parts(tmp, fns, trees):
             return test(shutil.copytree(trees[which], d + "/tree%d" % which, symlinks=True) if copy else trees[which], d)
         return name, go
     return ([part("cases%d" % w, w, lambda t, d, w=w: cases(t, d, fns, w)) for w in (4, 3)] + [part("moments%d" % w, w, lambda t, d, w=w: moment(t, d, w - 3)) for w in (3, 4)]
-            + [part("command%d" % k, 4, lambda t, d, k=k: command(t, d, k, 3)) for k in range(3)] + [part("again", 4, lambda t, d: not again(t, d), True), part("other", 3, other_program, True)])
+            + [part("command%d" % k, 4, lambda t, d, k=k: command(t, d, k, 3)) for k in range(3)]
+            + [part("again", 4, lambda t, d: not again(t, d), True), part("other", 3, other_program, True), part("taken", 4, lambda t, d: taken(d + "/live"))])
 
 
 def made(tmp):

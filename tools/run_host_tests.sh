@@ -38,6 +38,7 @@ fi
 
 PASS=0
 FAIL=0
+FAILED=()
 
 run_suite() {
     local name=$1
@@ -49,6 +50,7 @@ run_suite() {
     else
         echo "[FAIL] $name" >&2
         FAIL=$((FAIL + 1))
+        FAILED+=("${name%% *}")
     fi
 }
 
@@ -1761,7 +1763,7 @@ suite_route_gate() {
 suite_side_by_side() {
     local py=${ALBW_SBS_PYTHON:-python3}
     [[ -z ${ALBW_SBS_PYTHON:-} && -x build/sbs/venv/bin/python ]] && py=build/sbs/venv/bin/python
-    "$py" tools/tests/side_by_side_test.py 2>&1 | tail -12
+    "$py" tools/tests/side_by_side_test.py 2>&1 | tail -40
     [[ ${PIPESTATUS[0]} -eq 0 ]]
 }
 
@@ -1994,5 +1996,6 @@ else
 fi
 
 echo "----------------------------------------"
-echo "host tests summary: $PASS passed, $FAIL failed (arches: ${ARCHES[*]})"
+# (the failed ones by name: the warnings of the suites behind them fill a CI log)
+echo "host tests summary: $PASS passed, $FAIL failed (arches: ${ARCHES[*]})${FAILED[*]:+: ${FAILED[*]}}"
 [[ $FAIL -eq 0 ]]
