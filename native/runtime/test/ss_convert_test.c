@@ -30,7 +30,7 @@ void ss_section(SsBuf *b, uint32_t tag, const void *p, size_t n) { (void)b; (voi
 int albw_mem_ss_region(int i, uint8_t **base, uint32_t *committed) { (void)i; (void)base; (void)committed; return -1; }
 uint32_t g_ss_fp_tail_frame;
 char albw_ss_fp_tail[1];
-char data_006F5988[16];
+char data_006F5988[16], data_006F599C[16];
 #endif
 
 static int fails, checks;
@@ -465,16 +465,35 @@ static void test_texture_addresses(void) {
                             f, 0x000F0082, f, 0x000F008E, f, 0, f, f, 0x000F0084, f};
     const uint32_t want[] = {f, 0x000F0085, f, 0x000F0095, f, 0x000F009D,
                              g, 0x000F0082, g, 0x000F008E, g, 0, g, g, 0x000F0084, g};
-    uint32_t w[sizeof was / sizeof *was];
-    memcpy(w, was, sizeof w);
-    reloc(&c, (uint8_t *)w, sizeof w, 0, P_HEAP);
-    for (unsigned i = 0; i < sizeof w / sizeof *w; i++) {
-        char what[64];
-        snprintf(what, sizeof what, "the game's memory, word %u", i);
-        CHECK_EQ(w[i], want[i], what);
+    for (int pol = P_HEAP; pol <= P_RANGE; pol += P_RANGE - P_HEAP) {
+        uint32_t w[sizeof was / sizeof *was];
+        memcpy(w, was, sizeof w);
+        reloc(&c, (uint8_t *)w, sizeof w, 0, pol);
+        for (unsigned i = 0; i < sizeof w / sizeof *w; i++) {
+            char what[64];
+            snprintf(what, sizeof what, "%s, word %u", pol == P_HEAP ? "the game's memory" : "a variable", i);
+            CHECK_EQ(w[i], want[i], what);
+        }
     }
     free_image(&c.old);
     free_image(&cur);
+}
+
+/* does it read like text: two bytes of it, a character cut off by the eighth byte, no half-width kana, no numbers */
+static void test_text(void) {
+    static const struct { const char *b; uint32_t n; int text; } T[] = {
+        {"Save\0\0\0\0", 8, 1}, {"ab\0", 3, 1}, {":\0\0\0", 4, 0}, {"\0\0\0\0", 4, 0}, {"\x83\x67\0", 3, 1}, {"\x83\x67\x83\x8B\x83\x6C\x81\x5B", 8, 1},
+        {"NPC\x8B\xE1\x97V\x8E", 8, 1}, {"NPC\x8B\0", 5, 0}, {"\xB1\xB2\0", 3, 0}, {"\xCD\xCC\x4C\x3E", 4, 0}, {"\0\0\x80\x3F", 4, 0},
+        {"U\0S\0", 4, 1}, {"U\0\0\0", 4, 0}, {"U\0S", 3, 0}, {"ab", 2, 1}, {"a", 1, 0}, {"\x83", 1, 0}, {"", 0, 0}};
+    for (unsigned i = 0; i < sizeof T / sizeof *T; i++) {
+        uint8_t *q = malloc(T[i].n ? T[i].n : 1);                                                       /* (no byte more than n) */
+        char what[32];
+        if (!q) { fails++; return; }
+        memcpy(q, T[i].b, T[i].n);
+        snprintf(what, sizeof what, "text_at, case %u", i);
+        CHECK_EQ(text_at(q, T[i].n), T[i].text, what);
+        free(q);
+    }
 }
 
 /* which words of the game's memory are pointers into the program's data. Its constants (the labels DAT_X) lie close together, so that
@@ -487,11 +506,14 @@ static void test_data_words(void) {
     static const struct { const char *name; uint32_t at, size, shndx; } S[] = {
         {"DAT_00217c28", 0x100, 0, RODATA}, {"DAT_0025d50c", 0x108, 0, RODATA}, {"DAT_005fd9f0", 0x110, 0, RODATA},
         {"iRam0022edc4", 0x118, 0, RODATA}, {"DAT_001dc28c", 0x120, 0, RODATA}, {"s_Actor_002e3440", 0x128, 0, RODATA},
-        {"g_table", 0x140, 0x10, RODATA}, {"g_count", 0x20, 0x40, DATA}};
+        {"g_table", 0x140, 0x10, RODATA}, {"s_Map_004abd94", 0x300, 0, RODATA}, {"g_count", 0x20, 0x40, DATA}, {"g_flag", 0x61, 1, DATA}};
     for (uint32_t i = 0; i < 0x100; i++) memcpy(ro[0] + 4 * i, &(float){(float)(i + 1) * 0.37f}, 4);      /* no two places alike */
     memcpy(ro[0] + 0x100, "\0\0\0\0\x88\x59\x6F\0Save\0\0\0\0\x83\x67\x83\x8B\x83\x6C\x81\x5B\0\0\x80\x3F\0\0\x80\x3F:\0\0\0\x88\x59\x6F\0Actor\0\0", 0x2F);
     memcpy(ro[0] + 0x1FC, "\0\0\0\0EnemyIronBall\0", 18);
+    memcpy(ro[0] + 0x220, "\0EnemyHinox\0", 12);
     memcpy(ro[1] + 0x400, ro[0], 0x400);
+    memcpy(ro[0] + 0x300, "Map\0\0\0\0\0Octorok\0", 16);               /* the second one without a name: behind s_Map it is another one now */
+    memcpy(ro[1] + 0x700, "Map\0\0\0\0\0Armos is here\0", 22);
     Conv c;
     memset(&c, 0, sizeof c);
     Image cur, *im[2] = {&c.old, &cur};
@@ -520,7 +542,9 @@ static void test_data_words(void) {
         {"a table with a name", RODATA_AT + 0x140, 0x400}, {"the inside of that table", RODATA_AT + 0x144, 0},
         {"a table without a name", RODATA_AT + 0x180, 0x400}, {"a byte of that table", RODATA_AT + 0x183, 0},
         {"a string without a name", RODATA_AT + 0x200, 0x400}, {"the inside of that string", RODATA_AT + 0x204, 0},
-        {"a variable", DATA_AT + 0x20, 0x100}, {"an element of it", DATA_AT + 0x24, 0x100}, {"a byte of it", DATA_AT + 0x25, 0}};
+        {"one at an odd address", RODATA_AT + 0x221, 0x400},
+        {"a variable", DATA_AT + 0x20, 0x100}, {"an element of it", DATA_AT + 0x24, 0x100}, {"a byte of it", DATA_AT + 0x25, 0},
+        {"a variable at an odd address", DATA_AT + 0x61, 0x100}};
     for (unsigned i = 0; i < sizeof W / sizeof *W; i++) {
         uint32_t w[2] = {W[i].at, 0};
         reloc(&c, (uint8_t *)w, sizeof w, 0, P_HEAP);
@@ -533,6 +557,14 @@ static void test_data_words(void) {
     CHECK_EQ(string[2], RODATA_AT + 0x100, "the word after that text");
     CHECK_EQ(string[4], RODATA_AT + 0x60D, "an empty text without a name");
     CHECK_EQ(string[5], RODATA_AT + 0x20D, "the word after that text");
+    uint32_t wide[] = {(uint32_t)(uintptr_t)data_006F599C, w, w};                                      /* and one of 16-bit characters */
+    reloc(&c, (uint8_t *)wide, sizeof wide, 0, P_HEAP);
+    CHECK_EQ(wide[1], RODATA_AT + 0x500, "the empty text of a string object with 16-bit characters");
+    CHECK_EQ(wide[2], RODATA_AT + 0x100, "the word after that text");
+    /* the end of a string that has no name but lies behind a label: where the label went there is another string now */
+    uint32_t behind[] = {vt, RODATA_AT + 0x30F};
+    reloc(&c, (uint8_t *)behind, sizeof behind, 0, P_HEAP);
+    CHECK_EQ(behind[1], RODATA_AT + 0x30F, "an empty text behind a label");
     /* the program's own variables do point to constants */
     reloc(&c, (uint8_t *)&w, sizeof w, 0, P_RANGE);
     CHECK_EQ(w, RODATA_AT + 0x500, "a pointer to a constant in a variable");
@@ -557,6 +589,7 @@ int main(void) {
     test_short_record();
     test_unaligned_syms();
     test_texture_addresses();
+    test_text();
     test_data_words();
 #endif
     if (fails) {

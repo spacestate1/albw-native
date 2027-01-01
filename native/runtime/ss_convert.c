@@ -694,8 +694,10 @@ static int pool_label(const char *n) {
     return (r = strstr(n, "Ram")) != NULL && (r - n == 1 || r - n == 2) && strspn(r + 3, "0123456789abcdef") == 8;
 }
 
-/* the bytes at q (n up to the end of the section) read like the beginning of a string: two characters
- * or more of ASCII or Shift-JIS, up to the final 0 or for 8 bytes; or ASCII in 16 bits */
+/* the bytes at q (n up to the end of the section) read like the beginning of a string: ASCII and
+ * Shift-JIS, two bytes or more, up to the final 0 or for 8 bytes (which may cut off a character); or
+ * two characters of ASCII in 16 bits. Half-width kana are no text here: with them many a number
+ * would be (0.2f is CD CC 4C 3E) */
 static int text_at(const uint8_t *q, size_t n) {
 #define ASCII(b) ((b) >= 0x20 && (b) < 0x7F)
     size_t i = 0;
@@ -722,10 +724,16 @@ static int text_at(const uint8_t *q, size_t n) {
  * four bytes of which the first is a state, 0, became 090630E8, state -24, and the game crashed;
  * 08FFFFFF is a colour (BOOT_LOG 251). The texts read constants by name and point only to short
  * strings (`name = &DAT_0025d50c`, "Save"). So for the heap (statics: the program's own variables)
- * a constant is a target if it reads like text, and a table without a name (s NULL: no symbol holds
- * v) or a variable if v is a multiple of 4; and everything after the vtable of a string object is
- * (sead::SafeString, {vtable, text}: an empty text may be any byte 0). at: the word, off: v's offset in s. */
-extern char data_006F5988[] __attribute__((weak));   /* sead::SafeString's vtable, game data at a fixed address */
+ * a constant is a target if it reads like text, a table without a name (s NULL: no symbol holds v)
+ * if v is a multiple of 4, and a variable if v is one or its start. An empty text may be any byte 0:
+ * after the vtable of a string object ({vtable, text}) every start of something in .rodata is a
+ * target. at: the word, off: v's offset in s (0 without one). */
+extern char data_006F5988[] __attribute__((weak)), data_006F599C[] __attribute__((weak));   /* the vtables of
+   sead::SafeString and of the one with 16-bit characters: game data at fixed addresses */
+static int after_string_vtable(const Conv *c, const uint8_t *at) {
+    uint32_t w = at >= c->log_base + 4 ? rd32(at - 4) : 0;
+    return w && (w == (uint32_t)(uintptr_t)data_006F5988 || w == (uint32_t)(uintptr_t)data_006F599C);
+}
 static int heap_target_ok(const Conv *c, const uint8_t *at, const Sec *os, const Sym *s, uint32_t v, uint32_t off, int statics) {
     for (int r = 0; r < c->nrng; r++) {
         uint32_t a = rd32(c->rnga + r * 32), n = rd32(c->rnga + r * 32 + 4);
@@ -733,7 +741,7 @@ static int heap_target_ok(const Conv *c, const uint8_t *at, const Sec *os, const
     }
     if (strcmp(os->name, ".rodata")) return 0;
     if (off == 0 && (statics || (s && !pool_label(s->name)))) return 1;
-    if (!statics && data_006F5988 && at >= c->log_base + 4 && rd32(at - 4) == (uint32_t)(uintptr_t)data_006F5988) return 1;
+    if (off == 0 && !statics && after_string_vtable(c, at)) return 1;
     if (!c->old.ro || v < c->old.ro_addr || v - c->old.ro_addr >= c->old.ro_size) return 0;
     const uint8_t *q = c->old.ro + (v - c->old.ro_addr);
     if (statics) return q[0] >= 0x20 && q[0] < 0x7F;   /* static data may point at a merged string tail */
