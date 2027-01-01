@@ -1,5 +1,7 @@
-/* compilefix: func_00394E74, the converted stage-2 text: a number below 0 as well when a float becomes a whole number, as the game's
- * vcvt.s32.f32 does it; `(uint)x` gave 0 for that on ARM (tools/signed_cast_fix.py, BOOT_LOG 250). */
+/* compilefix: func_00394E74 (QuakeSlot_Calc: one step of a quake of the camera), the converted stage-2 text: the angle becomes a whole
+ * number as in the game, EU 394EE8 vcvt.s32.f32, which stops at 7FFFFFFF and 80000000, half a turn to either side: the picture keeps
+ * still there. `(uint)x` went on to a whole turn, on every platform, and the picture jumped to the other side; on ARM it gave 0 for a
+ * number below 0 as well (tools/signed_cast_fix.py, BOOT_LOG 250). */
 #include "ghidra_types.h"
 
 extern float DAT_00394f68;

@@ -3,5 +3,5 @@
 # 1..N, shared by every class; then NAME LINES md5-of-the-whole-file first-line-it-differs-from-the-previous.
 # Written by `tools/route_gate.sh save NAME --accept-class X | --rebaseline`.
 renderer Mesa | llvmpipe
-prefix 2667 b1a6e57f75
-A 6400 051a4bea1a -
+prefix 2667 04e5097d67
+A 6400 ab81ab884e -

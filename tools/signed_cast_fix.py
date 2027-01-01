@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Numbers below 0 that become 0 on ARM: `(uint)x` of a float in a converted text (BOOT_LOG 250).
+"""Numbers below 0 that become 0 on ARM, and numbers that do not stop at 2^31: `(uint)x` of a float in a converted text (BOOT_LOG 250).
 
 The game turns floats into whole numbers with vcvt.s32.f32, which knows numbers below 0. Where Ghidra took the variable for
 one without a sign, it prints `(uint)x`. C says nothing about what that gives for a number below 0: the i386 build happens to
 get the right bits, on ARM (Android) the compiler uses vcvt.u32.f32, which gives 0. An angle then only turns one way.
+From 2^31 on, an angle of half a turn, the game's number stays 7FFFFFFF, and `(uint)x` goes on, on every platform (as read, only
+00394E74, the camera's quakes, gets there).
 (Where the game itself has vcvt.u32.f32, Ghidra prints VectorFloatToUnsigned(x, 3).)
 
 For every linked Ghidra text with such a cast this writes native/compilefix/func_X.c with VectorFloatToSigned(x, 3) in its
