@@ -462,9 +462,9 @@ build: `r7000` `7356d41810` (the first 7001 lines of `vane`), `ss` `ebb375d427`,
    the dream at the beginning (3151 to 3198) and dust (6372 to 6385, 10403 to 10535). The program of that step, `8f6ea1d7d1`, gave
    the old A, `594c093dd5`, to the last line with the old texts of these two functions put back into the running game.
 2. 7,396 lines, top screen only, from 751 on: square roots are single ones, as the game's (a few pixels by one or two of 255), and
-   when the camera quakes (from 10489 on), the picture keeps still in the steps whose angle lies beyond half a turn (00394E74). The
-   final program, built with the old text of that function and with roots in double precision, gave the references of step 1 to
-   the last line: `vane`, `r7000` (`54925b5a15`) and `ss` (`051a4bea1a`).
+   when the camera quakes (from 10489 on, along the sine), the picture keeps still in the steps whose angle lies beyond half a turn
+   (00394E74). The final program, built with the old text of that function and with roots in double precision, gave the references
+   of step 1 to the last line: `vane`, `r7000` (`54925b5a15`) and `ss` (`051a4bea1a`).
 
 The md5 of the first 2667 lines is `04e5097d67` now; `r7000` is `250e9a66af`, `ss` `ab81ab884e`, `ssfresh` `6476478c89`. Run `ssfresh`
 together with `ss` (`check states`): alone it takes the state in the reference store, and one that another build saved goes

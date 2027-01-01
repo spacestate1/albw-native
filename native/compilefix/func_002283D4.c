@@ -1,5 +1,6 @@
-/* compilefix: func_002283D4, the converted stage-2 text: a number below 0 as well when a float becomes a whole number, as the game's
- * vcvt.s32.f32 does it; `(uint)x` gave 0 for that on ARM (tools/signed_cast_fix.py, BOOT_LOG 250). */
+/* compilefix: func_002283D4, the converted stage-2 text: a float becomes a whole number as in the game, vcvt.s32.f32, which stops at
+ * 7FFFFFFF. The counter +0x744 begins at 25, and 25 * 0.08 * 2^30 is 2^31: `(uint)x` gave 80000000 (the sine is about 0 either way;
+ * tools/signed_cast_fix.py, BOOT_LOG 250). */
 #include "ghidra_types.h"
 
 extern int func_00224FB8(int param_1,int param_2,float fparam_0);

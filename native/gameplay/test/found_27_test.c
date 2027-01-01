@@ -1,8 +1,8 @@
 /* Checks for a correction of BOOT_LOG 250: an angle beyond half a turn.
  *   00394E74 (QuakeSlot_Calc): one step of the camera's quakes, a sine or cosine that dies down. The angle is a whole number of 2^32 for a turn,
- *            made from a float with a sign (EU 394EE8 vcvt.s32.f32): from half a turn on it stays 7FFFFFFF, to the other side 80000000, where
- *            the sine is about 0 and the picture keeps still. `(uint)x` went on to a whole turn, on every platform, and in those steps the
- *            picture jumped to the other side. (On ARM every angle below 0 became 0 as well.)
+ *            made from a float with a sign (EU 394EE8 vcvt.s32.f32): from half a turn on it stays 7FFFFFFF, to the other side 80000000. The
+ *            sine is about 0 there and the picture keeps still, the cosine is at its far end. `(uint)x` went on to a whole turn, on every
+ *            platform. (On ARM every angle below 0 became 0 as well.)
  * poison() (poison.h) makes a lost argument a known wrong value. On -m64 the texts go through tools/ptr32.py --native, as
  * tools/link64.sh does it, and run on a stack below 4 GiB. */
 #include <pthread.h>
@@ -42,7 +42,7 @@ static void *all(void *unused) {
     static const float SPEED[] = {16, 512, 700.5f, -512, -700.5f};         /* (from step 64 on, 47 on: half a turn) */
     for (int s = 0; s < 5; s++) for (int cosine = 0; cosine < 2; cosine++) {
         memset((void *)(uintptr_t)slot, 0, 0x40);
-        H(slot, 0) = H(slot, 0x10) = 200; F(slot, 4) = 3; F(slot, 8) = SPEED[s]; B(slot, 0xD) = (uint8_t)cosine; H(slot, 0x12) = 2;
+        H(slot, 0) = H(slot, 0x10) = 200; F(slot, 4) = 3; F(slot, 8) = SPEED[s]; B(slot, 0xD) = (uint8_t)cosine; H(slot, 0x12) = 2; F(slot, 0x14) = 7;
         poison(); CHECK(func_00394E74(slot) == 1 && F(slot, 0x14) == 0 && H(slot, 0x12) == 1 && H(slot, 0x10) == 200);         /* it waits first */
         for (int k = 1; k <= 200; k++) {
             poison(); int going = func_00394E74(slot);

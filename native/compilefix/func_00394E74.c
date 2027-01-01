@@ -1,7 +1,7 @@
 /* compilefix: func_00394E74 (QuakeSlot_Calc: one step of a quake of the camera), the converted stage-2 text: the angle becomes a whole
- * number as in the game, EU 394EE8 vcvt.s32.f32, which stops at 7FFFFFFF and 80000000, half a turn to either side: the picture keeps
- * still there. `(uint)x` went on to a whole turn, on every platform, and the picture jumped to the other side; on ARM it gave 0 for a
- * number below 0 as well (tools/signed_cast_fix.py, BOOT_LOG 250). */
+ * number as in the game, EU 394EE8 vcvt.s32.f32, which stops at 7FFFFFFF and 80000000, half a turn to either side: a quake that
+ * follows the sine keeps still there, one that follows the cosine stays at its far end. `(uint)x` went on to a whole turn, on every
+ * platform; on ARM it gave 0 for a number below 0 as well (tools/signed_cast_fix.py, BOOT_LOG 250). */
 #include "ghidra_types.h"
 
 extern float DAT_00394f68;
