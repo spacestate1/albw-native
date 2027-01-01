@@ -113,6 +113,8 @@ A relink moves code and native statics. Loading a state of another build rewrite
     0x9D; not in the program's own variables either);
   - the flag of a layout's animation (one byte at +0x14, `animation_flag`) never counts: the game does not
     clear the three bytes beside it, so the word may be a 0 over the rest of an old pointer.
+  The two rules that go by a vtable need it at the same address in both builds: so it is on Linux and
+  Windows, not on Android, where the game's data move with the library.
 - The renderer's op pool (`POOL`) is taken over as it is: its records are packed without alignment and
   none of their addresses points into the program (BOOT_LOG 244). VRAM too.
 - Static data moves symbol by symbol into this build's ranges; the fixed game data and the named

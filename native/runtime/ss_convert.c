@@ -729,7 +729,8 @@ static int text_at(const uint8_t *q, size_t n) {
  * after the vtable of a string object ({vtable, text}) every start of something in .rodata is a
  * target. at: the word, off: v's offset in s (0 without one). */
 extern char data_006F5988[] __attribute__((weak)), data_006F599C[] __attribute__((weak));   /* the vtables of
-   sead::SafeString and of the one with 16-bit characters: game data at fixed addresses */
+   sead::SafeString and of the one with 16-bit characters: game data, at fixed addresses on Linux and Windows
+   (on Android they move with the library, and an old state's are not recognised) */
 static int after_string_vtable(const Conv *c, const uint8_t *at) {
     uint32_t w = at >= c->log_base + 4 ? rd32(at - 4) : 0;
     return w && (w == (uint32_t)(uintptr_t)data_006F5988 || w == (uint32_t)(uintptr_t)data_006F599C);
@@ -1271,7 +1272,7 @@ static int after_texture_address(uint32_t w) { return w == 0x000F0085u || w == 0
  * not clear the three bytes beside it, and they may be the rest of an old pointer: in Skull Woods the word 08B4F600, flag 0 = off, was
  * the start of a function too. Moved with it, it was 08B4F2C0, and the animation ran (BOOT_LOG 251). Any flag can lie like that, but
  * nothing else tells it from a pointer: a callback in front of its argument looks the same. */
-extern char albw_ro[] __attribute__((weak));   /* the game's constants: 00693000 and on, at a fixed address */
+extern char albw_ro[] __attribute__((weak));   /* the game's constants, 00693000 and on: at a fixed address but on Android */
 static int animation_flag(const uint8_t *p, size_t o) {
     return albw_ro && o >= 0x14 && rd32(p + o - 0x14) == (uint32_t)(uintptr_t)albw_ro + (0x006EFEC0u - 0x00693000u);
 }
